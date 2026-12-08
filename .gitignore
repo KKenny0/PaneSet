@@ -8,3 +8,4 @@ artifacts/q2-*.pid
 /dist/
 .alma-snapshots
 .claude/settings.local.json
+/target/
