@@ -3,6 +3,7 @@
 - **日期**: 2026-12-08（周二）
 - **PR**: [#1 feat(rust): Phase 1 dual-platform workspace, CI, and crash-safe watchdog](https://github.com/KKenny0/PaneSet/pull/1)
 - **分支**: `feat/rust-dual-platform` @ `348d37e`（本地与 `origin` 一致）
+- **复测**: 2026-12-09 @ `16e4050`（+`design(ui)` commit），见文末「复测记录」
 - **机器**: Windows 10 19045 · x64 · 双屏 2560×1440（AOC ×2）· 均 100% 缩放 · 任务栏置顶 40px
 - **工具链**: rustc 1.100.1 / cargo 1.100.1 · stable-x86_64-pc-windows-msvc · VS 2022 Build Tools 17.14 + Windows SDK 10.0.22621.0（本次为验证新装）
 
@@ -119,3 +120,50 @@ watchdog 逻辑（`main.rs:45`）：`clean_shutdown || hidden_windows.is_empty()
 
 - `paneset mru --count 1` 未在 CLI 层校验，打到 daemon 才返回 `MRU 对照至少需要 2 扇窗口`。可在 clap 层加 `value_parser = clap::value_parser!(u64).range(2..)` 提前拦截。
 - MRU 焦点顺序依赖 daemon 的 `WinEventHook`，`SetForegroundWindow` 被 Windows 前台锁拦截时不会进入 `focus_history`，`mru_targets` 会 fallback 到空间顺序。这是预期行为，但用户手动"切换窗口后立即 mru"的体感取决于 hook 是否收到事件。
+
+---
+
+## 复测记录 · 2026-12-09 @ `16e4050`
+
+### 变更范围
+
+`348d37e → 16e4050` 只有一个 commit `design(ui): add PaneSet v2 optical workbench prototype and native spec`，9 个文件全部在 `designs/paneset-v2-ui/`（6851 行），**零 Rust / CI / spec 改动**。
+
+### Rust 侧复测
+
+四条构建命令全 exit 0，**31/31 passed**。cargo 增量判定无需重链接，`target/release/*.exe` 时间戳仍为 12-08 15:41——Rust 产物在两个 commit 间字节级相同。
+
+6 项实机行为全部复现，数据与 12-08 逐项一致：
+
+| # | 项 | 关键数据 |
+|---|---|---|
+| 1 | DPI & 过滤 | displays 2560×1400 @ (0,40) / (2560,40) scale 1.00；windows 排除最小化 Alma 与 cloaked Text Input |
+| 2 | 原子排布 | A (0,40) 1274×1400 · B (1286,40) 1274×1400 · gap 12 · 总和 2560 |
+| 3 | 跨屏最大化 undo | showCmd=3 rcNormal=(177,139) 1178×1168 → D2 main-side 1698/850 → undo 后 showCmd=3 + rcNormal 精确还原 |
+| 4 | UIPI | `已排布 1/2 扇窗口，部分窗口受限已跳过` · taskmgr 几何不变 · exit 0 |
+| 5 | 重启多步 undo | 2 排列 → shutdown（无残留、watchdog.json 清、snapshots.json 3010B）→ 改 Z 序 → 重启快照 2 条 → `undo --steps 2` 恢复 4 扇 |
+| 6 | Crash watchdog | 291ms 内 daemon+watchdog 全消 · watchdog.json 清 · snapshots.json 保留 |
+
+### 设计原型实测（`designs/paneset-v2-ui/`）
+
+通过 `python -m http.server 4311 --directory designs` + 浏览器实测，React 18 + Babel standalone（unpkg CDN，本机可达）。
+
+- **渲染**：5 个 Surface + Tweaks 面板全部渲染，控制台零错误。
+- **Surface 1 总览 HUD**：7 候选卡片（3 缩略图 + 4 元数据降级带「截敏」标签）、显示器微缩地图、4 布局键、已选队列、底部 SnapshotStack 信任条。
+- **Surface 2 活组联控**：Vernier Gutter 拖动联动为真实实现——pointerdown/move/up 驱动 `splitRatio`，左/右窗宽度实时变化且总量守恒（628+628 → 314+942 → 942+314），33%/50%/67% 磁吸刻度生效（实测 50% 吸附显示「50 : 50 居中」）。比例读数 `1268 | 1268 px` 为 `2536 × splitRatio` 的模拟值，非实际窗口测量。
+- **Surface 3 演示态**：Stage Check 白名单/隐匿队列分列，企业微信/Slack 标「敏感·建议隐匿」；进入演示态后仅白名单 2 窗在台，顶部琥珀守卫胶囊显示「2 窗上台 · 5 窗隐匿 · 截屏不可见」。
+- **Surface 4 托盘**：daemon 遥测、可点击 SnapshotStack 时间线、权限矩阵、`Ctrl+,` 入口。
+- **Surface 5 设置**：4 导航项、快捷键录制器为真实实现（点键帽进入录制态 → 模拟 `Ctrl+Shift+M` → 键帽更新）；`Ctrl+Alt+Z` 冲突「一键改为 Ctrl+Shift+Z」按钮生效；`Shift+Drag` 的 FancyZones 共存提示在位。
+- **双 OS / 双主题**：macOS↔Win11 切换不只是 CSS 变量——窗口 chrome、任务栏/托盘、平台术语（Corner Park→WCA_CLOAK、sharingType→WDA_EXCLUDEFROMCAPTURE、Keynote→PowerPoint）、DPI 标注全部跟随。Windows 亮色下 Stage Check 出现绯红 UIPI 预警条，与实机第 4 项行为一致。
+- **规范 ↔ 原型一致性**：`DESIGN_SPEC.md` 列出的 4 Surface 功能点逐条在原型中可见可交互；Surface 1/2B 的 IPC 映射（`ListDisplays` / `ListWindows` / `Arrange` / `ArrangeMru` / `Undo` / `PlaceWindow`）与 `paneset-protocol` 现有命令对得上。
+
+### 覆盖缺口状态（与 12-08 相同，本机无法补）
+
+- 混合 DPI：两屏仍为 100%/100%。
+- 虚拟桌面：`VirtualDesktops` 注册表键 12-09 出现但内容为空（无 `SessionDesktops`），`IVirtualDesktopManager` 仍 `0x80040154`。
+- watchdog unhide：Phase 1 无入口。
+
+### 原型层备注（非阻塞）
+
+- `handlePointerDown` 中 `setPointerCapture` 未包 try/catch，合成 pointerId 的事件驱动（自动化测试）会抛 `InvalidPointerId` 中断 handler；真实鼠标输入不受影响。
+- Surface 2 的比例徽标在窗口较窄时被活组胶囊遮挡，截图 1220px 宽下 `50 : 50 · …` 读数不可见。
