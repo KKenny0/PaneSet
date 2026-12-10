@@ -10,9 +10,9 @@ use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, Unho
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
-    EVENT_SYSTEM_FOREGROUND, GetMessageW, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
-    WM_USER,
+    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, MSG, OBJID_WINDOW,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_USER, WS_EX_TOOLWINDOW,
 };
 
 use crate::{EventStreamGuard, PlatformError, PlatformEvent};
@@ -108,6 +108,12 @@ unsafe extern "system" fn win_event_proc(
 ) {
     if hwnd.is_null() || id_object != OBJID_WINDOW || id_child != 0 {
         return;
+    }
+    if event != EVENT_OBJECT_DESTROY {
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if (ex_style & WS_EX_TOOLWINDOW) != 0 {
+            return;
+        }
     }
     let id = WindowId(hwnd as usize as u64);
     let mapped = match event {

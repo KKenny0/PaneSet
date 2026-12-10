@@ -7,6 +7,7 @@ members = [
     "crates/paneset-daemon",
     "crates/paneset-cli",
     "crates/paneset-watchdog",
+    "crates/paneset-win-ui",
 ]
 
 [workspace.package]
