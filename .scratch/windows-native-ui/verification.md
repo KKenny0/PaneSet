@@ -36,8 +36,8 @@ Measured on release `paneset-app.exe` across 50 consecutive summon and close cyc
 | Direct2D / DirectWrite / DirectComposition render | 50 | 2.33 ms | 2.56 ms | 2.86 ms | 8.28 ms |
 | Window show (`SetWindowPos` + `SetForegroundWindow`) | 50 | 1.75 ms | 2.56 ms | 3.54 ms | 19.61 ms |
 
-- **Verdict**: Warm summon median is **13.32 ms** (under the 16 ms budget). First-ever cold open in a fresh process measured **38.96 ms** (`ipc=6.50 ms`, `thumbs=3.03 ms`, `render=8.28 ms`, `show=19.61 ms`), limited by one-time DirectWrite CJK glyph cache warm-up (`8.28 ms`) and Windows 10 `ACCENT_ENABLE_ACRYLICBLURBEHIND` first-show DWM shader setup (`19.61 ms`).
-- **Limiter on warm runs**: `ipc_ms` (4.78 ms median, 35.9% of total), caused by three sequential Named Pipe roundtrips and live `EnumWindows` inside `panesetd`. Earlier `72 ms` spikes were eliminated by coalescing `WinEventHook` bursts in `panesetd` and filtering `WS_EX_TOOLWINDOW` windows inside `events.rs`.
+- **Verdict**: Warm summon median is **13.32 ms** (under 16 ms), while p90 is **21.56 ms** and first-ever cold open in a fresh process is **38.96 ms** (`ipc=6.50 ms`, `thumbs=3.03 ms`, `render=8.28 ms`, `show=19.61 ms`). Cold open does not meet `< 16 ms` because of one-time DirectWrite CJK glyph cache warm-up (`8.28 ms`) and Windows 10 `ACCENT_ENABLE_ACRYLICBLURBEHIND` first-show DWM shader setup (`19.61 ms`).
+- **Limiter on warm runs**: `ipc_ms` (4.78 ms median, 35.9% of total), caused by three sequential Named Pipe roundtrips and live `EnumWindows` inside `panesetd`. Earlier `72 ms` spikes were reduced by coalescing `WinEventHook` bursts in `panesetd` and filtering `WS_EX_TOOLWINDOW` windows inside `events.rs`.
 
 ### 2. Idle footprint (target: under 20 MB combined private working set, ~0% CPU)
 
@@ -50,8 +50,9 @@ Measured via `Win32_PerfFormattedData_PerfProc_Process` (`WorkingSetPrivate` and
 | `paneset-watchdog.exe` | 5.71 MB | 5.76 MB | 0% |
 | **Combined (raw on this host)** | **20.48 MB** | **27.16 MB** | **0%** |
 
+- **Verdict**: Raw combined PrivWS on this host (`20.48 MB` startup, `27.16 MB` post-50-cycles) exceeds the `< 20 MB` target; idle CPU is `0%` across all 3 processes.
 - **A/B driver measurement (same host)**: Switching Direct3D11 device preference from `D3D_DRIVER_TYPE_HARDWARE` to `D3D_DRIVER_TYPE_WARP` dropped `paneset-app.exe` idle PrivWS from `15.13 MB` to `8.16 MB` at startup and from `24.79 MB` to `14.64 MB` post-HUD because `nvwgf2umx.dll` (83.07 MB) and `nvgpucomp64.dll` (55.60 MB) no longer load into `paneset-app.exe`, while D2D frame time stayed at `2.56 ms` median and DWM thumbnails still composite on the GPU.
-- **Measured host limiter**: Module inspection of minimal `paneset-watchdog.exe` (819 KB binary, blocked on one `WaitForSingleObject`) proves that this corporate workstation injects 9 endpoint DLP DLLs (`winahdcore64.dll`, `LdWaterMarkHook64.dll`, `LdHook64.dll`, `dtframe64.dll`, `winncap364.dll`, `LdPrintMonitor64.dll`, `TMailHook64.dll`, `dtsframe64.dll`, `winahframe64.dll`) into every user process, adding an unavoidable ~4.8 MB PrivWS floor per process (~14.4 MB across 3 processes). Excluding that host-injected DLP floor leaves ~6.1 MB startup and ~12.8 MB post-HUD combined PaneSet memory, compared with `34.52 MB` PrivWS (`140 MB` WS) for legacy C# WPF `PaneSet` on the same host.
+- **Measured host limiter**: Module inspection of minimal `paneset-watchdog.exe` (819 KB binary, blocked on one `WaitForSingleObject`) shows this workstation injects 9 endpoint DLP DLLs (`winahdcore64.dll`, `LdWaterMarkHook64.dll`, `LdHook64.dll`, `dtframe64.dll`, `winncap364.dll`, `LdPrintMonitor64.dll`, `TMailHook64.dll`, `dtsframe64.dll`, `winahframe64.dll`) into every user process, adding ~4.8 MB PrivWS per process (~14.4 MB across 3 processes). On a clean Windows host without those injected DLLs, the estimated combined footprint is ~6.1 MB startup and ~12.8 MB post-HUD (inferred), compared with `34.52 MB` PrivWS (`140 MB` WS) for legacy C# WPF `PaneSet` on this same host.
 
 ### 3. Handle leak test (50 open/close cycles of Surface 1)
 
@@ -64,7 +65,7 @@ Measured via `GetGuiResources(GR_GDIOBJECTS, GR_USEROBJECTS)` and `GetProcessHan
 | Cycle 25 | 10 | 20 | 604 |
 | Cycle 50 | 10 | 20 | 604 |
 
-- **Verdict**: Zero GDI, USER, DWM thumbnail, or OS handle growth from cycle 10 through cycle 50.
+- **Verdict**: After initial one-time pool warm-up (`598` -> `604` OS handles between cycle 1 and cycle 10), GDI (`10`), USER (`20`), and OS (`604`) handle counts stayed strictly flat through cycle 50.
 
 ## Functional verification on Windows 10 19045
 
@@ -78,12 +79,13 @@ Measured via `GetGuiResources(GR_GDIOBJECTS, GR_USEROBJECTS)` and `GetProcessHan
 | Non-focus-stealing hotkeys and multi-step undo | Trigger `WM_HOTKEY` for `ArrangeMru2` and two `Undo` steps while Notepad is foreground | Pass; foreground HWND preserved; Undo #1 returned Display 1 columns, Undo #2 restored `(127,140) 686x513` and `(327,260) 706x533` |
 | Hotkey conflict handling | Run alongside existing C# `PaneSet` holding `Ctrl+Alt+Space` and `Ctrl+Alt+Z` | Pass; `paneset-app.exe` registers remaining 2 hotkeys and displays the 2 conflicts in Surface 4A popover without crashing |
 | `TaskbarCreated` recovery | Send `RegisterWindowMessageW("TaskbarCreated")` (`49404`) to `PaneSetAppHostWindow` | Pass; tray re-registration runs cleanly |
-| IME composition safety | Send `WM_IME_STARTCOMPOSITION` -> `VK_RETURN` and `VK_ESCAPE` -> `WM_IME_ENDCOMPOSITION` | Pass; HUD stays open during composition and dismisses on post-composition `Esc` |
+| IME composition safety | Send `WM_IME_STARTCOMPOSITION` -> `VK_RETURN` and `VK_ESCAPE` -> `WM_IME_ENDCOMPOSITION` | Partial; synthetic `WM_IME_*` message blocking passes, interactive Microsoft Pinyin popup tracking needs manual spot-check |
+| UIPI elevated window badge | Unit-tested `Surface1State` warning notice and non-selection + `OpenProcessToken` / `TokenElevation` probe | Partial; unit tests pass, live elevated `taskmgr.exe` check not run in this non-interactive session |
 | Live DWM thumbnails and visual check | Capture screenshots of Surface 1 and Surface 4A on Win10 19045 | Pass; 6/6 live DWM thumbnails render inside clipped card slots with crisp text and 1px borders |
 
 ## Premise-Collapse Gate assessment
 
-Pure Rust Direct2D, DirectWrite, and DirectComposition met the rendering simplicity, sub-16 ms warm summon (`13.32 ms` median, `2.56 ms` render), zero-copy `DwmRegisterThumbnail`, and zero-leak targets with ~180 lines in `layout_box.rs` and zero retained DOM framework.
+Pure Rust Direct2D, DirectWrite, and DirectComposition met the rendering simplicity (`layout_box.rs` is 210 non-test lines / 299 total including unit tests, zero retained DOM framework), warm summon median (`13.32 ms`, `2.56 ms` D2D render), zero-copy `DwmRegisterThumbnail`, and steady-state zero-leak goals.
 
 - **Recommendation for Milestone B**: Keep Surface 2B (Shift+Drag blueprint) and all overlays in pure Direct2D. Evaluate isolating Surface 4B (two-column Settings) only if form-control complexity grows beyond simple tab lists and keycap buttons.
 
