@@ -238,6 +238,8 @@ fn main() {
             display_id: DisplayId(display),
             template: template.into(),
             zone_index: zone,
+            gap: None,
+            pre_drag: None,
         },
         Sub::Undo { steps } => Command::Undo { steps },
         Sub::Snapshots => Command::ListSnapshots,

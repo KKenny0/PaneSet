@@ -4,12 +4,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use paneset_core::drag::{DragPlacementCommit, DragPlacementStateMachine, DragZoneView};
-use paneset_core::layout::{DEFAULT_GAP, zones};
-use paneset_protocol::{DisplayId, Point, Rect, WindowId};
+use paneset_core::layout::zones;
+use paneset_protocol::{DisplayId, Point, PreDragSnapshot, Rect, WindowId};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -19,11 +20,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_EXSTYLE, GWL_STYLE,
-    GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    HHOOK, IsWindow, IsZoomed, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, OBJID_WINDOW,
-    PostMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN, WM_LBUTTONUP, WM_RBUTTONUP,
-    WM_SYSKEYDOWN, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    GetCursorPos, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HHOOK, IsWindow, IsZoomed, KBDLLHOOKSTRUCT, KillTimer,
+    LLKHF_INJECTED, OBJID_WINDOW, PostMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_KEYDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_SYSKEYDOWN, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 
 use crate::d2d::{GraphicsContext, rect_to_protocol};
@@ -46,6 +47,8 @@ pub struct DragDropRequest {
     pub window_id: WindowId,
     pub display_id: DisplayId,
     pub commit: DragPlacementCommit,
+    pub pre_drag: Option<PreDragSnapshot>,
+    pub gap_px: i32,
     pub work_area: Rect,
     pub dpi: u32,
     pub window_title: String,
@@ -62,7 +65,9 @@ pub struct DragMonitor {
     overlay: DragOverlay,
     enabled: bool,
     modifier: DragModifier,
+    gap_px: i32,
     session_hwnd: Option<HWND>,
+    session_pre_drag: Option<PreDragSnapshot>,
     session_title: String,
     view: DragZoneView,
     current_dpi: u32,
@@ -75,6 +80,7 @@ impl DragMonitor {
         theme: ThemeMode,
         enabled: bool,
         modifier: DragModifier,
+        gap_px: i32,
     ) -> windows::core::Result<Self> {
         let overlay = DragOverlay::create(host_hwnd, graphics, theme)?;
         DRAG_HOST_HWND.store(host_hwnd.0 as isize, Ordering::Release);
@@ -101,7 +107,9 @@ impl DragMonitor {
             overlay,
             enabled,
             modifier,
+            gap_px,
             session_hwnd: None,
+            session_pre_drag: None,
             session_title: String::new(),
             view: DragZoneView {
                 work_area: Rect::default(),
@@ -120,9 +128,10 @@ impl DragMonitor {
         self.overlay.set_theme(theme);
     }
 
-    pub fn update_config(&mut self, enabled: bool, modifier: DragModifier) {
+    pub fn update_config(&mut self, enabled: bool, modifier: DragModifier, gap_px: i32) {
         self.enabled = enabled;
         self.modifier = modifier;
+        self.gap_px = gap_px;
         if !enabled && self.session_hwnd.is_some() {
             let _ = self.on_move_size_end(HWND::default());
         }
@@ -140,8 +149,15 @@ impl DragMonitor {
         };
         let primary_down = logical_primary_button_down();
         let maximized = unsafe { IsZoomed(hwnd).as_bool() };
+        let start_mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
 
         self.session_hwnd = Some(hwnd);
+        self.session_pre_drag = Some(PreDragSnapshot {
+            bounds,
+            normal_bounds: window_normal_bounds(hwnd),
+            display_id: DisplayId(start_mon.0 as usize as u64),
+            maximized,
+        });
         self.session_title = read_window_title(hwnd);
         ESCAPE_SEEN.store(false, Ordering::Release);
         PRIMARY_RELEASE_SEEN.store(false, Ordering::Release);
@@ -188,7 +204,7 @@ impl DragMonitor {
 
         if work_area != self.view.work_area {
             let z =
-                zones(work_area, self.machine.active_template(), DEFAULT_GAP).unwrap_or_default();
+                zones(work_area, self.machine.active_template(), self.gap_px).unwrap_or_default();
             let slots = compute_drag_thumb_slots(work_area, scale);
             self.view = DragZoneView {
                 work_area,
@@ -206,7 +222,7 @@ impl DragMonitor {
             self.view.zones = zones(
                 self.view.work_area,
                 self.machine.active_template(),
-                DEFAULT_GAP,
+                self.gap_px,
             )
             .unwrap_or_default();
         }
@@ -250,6 +266,8 @@ impl DragMonitor {
             .should_commit(&self.view, release_seen, primary_down_now);
 
         let title = std::mem::take(&mut self.session_title);
+        let pre_drag = self.session_pre_drag.take();
+        let gap_px = self.gap_px;
         let dpi = self.current_dpi;
         self.machine.end();
         self.session_hwnd = None;
@@ -265,6 +283,8 @@ impl DragMonitor {
                 display_id: DisplayId(hmon.0 as usize as u64),
                 work_area: c.work_area,
                 commit: c,
+                pre_drag,
+                gap_px,
                 dpi,
                 window_title: title,
             }
@@ -358,6 +378,18 @@ fn window_visible_bounds(hwnd: HWND) -> Option<Rect> {
     }
     if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
         Some(rect_to_protocol(rect))
+    } else {
+        None
+    }
+}
+
+fn window_normal_bounds(hwnd: HWND) -> Option<Rect> {
+    let mut wp = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetWindowPlacement(hwnd, &mut wp) }.is_ok() {
+        Some(rect_to_protocol(wp.rcNormalPosition))
     } else {
         None
     }

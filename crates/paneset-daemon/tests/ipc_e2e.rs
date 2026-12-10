@@ -165,6 +165,8 @@ fn mock_daemon_ipc_full_arrange_mru_undo_and_restart_persistence() {
             display_id: DisplayId(1),
             template: ZoneTemplate::MainAndSide,
             zone_index: 0,
+            gap: None,
+            pre_drag: None,
         },
     )
     .unwrap()

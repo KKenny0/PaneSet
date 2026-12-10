@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use paneset_protocol::{
-    ArrangementKind, Command, DaemonStatus, DisplayArea, DisplayId, OperationReport, Request,
-    Response, ResponsePayload, SnapshotSummary, WindowId, WindowInfo, ZoneTemplate,
+    ArrangementKind, Command, DaemonStatus, DisplayArea, DisplayId, OperationReport,
+    PreDragSnapshot, Request, Response, ResponsePayload, SnapshotSummary, WindowId, WindowInfo,
+    ZoneTemplate,
 };
 use thiserror::Error;
 
@@ -173,12 +174,16 @@ impl IpcClient {
         display_id: DisplayId,
         template: ZoneTemplate,
         zone_index: usize,
+        gap: Option<i32>,
+        pre_drag: Option<PreDragSnapshot>,
     ) -> Result<OperationReport, IpcError> {
         match self.send(Command::PlaceWindow {
             window_id,
             display_id,
             template,
             zone_index,
+            gap,
+            pre_drag,
         })? {
             ResponsePayload::Operation(op) => Ok(op),
             other => Err(IpcError::Protocol(format!(

@@ -168,6 +168,7 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
         theme,
         settings.drag_enabled,
         settings.drag_modifier,
+        settings.gap_px,
     )
     .map_err(|e| format!("DragMonitor init failed: {e}"))?;
     let undo_toast = UndoToast::create(hwnd, Rc::clone(&graphics), theme)
@@ -387,7 +388,7 @@ impl HostApp {
         }
 
         self.drag_monitor
-            .update_config(next.drag_enabled, next.drag_modifier);
+            .update_config(next.drag_enabled, next.drag_modifier, next.gap_px);
 
         let resolved_theme = next.theme.resolve(query_system_theme());
         if resolved_theme != self.theme {
@@ -559,6 +560,8 @@ impl HostApp {
                 req.display_id,
                 req.commit.template,
                 req.commit.zone_index,
+                Some(req.gap_px),
+                req.pre_drag.clone(),
             )
         }) {
             Ok(op) => {

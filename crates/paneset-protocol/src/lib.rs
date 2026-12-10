@@ -138,6 +138,15 @@ pub enum SnapshotKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreDragSnapshot {
+    pub bounds: Rect,
+    #[serde(default)]
+    pub normal_bounds: Option<Rect>,
+    pub display_id: DisplayId,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowStateSnapshot {
     pub identity: WindowIdentity,
     pub title: String,
@@ -259,6 +268,10 @@ pub enum Command {
         display_id: DisplayId,
         template: ZoneTemplate,
         zone_index: usize,
+        #[serde(default)]
+        gap: Option<i32>,
+        #[serde(default)]
+        pre_drag: Option<PreDragSnapshot>,
     },
     Undo {
         steps: usize,

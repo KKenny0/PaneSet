@@ -285,6 +285,7 @@ mod windows_cli_tests {
                     display_id,
                     template,
                     zone_index,
+                    ..
                 } => {
                     assert_eq!(window_id, WindowId(42));
                     assert_eq!(display_id, DisplayId(65697));

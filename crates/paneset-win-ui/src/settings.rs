@@ -373,10 +373,9 @@ impl AppSettings {
         if !path.exists() {
             return (Self::default(), None);
         }
-        match fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        {
+        match fs::read_to_string(path).ok().and_then(|raw| {
+            serde_json::from_str::<AppSettings>(raw.trim_start_matches('\u{feff}')).ok()
+        }) {
             Some(mut loaded) => {
                 loaded.sanitize();
                 (loaded, None)
@@ -559,6 +558,12 @@ mod tests {
         let (loaded, warn) = AppSettings::load_or_default(&path);
         assert!(warn.is_none());
         assert_eq!(loaded, settings);
+
+        let with_bom = format!("\u{feff}{}", fs::read_to_string(&path).unwrap());
+        fs::write(&path, with_bom).unwrap();
+        let (loaded_bom, warn_bom) = AppSettings::load_or_default(&path);
+        assert!(warn_bom.is_none());
+        assert_eq!(loaded_bom, settings);
 
         fs::write(&path, "{broken json").unwrap();
         let (fallback, warn2) = AppSettings::load_or_default(&path);

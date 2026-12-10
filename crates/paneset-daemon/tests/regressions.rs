@@ -227,6 +227,8 @@ fn finding_22_multistep_undo_aggregates_outcomes_and_rejects_zero() {
                 display_id: DisplayId(1),
                 template: ZoneTemplate::MainAndSide,
                 zone_index: 0,
+                gap: None,
+                pre_drag: None,
             }
         )
         .unwrap()
