@@ -3,6 +3,10 @@ pub mod d2d;
 #[cfg(windows)]
 pub mod daemon_host;
 #[cfg(windows)]
+pub mod drag_monitor;
+#[cfg(windows)]
+pub mod drag_overlay;
+#[cfg(windows)]
 pub mod hotkeys;
 #[cfg(windows)]
 pub mod hud_overview;
@@ -20,3 +24,5 @@ pub mod thumbnails;
 pub mod tray;
 #[cfg(windows)]
 pub mod tray_popover;
+#[cfg(windows)]
+pub mod undo_toast;

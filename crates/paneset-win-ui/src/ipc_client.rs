@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use paneset_protocol::{
     ArrangementKind, Command, DaemonStatus, DisplayArea, DisplayId, OperationReport, Request,
-    Response, ResponsePayload, SnapshotSummary, WindowId, WindowInfo,
+    Response, ResponsePayload, SnapshotSummary, WindowId, WindowInfo, ZoneTemplate,
 };
 use thiserror::Error;
 
@@ -163,6 +163,26 @@ impl IpcClient {
             ResponsePayload::Operation(op) => Ok(op),
             other => Err(IpcError::Protocol(format!(
                 "unexpected screen response: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn place_window(
+        &self,
+        window_id: WindowId,
+        display_id: DisplayId,
+        template: ZoneTemplate,
+        zone_index: usize,
+    ) -> Result<OperationReport, IpcError> {
+        match self.send(Command::PlaceWindow {
+            window_id,
+            display_id,
+            template,
+            zone_index,
+        })? {
+            ResponsePayload::Operation(op) => Ok(op),
+            other => Err(IpcError::Protocol(format!(
+                "unexpected place response: {other:?}"
             ))),
         }
     }

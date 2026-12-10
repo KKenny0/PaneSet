@@ -1,4 +1,5 @@
-use paneset_protocol::Rect;
+use paneset_core::drag::{DragThumbSlot, ZoneTemplateCatalog};
+use paneset_protocol::{Rect, ZoneTemplate};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DpiScale(pub f32);
@@ -241,6 +242,45 @@ pub fn anchor_popover(
     )
 }
 
+pub fn compute_drag_thumb_slots(work_area: Rect, scale: DpiScale) -> Vec<DragThumbSlot> {
+    let slot_w = scale.to_px_i32(84.0).max(40);
+    let slot_h = scale.to_px_i32(50.0).max(28);
+    let gap = scale.to_px_i32(8.0).max(2);
+    let order = ZoneTemplateCatalog::ORDER;
+    let total_w = slot_w * order.len() as i32 + gap * (order.len() as i32 - 1);
+    let start_x = work_area.x + ((work_area.width - total_w) / 2).max(0);
+    let y = work_area.y + scale.to_px_i32(16.0);
+    order
+        .iter()
+        .enumerate()
+        .map(|(i, &template)| DragThumbSlot {
+            rect: Rect::new(start_x + i as i32 * (slot_w + gap), y, slot_w, slot_h),
+            template,
+        })
+        .collect()
+}
+
+pub fn drag_zone_label(template: ZoneTemplate, zone_index: usize) -> &'static str {
+    match (template, zone_index) {
+        (ZoneTemplate::TwoColumns, 0) => "左半屏 · 50%",
+        (ZoneTemplate::TwoColumns, 1) => "右半屏 · 50%",
+        (ZoneTemplate::ThreeColumns, 0) => "左栏 · 1/3",
+        (ZoneTemplate::ThreeColumns, 1) => "中栏 · 1/3",
+        (ZoneTemplate::ThreeColumns, 2) => "右栏 · 1/3",
+        (ZoneTemplate::MainAndSide, 0) => "主工作区 · 2/3",
+        (ZoneTemplate::MainAndSide, 1) => "侧对照栏 · 1/3",
+        (ZoneTemplate::SideAndMain, 0) => "侧参考栏 · 1/3",
+        (ZoneTemplate::SideAndMain, 1) => "主工作区 · 2/3",
+        (ZoneTemplate::TwoRows, 0) => "上半屏 · 50%",
+        (ZoneTemplate::TwoRows, 1) => "下半屏 · 50%",
+        (ZoneTemplate::Grid, 0) => "左上象限",
+        (ZoneTemplate::Grid, 1) => "右上象限",
+        (ZoneTemplate::Grid, 2) => "左下象限",
+        (ZoneTemplate::Grid, 3) => "右下象限",
+        _ => "投放分区",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +335,21 @@ mod tests {
         let pop_bot = anchor_popover(1860, 1060, work_bot_tb, 336, 460, 8);
         assert_eq!(pop_bot.y + pop_bot.height, 1032);
         assert_eq!(pop_bot.x + pop_bot.width, 1912);
+    }
+
+    #[test]
+    fn drag_thumb_slots_center_six_templates_inside_work_area() {
+        let work = Rect::new(2560, 40, 2560, 1400);
+        let slots = compute_drag_thumb_slots(work, DpiScale::from_dpi(96));
+        assert_eq!(slots.len(), 6);
+        assert_eq!(slots[0].template, ZoneTemplate::TwoColumns);
+        assert_eq!(slots[5].template, ZoneTemplate::Grid);
+        assert!(slots[0].rect.x > work.x);
+        assert!(slots[5].rect.right() < work.right());
+        assert_eq!(slots[0].rect.y, 56);
+        assert_eq!(
+            drag_zone_label(ZoneTemplate::MainAndSide, 0),
+            "主工作区 · 2/3"
+        );
     }
 }

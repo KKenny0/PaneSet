@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow,
     SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
     TrackPopupMenuEx, TranslateMessage, WM_COMMAND, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -34,14 +34,19 @@ use crate::d2d::{
 use crate::daemon_host::{
     DEFAULT_SINGLE_INSTANCE_MUTEX, DaemonHost, DaemonHostError, SingleInstanceGuard,
 };
+use crate::drag_monitor::{
+    DragDropRequest, DragMonitor, TIMER_DRAG_TICK, WM_APP_DRAG_END, WM_APP_DRAG_START,
+};
 use crate::hotkeys::HotkeyManager;
 use crate::hud_overview::{HudAction, OverviewHud, WM_APP_HUD_ACTION};
 use crate::ipc_client::IpcError;
+use crate::layout_box::drag_zone_label;
 use crate::settings::{AppSettings, HotkeySlot, default_settings_path, startup};
 use crate::settings_window::{SettingsWindow, WM_APP_SETTINGS_CHANGED};
 use crate::state::{HudNotice, NoticeSeverity, Surface1State, TrayPopoverState};
 use crate::theme::ThemeMode;
 use crate::tray_popover::{PopoverCommand, TrayPopover, WM_APP_POPOVER_ACTION, rect_center};
+use crate::undo_toast::{UndoToast, WM_APP_TOAST_UNDO};
 
 pub const HOST_WINDOW_CLASS: windows::core::PCWSTR = w!("PaneSetAppHostWindow");
 const WM_TRAY_CALLBACK: u32 = 0x8000 + 0x50;
@@ -157,6 +162,16 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     let settings_window =
         SettingsWindow::create(hwnd, Rc::clone(&graphics), theme, settings.clone())
             .map_err(|e| format!("SettingsWindow init failed: {e}"))?;
+    let drag_monitor = DragMonitor::create(
+        hwnd,
+        Rc::clone(&graphics),
+        theme,
+        settings.drag_enabled,
+        settings.drag_modifier,
+    )
+    .map_err(|e| format!("DragMonitor init failed: {e}"))?;
+    let undo_toast = UndoToast::create(hwnd, Rc::clone(&graphics), theme)
+        .map_err(|e| format!("UndoToast init failed: {e}"))?;
     graphics.trim();
 
     tracing::info!(
@@ -175,6 +190,8 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
         hud_actions,
         popover,
         settings_window,
+        drag_monitor,
+        undo_toast,
         settings,
         settings_path,
         tray_icon,
@@ -215,6 +232,8 @@ struct HostApp {
     hud_actions: Rc<RefCell<VecDeque<HudAction>>>,
     popover: TrayPopover,
     settings_window: SettingsWindow,
+    drag_monitor: DragMonitor,
+    undo_toast: UndoToast,
     settings: AppSettings,
     settings_path: PathBuf,
     tray_icon: HICON,
@@ -279,7 +298,9 @@ impl HostApp {
             && fg_hwnd != self.hwnd
             && fg_hwnd != self.hud.hwnd()
             && fg_hwnd != self.popover.hwnd()
-            && fg_hwnd != self.settings_window.hwnd())
+            && fg_hwnd != self.settings_window.hwnd()
+            && fg_hwnd != self.drag_monitor.overlay().hwnd()
+            && fg_hwnd != self.undo_toast.hwnd())
         .then_some(WindowId(fg_hwnd.0 as usize as u64));
 
         let fallback_display = cursor_display_id();
@@ -365,12 +386,17 @@ impl HostApp {
             self.hotkeys.rebind(&next.hotkeys);
         }
 
+        self.drag_monitor
+            .update_config(next.drag_enabled, next.drag_modifier);
+
         let resolved_theme = next.theme.resolve(query_system_theme());
         if resolved_theme != self.theme {
             self.theme = resolved_theme;
             self.popover.set_theme(resolved_theme);
             self.hud.set_theme(resolved_theme);
             self.settings_window.set_theme(resolved_theme);
+            self.drag_monitor.set_theme(resolved_theme);
+            self.undo_toast.set_theme(resolved_theme);
         }
 
         if let Err(err) = next.save_atomic(&self.settings_path) {
@@ -525,6 +551,52 @@ impl HostApp {
         }
     }
 
+    fn commit_drag_drop(&mut self, req: DragDropRequest) {
+        let zone_label = drag_zone_label(req.commit.template, req.commit.zone_index);
+        match self.call_daemon(|c| {
+            c.place_window(
+                req.window_id,
+                req.display_id,
+                req.commit.template,
+                req.commit.zone_index,
+            )
+        }) {
+            Ok(op) => {
+                let msg = if op.all_succeeded() {
+                    if req.window_title.is_empty() {
+                        format!("已投放至 {zone_label}")
+                    } else {
+                        format!("已投放「{}」至 {zone_label}", req.window_title)
+                    }
+                } else {
+                    op.notice.clone()
+                };
+                self.last_notice = Some(HudNotice {
+                    severity: if op.all_succeeded() {
+                        NoticeSeverity::Info
+                    } else {
+                        NoticeSeverity::Warning
+                    },
+                    text: msg.clone(),
+                });
+                if op.all_succeeded() {
+                    self.undo_toast.show(
+                        req.work_area,
+                        req.dpi,
+                        msg,
+                        self.settings.hotkeys.undo.display_label(),
+                    );
+                }
+            }
+            Err(err) => {
+                self.last_notice = Some(HudNotice {
+                    severity: NoticeSeverity::Error,
+                    text: err.to_string(),
+                });
+            }
+        }
+    }
+
     fn run_undo(&mut self, steps: usize) {
         match self.call_daemon(|c| c.undo(steps)) {
             Ok(op) => {
@@ -614,6 +686,8 @@ impl HostApp {
             self.popover.set_theme(next_theme);
             self.hud.set_theme(next_theme);
             self.settings_window.set_theme(next_theme);
+            self.drag_monitor.set_theme(next_theme);
+            self.undo_toast.set_theme(next_theme);
         }
         let next_icon = build_tray_icon();
         if !next_icon.0.is_null() {
@@ -637,6 +711,8 @@ impl HostApp {
         self.hud.hide();
         self.popover.hide();
         self.settings_window.hide();
+        self.undo_toast.hide();
+        self.drag_monitor.overlay().hide();
         unsafe {
             PostQuitMessage(0);
         }
@@ -646,6 +722,8 @@ impl HostApp {
         self.hud.hide();
         self.popover.hide();
         self.settings_window.hide();
+        self.undo_toast.hide();
+        self.drag_monitor.overlay().hide();
         self.hotkeys.unregister_all();
         if self.tray_added {
             let _ = remove_tray_icon(self.hwnd);
@@ -786,6 +864,30 @@ unsafe extern "system" fn host_wnd_proc(
             }
             WM_APP_SETTINGS_CHANGED => {
                 app.apply_settings_from_window();
+                return LRESULT(0);
+            }
+            WM_APP_DRAG_START => {
+                app.drag_monitor
+                    .on_move_size_start(HWND(wparam.0 as *mut core::ffi::c_void));
+                return LRESULT(0);
+            }
+            WM_APP_DRAG_END => {
+                if let Some(req) = app
+                    .drag_monitor
+                    .on_move_size_end(HWND(wparam.0 as *mut core::ffi::c_void))
+                {
+                    app.commit_drag_drop(req);
+                }
+                return LRESULT(0);
+            }
+            WM_TIMER => {
+                if wparam.0 == TIMER_DRAG_TICK {
+                    app.drag_monitor.on_tick();
+                    return LRESULT(0);
+                }
+            }
+            WM_APP_TOAST_UNDO => {
+                app.run_undo(1);
                 return LRESULT(0);
             }
             WM_COMMAND => {

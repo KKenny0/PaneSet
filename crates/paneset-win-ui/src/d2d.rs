@@ -2,16 +2,17 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
 
-use paneset_protocol::ArrangementKind;
+use paneset_protocol::{ArrangementKind, ZoneTemplate};
 use windows::Win32::Foundation::{HMODULE, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DASH_STYLE_DASH, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT,
-    D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    D2D1_STROKE_STYLE_PROPERTIES1, D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext,
+    ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
@@ -89,6 +90,7 @@ pub struct GraphicsContext {
     dxgi_factory: IDXGIFactory2,
     _d2d_factory: ID2D1Factory1,
     d2d_device: ID2D1Device,
+    dashed_stroke: ID2D1StrokeStyle,
     dcomp_device: IDCompositionDevice,
     dwrite_factory: IDWriteFactory,
     tabular_typography: IDWriteTypography,
@@ -113,6 +115,12 @@ impl GraphicsContext {
         let d2d_factory: ID2D1Factory1 =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }?;
         let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device) }?;
+        let dash_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+            dashStyle: D2D1_DASH_STYLE_DASH,
+            ..Default::default()
+        };
+        let dashed_stroke: ID2D1StrokeStyle =
+            unsafe { d2d_factory.CreateStrokeStyle(&dash_props, None) }?.into();
         let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device) }?;
         let dwrite_factory: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
@@ -205,6 +213,7 @@ impl GraphicsContext {
             dxgi_factory,
             _d2d_factory: d2d_factory,
             d2d_device,
+            dashed_stroke,
             dcomp_device,
             dwrite_factory,
             tabular_typography,
@@ -528,6 +537,33 @@ impl<'a> FramePainter<'a> {
         }
     }
 
+    pub fn stroke_rounded_rect_dashed(
+        &self,
+        rect: DipRect,
+        radius: f32,
+        stroke_width: f32,
+        color: Rgba,
+    ) {
+        if rect.is_empty() || color.a <= 0.0 || stroke_width <= 0.0 {
+            return;
+        }
+        let half = stroke_width * 0.5;
+        let inset = rect.inset(half, half);
+        if inset.is_empty() {
+            return;
+        }
+        self.set_color(color);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: to_d2d_rect(inset),
+            radiusX: (radius - half).max(0.0),
+            radiusY: (radius - half).max(0.0),
+        };
+        unsafe {
+            self.dc
+                .DrawRoundedRectangle(&rr, self.brush, stroke_width, &self.ctx.dashed_stroke);
+        }
+    }
+
     pub fn draw_line(&self, x1: f32, y1: f32, x2: f32, y2: f32, stroke_width: f32, color: Rgba) {
         if color.a <= 0.0 {
             return;
@@ -702,6 +738,74 @@ impl<'a> FramePainter<'a> {
                             w,
                             h,
                         );
+                        self.stroke_rounded_rect(cell, 1.4, sw, color);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn draw_drag_template_glyph(&self, rect: DipRect, template: ZoneTemplate, color: Rgba) {
+        let sw = self.one_px().max(1.1);
+        let gap = 2.0;
+        let fill = color.with_alpha(0.18);
+        match template {
+            ZoneTemplate::TwoColumns => {
+                let w = (rect.w - gap) * 0.5;
+                for i in 0..2 {
+                    let r = DipRect::new(rect.x + i as f32 * (w + gap), rect.y, w, rect.h);
+                    self.fill_rounded_rect(r, 1.8, fill);
+                    self.stroke_rounded_rect(r, 1.8, sw, color);
+                }
+            }
+            ZoneTemplate::ThreeColumns => {
+                let w = (rect.w - gap * 2.0) / 3.0;
+                for i in 0..3 {
+                    let r = DipRect::new(rect.x + i as f32 * (w + gap), rect.y, w, rect.h);
+                    self.fill_rounded_rect(r, 1.5, fill);
+                    self.stroke_rounded_rect(r, 1.5, sw, color);
+                }
+            }
+            ZoneTemplate::MainAndSide => {
+                let w1 = (rect.w - gap) * 0.66;
+                let w2 = rect.w - gap - w1;
+                let a = DipRect::new(rect.x, rect.y, w1, rect.h);
+                let b = DipRect::new(rect.x + w1 + gap, rect.y, w2, rect.h);
+                self.fill_rounded_rect(a, 1.8, color.with_alpha(0.30));
+                self.stroke_rounded_rect(a, 1.8, sw, color);
+                self.fill_rounded_rect(b, 1.8, fill);
+                self.stroke_rounded_rect(b, 1.8, sw, color);
+            }
+            ZoneTemplate::SideAndMain => {
+                let w1 = (rect.w - gap) * 0.34;
+                let w2 = rect.w - gap - w1;
+                let a = DipRect::new(rect.x, rect.y, w1, rect.h);
+                let b = DipRect::new(rect.x + w1 + gap, rect.y, w2, rect.h);
+                self.fill_rounded_rect(a, 1.8, fill);
+                self.stroke_rounded_rect(a, 1.8, sw, color);
+                self.fill_rounded_rect(b, 1.8, color.with_alpha(0.30));
+                self.stroke_rounded_rect(b, 1.8, sw, color);
+            }
+            ZoneTemplate::TwoRows => {
+                let h = (rect.h - gap) * 0.5;
+                for i in 0..2 {
+                    let r = DipRect::new(rect.x, rect.y + i as f32 * (h + gap), rect.w, h);
+                    self.fill_rounded_rect(r, 1.8, fill);
+                    self.stroke_rounded_rect(r, 1.8, sw, color);
+                }
+            }
+            ZoneTemplate::Grid => {
+                let w = (rect.w - gap) * 0.5;
+                let h = (rect.h - gap) * 0.5;
+                for r in 0..2 {
+                    for c in 0..2 {
+                        let cell = DipRect::new(
+                            rect.x + c as f32 * (w + gap),
+                            rect.y + r as f32 * (h + gap),
+                            w,
+                            h,
+                        );
+                        self.fill_rounded_rect(cell, 1.4, fill);
                         self.stroke_rounded_rect(cell, 1.4, sw, color);
                     }
                 }
