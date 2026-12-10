@@ -26,12 +26,11 @@ use windows::Win32::Graphics::DirectComposition::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
-    IDWriteTextFormat, IDWriteTypography,
+    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteTextFormat, IDWriteTypography,
 };
 use windows::Win32::Graphics::Dwm::{
     DWM_SYSTEMBACKDROP_TYPE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
@@ -132,7 +131,7 @@ impl GraphicsContext {
         let fmt_brand = create_text_format(
             &dwrite_factory,
             ui_font,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_WEIGHT_BOLD,
             13.5,
             true,
         )?;
@@ -146,14 +145,14 @@ impl GraphicsContext {
         let fmt_body_medium = create_text_format(
             &dwrite_factory,
             ui_font,
-            DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_FONT_WEIGHT_NORMAL,
             12.5,
             true,
         )?;
         let fmt_body_semibold = create_text_format(
             &dwrite_factory,
             ui_font,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_WEIGHT_BOLD,
             12.5,
             true,
         )?;
@@ -161,14 +160,14 @@ impl GraphicsContext {
             &dwrite_factory,
             ui_font,
             DWRITE_FONT_WEIGHT_NORMAL,
-            11.2,
+            11.5,
             true,
         )?;
         let fmt_small_medium = create_text_format(
             &dwrite_factory,
             ui_font,
-            DWRITE_FONT_WEIGHT_MEDIUM,
-            11.2,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            11.5,
             true,
         )?;
         let fmt_caption = create_text_format(
@@ -554,7 +553,17 @@ impl<'a> FramePainter<'a> {
         align: TextAlign,
         v_center: bool,
     ) {
-        self.draw_text_inner(text, rect, style, color, align, v_center, false, false);
+        self.draw_text_spec(
+            text,
+            rect,
+            TextDrawSpec {
+                style,
+                color,
+                align,
+                v_center,
+                tabular: false,
+            },
+        );
     }
 
     pub fn draw_text_tabular(
@@ -566,37 +575,25 @@ impl<'a> FramePainter<'a> {
         align: TextAlign,
         v_center: bool,
     ) {
-        self.draw_text_inner(text, rect, style, color, align, v_center, true, false);
+        self.draw_text_spec(
+            text,
+            rect,
+            TextDrawSpec {
+                style,
+                color,
+                align,
+                v_center,
+                tabular: true,
+            },
+        );
     }
 
-    pub fn draw_text_wrapped(
-        &self,
-        text: &str,
-        rect: DipRect,
-        style: TextStyle,
-        color: Rgba,
-        align: TextAlign,
-    ) {
-        self.draw_text_inner(text, rect, style, color, align, false, false, true);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_text_inner(
-        &self,
-        text: &str,
-        rect: DipRect,
-        style: TextStyle,
-        color: Rgba,
-        align: TextAlign,
-        v_center: bool,
-        tabular: bool,
-        wrap: bool,
-    ) {
-        if text.is_empty() || rect.is_empty() || color.a <= 0.0 {
+    fn draw_text_spec(&self, text: &str, rect: DipRect, spec: TextDrawSpec) {
+        if text.is_empty() || rect.is_empty() || spec.color.a <= 0.0 {
             return;
         }
         let wide: Vec<u16> = text.encode_utf16().collect();
-        let format = self.ctx.text_format(style);
+        let format = self.ctx.text_format(spec.style);
         let Ok(layout) = (unsafe {
             self.ctx.dwrite_factory.CreateTextLayout(
                 &wide,
@@ -608,22 +605,18 @@ impl<'a> FramePainter<'a> {
             return;
         };
         unsafe {
-            let _ = layout.SetTextAlignment(match align {
+            let _ = layout.SetTextAlignment(match spec.align {
                 TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
                 TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
-            let _ = layout.SetParagraphAlignment(if v_center {
+            let _ = layout.SetParagraphAlignment(if spec.v_center {
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER
             } else {
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR
             });
-            let _ = layout.SetWordWrapping(if wrap {
-                DWRITE_WORD_WRAPPING_WRAP
-            } else {
-                DWRITE_WORD_WRAPPING_NO_WRAP
-            });
-            if tabular {
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            if spec.tabular {
                 let _ = layout.SetTypography(
                     &self.ctx.tabular_typography,
                     DWRITE_TEXT_RANGE {
@@ -632,7 +625,7 @@ impl<'a> FramePainter<'a> {
                     },
                 );
             }
-            self.set_color(color);
+            self.set_color(spec.color);
             self.dc.DrawTextLayout(
                 Vector2 {
                     x: rect.x,
@@ -735,6 +728,14 @@ impl<'a> FramePainter<'a> {
             palette.rim,
         );
     }
+}
+
+struct TextDrawSpec {
+    style: TextStyle,
+    color: Rgba,
+    align: TextAlign,
+    v_center: bool,
+    tabular: bool,
 }
 
 fn to_d2d_rect(r: DipRect) -> D2D_RECT_F {
@@ -1008,9 +1009,6 @@ pub fn apply_window_backdrop(hwnd: HWND, mode: ThemeMode, requested: BackdropKin
             }
         }
         BackdropKind::Win10Acrylic => {
-            // Keep Win10 DirectComposition surfaces crisp at rounded corners by using
-            // solid optical slate + 1px inner rim when acrylic would bleed square corners,
-            // or enabling subtle acrylic tint only if explicitly requested.
             let palette = Palette::for_mode(mode);
             let tint = palette.hud_bg_translucent.with_alpha(0.01).to_abgr_u32();
             if set_win10_accent(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, tint) {
@@ -1129,4 +1127,24 @@ pub fn rect_to_protocol(r: RECT) -> paneset_protocol::Rect {
 
 pub fn is_valid_hwnd(hwnd: HWND) -> bool {
     !hwnd.0.is_null()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+    #[test]
+    fn graphics_context_os_build_and_tray_icon_initialize() {
+        assert!(query_os_build() >= 10240);
+        let ctx = GraphicsContext::new().expect("Direct2D/DirectComposition WARP init");
+        assert!(ctx.measure_text_width("PaneSet", TextStyle::Brand, 200.0) > 10.0);
+        ctx.trim();
+
+        let icon = create_tray_icon(false, 16).expect("tray icon");
+        assert!(!icon.0.is_null());
+        unsafe {
+            let _ = DestroyIcon(icon);
+        }
+    }
 }

@@ -486,7 +486,6 @@ fn paint_topbar(
 ) -> POINT {
     let row = bar.inset(14.0, 10.0);
 
-    // Brand mark + name
     let (brand, rest) = row.split_left(92.0, 10.0);
     p.draw_paneset_mark(brand.x, brand.y + (brand.h - 20.0) * 0.5, 20.0, pal.jade);
     p.draw_text(
@@ -498,7 +497,6 @@ fn paint_topbar(
         true,
     );
 
-    // Right side: scope segmented control
     let (rest, scope_box) = rest.split_right(148.0, 10.0);
     p.fill_rounded_rect(scope_box, 7.0, pal.inset);
     p.stroke_rounded_rect(scope_box, 7.0, p.one_px(), pal.border);
@@ -530,7 +528,6 @@ fn paint_topbar(
         hit_map.push(btn, HitTarget::Scope(scope));
     }
 
-    // MRU quick chips
     let (search_box, mru_strip) = rest.split_right(218.0, 10.0);
     let (mru2, mru3) = mru_strip.split_left(138.0, 6.0);
 
@@ -605,7 +602,6 @@ fn paint_topbar(
     );
     hit_map.push(mru3, HitTarget::MruQuick(3));
 
-    // IME-safe search box
     let search_focused = state.focus_zone == FocusZone::Search;
     p.fill_rounded_rect(search_box, 7.0, pal.inset);
     p.stroke_rounded_rect(
@@ -791,7 +787,6 @@ fn paint_left_grid(
 
     let viewport = rest;
 
-    // Compute total scrollable content height (cards + minimized disclosure)
     let grid_rows = filtered.len().div_ceil(GRID_COLS);
     let cards_h = if grid_rows == 0 {
         110.0
@@ -884,12 +879,10 @@ fn paint_left_grid(
                     border,
                 );
 
-                // Card top bar
                 let card_inner = cell.inset(8.0, 6.0);
                 let (top_bar, rest_card) = card_inner.split_top(20.0, 5.0);
                 let (preview_slot, footer_slot) = rest_card.split_bottom(34.0, 6.0);
 
-                // State tag on left of top bar
                 let display_tag = state.display_short_tag(item.info.display_id);
                 if is_uipi {
                     let tag = DipRect::new(top_bar.x, top_bar.y + 1.0, 68.0, 17.0);
@@ -937,7 +930,6 @@ fn paint_left_grid(
                     );
                 }
 
-                // Order badge on right of top bar
                 let badge = DipRect::new(top_bar.right() - 20.0, top_bar.y, 20.0, 20.0);
                 if let Some(ord) = order {
                     p.fill_rounded_rect(badge, 10.0, pal.jade);
@@ -962,7 +954,6 @@ fn paint_left_grid(
                     );
                 }
 
-                // Preview mat (live DWM thumbnail composites directly inside preview_inner)
                 p.fill_rounded_rect(preview_slot, 5.0, pal.inset);
                 p.stroke_rounded_rect(preview_slot, 5.0, p.one_px(), pal.divider);
 
@@ -971,7 +962,6 @@ fn paint_left_grid(
                     paint_metadata_fallback_card(p, pal, thumb_inner, &item.info, &display_tag);
                 }
 
-                // Footer: title + app · display
                 p.draw_text(
                     &item.info.title,
                     DipRect::new(footer_slot.x, footer_slot.y, footer_slot.w, 18.0),
@@ -990,7 +980,6 @@ fn paint_left_grid(
                     true,
                 );
 
-                // Register card hit region clipped to viewport
                 if let Some(vis_card) = cell.intersect(viewport) {
                     hit_map.push(vis_card, HitTarget::CandidateCard(cand_idx));
                 }
@@ -998,7 +987,6 @@ fn paint_left_grid(
         }
     }
 
-    // Bottom minimized-window disclosure row (honest R6 disclosure)
     if !state.minimized_windows.is_empty() {
         let disc_y = content_area.y + cards_h + 12.0;
         let trigger = DipRect::new(content_area.x, disc_y, content_area.w, 30.0);
@@ -1068,7 +1056,6 @@ fn paint_left_grid(
 
     p.pop_clip();
 
-    // Thin scrollbar indicator
     if state.max_scroll_y > 1.0 {
         let track = DipRect::new(
             viewport.right() - 5.0,
@@ -1149,7 +1136,6 @@ fn paint_right_inspector(
     let inner = pane.inset(14.0, 10.0);
     let (mut top_area, commit_area) = inner.split_bottom(46.0, 10.0);
 
-    // 1. Proportional target display mini-map
     let (disp_hdr, next) = top_area.split_top(18.0, 6.0);
     top_area = next;
     p.draw_text(
@@ -1173,7 +1159,6 @@ fn paint_right_inspector(
     top_area = next;
     paint_display_minimap(p, pal, disp_map, state, hit_map);
 
-    // 2. 4 graphical layout buttons
     let (lay_hdr, next) = top_area.split_top(18.0, 6.0);
     top_area = next;
     p.draw_text(
@@ -1247,7 +1232,6 @@ fn paint_right_inspector(
         hit_map.push(btn, HitTarget::LayoutKind(*kind));
     }
 
-    // 3. Live layout ratio preview + rotate button
     let selected = state.selected();
     let preview = state.evaluate_preview();
     let (prev_hdr, next) = top_area.split_top(18.0, 6.0);
@@ -1329,7 +1313,6 @@ fn paint_right_inspector(
         }
     }
 
-    // 4. Ordered selection queue
     let (q_hdr, mut q_rest) = top_area.split_top(18.0, 6.0);
     let q_title = format!("已选序列 ({})", selected.len());
     p.draw_text_tabular(
@@ -1418,7 +1401,6 @@ fn paint_right_inspector(
         hit_map.push(rm_btn, HitTarget::RemoveSelected(cand_idx));
     }
 
-    // 5. Pinned primary Arrange commit button
     let btn = DipRect::new(commit_area.x, commit_area.y + 4.0, commit_area.w, 38.0);
     let enabled = preview.can_confirm;
     let hovered = enabled && state.hovered == Some(HitTarget::CommitArrange);

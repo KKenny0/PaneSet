@@ -292,7 +292,6 @@ fn paint_popover(
     let content = p.bounds_dip.inset(14.0, 12.0);
     let (header, mut rest) = content.split_top(44.0, 8.0);
 
-    // Header: 1+2 mark + PaneSet telemetry + Watchdog pill
     p.draw_paneset_mark(header.x, header.y + 4.0, 20.0, pal.jade);
     let title_area = DipRect::new(header.x + 28.0, header.y, header.w - 118.0, 20.0);
     p.draw_text(
@@ -352,7 +351,6 @@ fn paint_popover(
         true,
     );
 
-    // Hotkey conflict notice (non-crashing surface per Milestone A Step 3)
     if !state.hotkey_conflicts.is_empty() {
         let box_h = 22.0 + (state.hotkey_conflicts.len().min(4) as f32) * 18.0;
         let (conflict_box, next) = rest.split_top(box_h, 8.0);
@@ -384,7 +382,6 @@ fn paint_popover(
         }
     }
 
-    // Last operation notice
     if let Some(notice) = &state.last_notice {
         let (n_box, next) = rest.split_top(30.0, 8.0);
         rest = next;
@@ -405,12 +402,10 @@ fn paint_popover(
         );
     }
 
-    // Divider
     let (div1, next) = rest.split_top(1.0, 7.0);
     rest = next;
     p.fill_rect(div1, pal.divider);
 
-    // Quick actions
     let actions = [
         (
             "唤起窗口总览 HUD",
@@ -459,7 +454,6 @@ fn paint_popover(
     rest = next;
     p.fill_rect(div2, pal.divider);
 
-    // SnapshotStack section
     let (snap_hdr, next) = rest.split_top(20.0, 6.0);
     rest = next;
     p.draw_text(
@@ -552,7 +546,6 @@ fn paint_popover(
         }
     }
 
-    // Footer
     let (_spacer, footer) = rest.split_bottom(32.0, 0.0);
     let div3 = DipRect::new(footer.x, footer.y - 6.0, footer.w, 1.0);
     p.fill_rect(div3, pal.divider);

@@ -449,7 +449,6 @@ mod tests {
         assert_eq!(state.minimized_windows.len(), 1);
         assert_eq!(state.selected_window_ids(), vec![WindowId(1)]);
 
-        // Clicking elevated window sets warning notice and does not select it.
         let uipi_idx = state
             .candidates()
             .iter()
@@ -459,7 +458,6 @@ mod tests {
         assert!(state.notice.is_some());
         assert_eq!(state.selected_window_ids(), vec![WindowId(1)]);
 
-        // Selecting window 2 enables commit and supports rotation.
         let chrome_idx = state
             .candidates()
             .iter()
@@ -473,7 +471,6 @@ mod tests {
         state.rotate_selected();
         assert_eq!(state.selected_window_ids(), vec![WindowId(2), WindowId(1)]);
 
-        // Scope filter hides display 2 when target is display 1, while preserving selection.
         state.set_scope(WindowScope::TargetScreen);
         let filtered = state.filtered_candidate_indices();
         assert_eq!(filtered.len(), 2);
