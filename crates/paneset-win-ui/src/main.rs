@@ -18,6 +18,10 @@ fn main() {
                     .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
             )
             .init();
-        let _ = paneset_win_ui::ipc_client::default_socket_path();
+        if let Err(err) = paneset_win_ui::tray::run_app(paneset_win_ui::tray::AppOptions::default())
+        {
+            tracing::error!("paneset-app failed: {err}");
+            std::process::exit(1);
+        }
     }
 }
