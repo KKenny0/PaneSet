@@ -1,0 +1,272 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use paneset_protocol::{SnapshotEntry, SnapshotKind, SnapshotSummary, WindowStateSnapshot};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const DEFAULT_MAX_SNAPSHOTS: usize = 32;
+
+#[derive(Debug, Error)]
+pub enum SnapshotError {
+    #[error("无法保存快照文件: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("快照序列化失败: {0}")]
+    Serde(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedSnapshots {
+    version: u32,
+    next_id: u64,
+    entries: Vec<SnapshotEntry>,
+}
+
+/// Bounded multi-level undo stack with atomic JSON persistence across daemon restarts.
+#[derive(Debug)]
+pub struct SnapshotStack {
+    entries: Vec<SnapshotEntry>,
+    next_id: u64,
+    max_entries: usize,
+    path: Option<PathBuf>,
+}
+
+impl SnapshotStack {
+    pub fn in_memory(max_entries: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            next_id: 1,
+            max_entries: max_entries.max(1),
+            path: None,
+        }
+    }
+
+    /// Loads persisted snapshots from `path`. Missing or corrupted files fall back cleanly to an
+    /// empty stack and return an optional diagnostic warning instead of crashing startup.
+    pub fn load_or_create(path: PathBuf, max_entries: usize) -> (Self, Option<String>) {
+        let mut stack = Self {
+            entries: Vec::new(),
+            next_id: 1,
+            max_entries: max_entries.max(1),
+            path: Some(path.clone()),
+        };
+
+        if !path.exists() {
+            return (stack, None);
+        }
+
+        match fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<PersistedSnapshots>(&raw).ok())
+        {
+            Some(persisted) if persisted.version == 1 => {
+                let mut entries = persisted.entries;
+                if entries.len() > stack.max_entries {
+                    let drop_count = entries.len() - stack.max_entries;
+                    entries.drain(0..drop_count);
+                }
+                // Generation tokens are process-local; clear them on load so cross-restart undo
+                // matches by the OS-durable 5-tuple regardless of Z-order changes.
+                let mut computed_next = persisted.next_id.max(1);
+                for entry in &mut entries {
+                    let Some(after) = entry.id.checked_add(1) else {
+                        return (
+                            stack,
+                            Some("快照文件包含溢出 ID，已回退为空恢复栈（原文件未覆盖）。".into()),
+                        );
+                    };
+                    computed_next = computed_next.max(after);
+                    for win in &mut entry.windows {
+                        win.identity.generation = 0;
+                    }
+                }
+                stack.entries = entries;
+                stack.next_id = computed_next;
+                (stack, None)
+            }
+            _ => (
+                stack,
+                Some("检测到损坏或旧版本快照文件，已回退为空恢复栈（原文件未覆盖）。".into()),
+            ),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn summaries(&self) -> Vec<SnapshotSummary> {
+        self.entries
+            .iter()
+            .rev()
+            .map(SnapshotSummary::from)
+            .collect()
+    }
+
+    pub fn peek(&self) -> Option<&SnapshotEntry> {
+        self.entries.last()
+    }
+
+    pub fn push(
+        &mut self,
+        label: impl Into<String>,
+        kind: SnapshotKind,
+        windows: Vec<WindowStateSnapshot>,
+    ) -> Result<u64, SnapshotError> {
+        let prev_entries = self.entries.clone();
+        let prev_next_id = self.next_id;
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let created_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        self.entries.push(SnapshotEntry {
+            id,
+            created_unix_ms,
+            label: label.into(),
+            kind,
+            windows,
+        });
+        while self.entries.len() > self.max_entries {
+            self.entries.remove(0);
+        }
+        if let Err(err) = self.persist() {
+            self.entries = prev_entries;
+            self.next_id = prev_next_id;
+            return Err(err);
+        }
+        Ok(id)
+    }
+
+    pub fn pop(&mut self) -> Result<Option<SnapshotEntry>, SnapshotError> {
+        let Some(popped) = self.entries.pop() else {
+            return Ok(None);
+        };
+        if let Err(err) = self.persist() {
+            self.entries.push(popped);
+            return Err(err);
+        }
+        Ok(Some(popped))
+    }
+
+    /// Re-inserts remaining failed windows back onto the top of the stack so the user can retry.
+    pub fn push_existing(&mut self, entry: SnapshotEntry) -> Result<(), SnapshotError> {
+        self.entries.push(entry);
+        while self.entries.len() > self.max_entries {
+            self.entries.remove(0);
+        }
+        self.persist()
+    }
+
+    pub fn persist(&self) -> Result<(), SnapshotError> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let payload = PersistedSnapshots {
+            version: 1,
+            next_id: self.next_id,
+            entries: self.entries.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&payload)?;
+        atomic_write(path, &bytes)?;
+        Ok(())
+    }
+}
+
+fn atomic_write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("snapshots.json");
+    let tmp = target.with_file_name(format!("{file_name}.tmp.{}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    if let Err(err) = fs::rename(&tmp, target) {
+        // On Windows, fs::rename fails if target exists; remove-then-rename fallback.
+        let _ = fs::remove_file(target);
+        if let Err(err2) = fs::rename(&tmp, target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(if cfg!(windows) { err2 } else { err });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paneset_protocol::{DisplayId, Rect, WindowId, WindowIdentity};
+
+    fn sample_snap(id: u64) -> WindowStateSnapshot {
+        WindowStateSnapshot {
+            identity: WindowIdentity {
+                id: WindowId(id),
+                pid: 100,
+                thread_id: 1,
+                started_ticks: 42,
+                class_name: "Test".into(),
+                generation: 1,
+            },
+            title: format!("Win {id}"),
+            bounds: Rect::new(0, 0, 800, 600),
+            normal_bounds: None,
+            display_id: DisplayId(1),
+            maximized: false,
+            was_hidden: false,
+        }
+    }
+
+    #[test]
+    fn multi_level_push_pop_and_eviction() {
+        let mut stack = SnapshotStack::in_memory(2);
+        let id1 = stack
+            .push("first", SnapshotKind::Arrange, vec![sample_snap(1)])
+            .unwrap();
+        let id2 = stack
+            .push("second", SnapshotKind::SingleDrop, vec![sample_snap(2)])
+            .unwrap();
+        let id3 = stack
+            .push("third", SnapshotKind::MruPair, vec![sample_snap(3)])
+            .unwrap();
+        assert_eq!(stack.len(), 2);
+        assert!(id1 < id2 && id2 < id3);
+        assert_eq!(stack.pop().unwrap().unwrap().id, id3);
+        assert_eq!(stack.pop().unwrap().unwrap().id, id2);
+        assert!(stack.pop().unwrap().is_none());
+    }
+
+    #[test]
+    fn persists_and_recovers_from_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("paneset-snap-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("snapshots.json");
+
+        {
+            let (mut stack, warn) = SnapshotStack::load_or_create(path.clone(), 10);
+            assert!(warn.is_none());
+            stack
+                .push("roundtrip", SnapshotKind::Arrange, vec![sample_snap(1)])
+                .unwrap();
+        }
+        {
+            let (stack, warn) = SnapshotStack::load_or_create(path.clone(), 10);
+            assert!(warn.is_none());
+            assert_eq!(stack.len(), 1);
+            assert_eq!(stack.peek().unwrap().label, "roundtrip");
+        }
+        fs::write(&path, "{ not valid json").unwrap();
+        {
+            let (stack, warn) = SnapshotStack::load_or_create(path.clone(), 10);
+            assert!(warn.is_some());
+            assert!(stack.is_empty());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

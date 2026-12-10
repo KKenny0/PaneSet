@@ -1,0 +1,18 @@
+{
+  "type": "design",
+  "designSystems": [],
+  "primaryDesignSystem": null,
+  "assets": {
+    "PaneSet v2 Optical Workbench": {
+      "versions": [
+        {
+          "path": "index.html",
+          "createdAt": "2026-12-08T14:34:28.837Z",
+          "status": "approved"
+        }
+      ]
+    }
+  },
+  "createdAt": "2026-12-08T14:34:28.838Z",
+  "updatedAt": "2026-12-09T02:08:30.682Z"
+}
