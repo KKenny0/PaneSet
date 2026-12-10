@@ -10,7 +10,9 @@ use windows_sys::Win32::Foundation::{BOOL, ERROR_ACCESS_DENIED, GetLastError, HW
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
-use windows_sys::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+use windows_sys::Win32::Graphics::Gdi::{
+    HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow,
+};
 use windows_sys::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
@@ -364,9 +366,10 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, data: LPARAM) -> BOOL {
     if pid == 0 || pid == ctx.own_pid {
         return 1;
     }
-    if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
         return 1;
     }
+    let minimized = unsafe { IsIconic(hwnd) } != 0;
     if !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null() {
         return 1;
     }
@@ -398,12 +401,37 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, data: LPARAM) -> BOOL {
         return 1;
     }
 
-    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    let Some(bounds) = visible_bounds(hwnd) else {
-        return 1;
+    let normal_bounds = normal_placement_bounds(hwnd);
+    let bounds = if minimized {
+        match normal_bounds.or_else(|| visible_bounds(hwnd)) {
+            Some(b) => b,
+            None => return 1,
+        }
+    } else {
+        let Some(b) = visible_bounds(hwnd) else {
+            return 1;
+        };
+        b
     };
-    let maximized = unsafe { IsZoomed(hwnd) } != 0;
-    if let Some(mon_info) = displays::monitor_info(hmon) {
+
+    let hmon = if minimized {
+        if let Some(nb) = normal_bounds {
+            let win_rect = RECT {
+                left: nb.x,
+                top: nb.y,
+                right: nb.x + nb.width,
+                bottom: nb.y + nb.height,
+            };
+            unsafe { MonitorFromRect(&win_rect, MONITOR_DEFAULTTONEAREST) }
+        } else {
+            unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
+        }
+    } else {
+        unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
+    };
+
+    let maximized = !minimized && unsafe { IsZoomed(hwnd) } != 0;
+    if !minimized && let Some(mon_info) = displays::monitor_info(hmon) {
         let mon_rect = displays::rect_from_win32(mon_info.rcMonitor);
         if !maximized
             && (style & WS_CAPTION) == 0
@@ -421,7 +449,6 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, data: LPARAM) -> BOOL {
     };
     let class_name =
         read_utf16(|buf| unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) });
-    let normal_bounds = normal_placement_bounds(hwnd);
 
     ctx.out.push(WindowInfo {
         identity: WindowIdentity {
@@ -438,8 +465,8 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, data: LPARAM) -> BOOL {
         normal_bounds,
         display_id: DisplayId(hmon as usize as u64),
         maximized,
-        minimized: false,
-        elevated: false,
+        minimized,
+        elevated: proc_info.elevated,
         hidden_by_paneset: false,
     });
     1

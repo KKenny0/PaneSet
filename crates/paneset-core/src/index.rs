@@ -51,7 +51,7 @@ impl WindowIndex {
     }
 
     pub fn window_count(&self) -> usize {
-        self.windows.len()
+        self.windows.values().filter(|w| !w.minimized).count()
     }
 
     pub fn list_windows(
@@ -294,5 +294,20 @@ mod tests {
             idx.window(WindowId(7)).unwrap().identity.generation,
             old_identity.generation
         );
+    }
+
+    #[test]
+    fn minimized_windows_excluded_from_active_counts_and_included_on_request() {
+        let mut idx = WindowIndex::new();
+        let active = make_win(1, 10, "Active", 0, 0);
+        let mut min_win = make_win(2, 20, "Minimized", 100, 0);
+        min_win.minimized = true;
+        idx.sync_windows(vec![active, min_win], Some(WindowId(1)));
+
+        assert_eq!(idx.window_count(), 1);
+        assert_eq!(idx.list_windows(None, false).len(), 1);
+        assert_eq!(idx.list_windows(None, true).len(), 2);
+        assert_eq!(idx.mru_targets(2, None).len(), 1);
+        assert_eq!(idx.screen_targets(DisplayId(1)).len(), 1);
     }
 }

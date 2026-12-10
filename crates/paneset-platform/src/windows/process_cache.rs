@@ -1,10 +1,18 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::ptr;
+use std::sync::{Mutex, OnceLock};
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, FILETIME, GetLastError, HANDLE,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 /// Offset from Win32 FILETIME epoch (1601-01-01) to .NET ticks epoch (0001-01-01), matching
@@ -16,6 +24,7 @@ const STILL_ACTIVE: u32 = 259;
 pub struct CachedProcess {
     pub started_ticks: i64,
     pub app_name: String,
+    pub elevated: bool,
 }
 
 struct LiveProcessEntry {
@@ -101,11 +110,59 @@ fn query_process(pid: u32) -> Option<LiveProcessEntry> {
             format!("PID {pid}")
         };
 
+    let elevated = detect_process_elevated(handle);
+
     Some(LiveProcessEntry {
         handle: handle as usize,
         info: CachedProcess {
             started_ticks,
             app_name,
+            elevated,
         },
     })
+}
+
+fn current_process_is_elevated() -> bool {
+    static SELF_ELEVATED: OnceLock<bool> = OnceLock::new();
+    *SELF_ELEVATED
+        .get_or_init(|| query_token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false))
+}
+
+fn query_token_elevated(process_handle: HANDLE) -> Result<bool, u32> {
+    let mut token: HANDLE = ptr::null_mut();
+    if unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token) } == 0 {
+        return Err(unsafe { GetLastError() });
+    }
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut returned: u32 = 0;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast::<c_void>(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+    };
+    let err = if ok == 0 {
+        unsafe { GetLastError() }
+    } else {
+        0
+    };
+    unsafe {
+        CloseHandle(token);
+    }
+    if ok == 0 {
+        Err(err)
+    } else {
+        Ok(elevation.TokenIsElevated != 0)
+    }
+}
+
+fn detect_process_elevated(process_handle: HANDLE) -> bool {
+    match query_token_elevated(process_handle) {
+        Ok(elevated) => elevated,
+        Err(ERROR_ACCESS_DENIED) => !current_process_is_elevated(),
+        Err(_) => false,
+    }
 }

@@ -268,13 +268,18 @@ fn spawn_watchdog(state_path: &Path) -> Option<Child> {
     if !sibling.exists() {
         return None;
     }
-    ProcessCommand::new(sibling)
-        .arg("--pid")
+    let mut cmd = ProcessCommand::new(sibling);
+    cmd.arg("--pid")
         .arg(std::process::id().to_string())
         .arg("--state")
-        .arg(state_path)
-        .spawn()
-        .ok()
+        .arg(state_path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn().ok()
 }
 
 #[cfg(unix)]
