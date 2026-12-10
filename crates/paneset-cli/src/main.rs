@@ -83,7 +83,7 @@ enum Sub {
         gap: Option<i32>,
     },
     Mru {
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 2, value_parser = parse_mru_count)]
         count: usize,
         #[arg(long)]
         display: Option<u64>,
@@ -112,6 +112,16 @@ enum Sub {
     },
     Snapshots,
     Shutdown,
+}
+
+fn parse_mru_count(s: &str) -> Result<usize, String> {
+    let value: usize = s
+        .parse()
+        .map_err(|_| format!("无效的窗口数量：{s}（请输入 >= 2 的整数）"))?;
+    if value < 2 {
+        return Err("MRU 对照至少需要 2 扇窗口".into());
+    }
+    Ok(value)
 }
 
 fn default_socket_path() -> PathBuf {

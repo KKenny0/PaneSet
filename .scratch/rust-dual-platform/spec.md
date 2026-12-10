@@ -1,6 +1,7 @@
 # Rust 双端引擎（Phase 1）规格
 
-- **Status**: in-progress
+- **Status**: ready-for-agent
+- **Progress**: done（Phase 1 已通过双端 CI 与 Windows/macOS 实机验收，详见 [windows-host-verification.md](windows-host-verification.md)）
 - **Branch**: `feat/rust-dual-platform`
 - **ADR**: [ADR-0001](../../docs/adr/0001-rust-dual-platform-stage-workbench.md)
 

@@ -1,3 +1,24 @@
+use std::process::Command;
+
+#[test]
+fn cli_rejects_mru_count_less_than_two_before_ipc() {
+    for bad in ["0", "1"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_paneset"))
+            .args(["mru", "--count", bad])
+            .output()
+            .expect("run paneset mru");
+        assert!(
+            !out.status.success(),
+            "paneset mru --count {bad} must fail at CLI validation"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("至少需要 2 扇窗口"),
+            "unexpected stderr for --count {bad}: {stderr}"
+        );
+    }
+}
+
 #[cfg(unix)]
 mod unix_cli_tests {
     use std::io::{BufRead, BufReader, Write};
