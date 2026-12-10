@@ -89,6 +89,9 @@ impl DragMonitor {
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             )
         };
+        if event_hook.0.is_null() {
+            tracing::warn!("SetWinEventHook(MOVESIZE) failed; drag placement blueprint inactive");
+        }
         Ok(Self {
             host_hwnd,
             event_hook,
@@ -271,10 +274,14 @@ impl DragMonitor {
     fn install_ll_hooks(&mut self) {
         self.remove_ll_hooks();
         let hmod = unsafe { GetModuleHandleW(None).ok() }.map(Into::into);
-        let kb = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0) }.ok();
-        let ms = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), hmod, 0) }.ok();
-        self.keyboard_hook = kb;
-        self.mouse_hook = ms;
+        match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0) } {
+            Ok(h) => self.keyboard_hook = Some(h),
+            Err(err) => tracing::warn!("WH_KEYBOARD_LL hook failed: {err}"),
+        }
+        match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), hmod, 0) } {
+            Ok(h) => self.mouse_hook = Some(h),
+            Err(err) => tracing::warn!("WH_MOUSE_LL hook failed: {err}"),
+        }
     }
 
     fn remove_ll_hooks(&mut self) {

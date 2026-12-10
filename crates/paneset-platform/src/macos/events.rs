@@ -11,7 +11,7 @@ use paneset_protocol::WindowId;
 use super::ffi;
 use crate::{EventStreamGuard, PlatformError, PlatformEvent};
 
-const AX_NOTIFICATIONS: [&str; 7] = [
+const AX_NOTIFICATIONS: [&str; 8] = [
     "AXFocusedWindowChanged",
     "AXWindowCreated",
     "AXUIElementDestroyed",
@@ -19,6 +19,7 @@ const AX_NOTIFICATIONS: [&str; 7] = [
     "AXMoved",
     "AXResized",
     "AXWindowMiniaturized",
+    "AXWindowDeminiaturized",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
