@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -63,8 +64,14 @@ struct VirtualDesktopGuard {
     ptr: *mut IVirtualDesktopManagerRaw,
 }
 
+const REGDB_E_CLASSNOTREG: HRESULT = 0x8004_0154u32 as i32;
+static VDM_UNREGISTERED: AtomicBool = AtomicBool::new(false);
+
 impl VirtualDesktopGuard {
     fn try_new() -> Option<Self> {
+        if VDM_UNREGISTERED.load(Ordering::Relaxed) {
+            return None;
+        }
         unsafe {
             let _ = CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32);
             let mut out: *mut c_void = ptr::null_mut();
@@ -80,6 +87,9 @@ impl VirtualDesktopGuard {
                     ptr: out.cast::<IVirtualDesktopManagerRaw>(),
                 })
             } else {
+                if hr == REGDB_E_CLASSNOTREG {
+                    VDM_UNREGISTERED.store(true, Ordering::Relaxed);
+                }
                 None
             }
         }

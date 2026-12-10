@@ -168,7 +168,6 @@ impl TrayPopover {
             inner.showing = true;
             inner.state = state;
             inner.dpi = hmon_dpi;
-            inner.backdrop = apply_window_backdrop(self.hwnd, inner.theme, resolve_backdrop());
             ensure_surface(&mut inner, self.hwnd, rect.width as u32, rect.height as u32);
             render_popover(self.hwnd, &mut inner);
         }
@@ -208,6 +207,8 @@ impl TrayPopover {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+        inner.surface = None;
+        inner.graphics.trim();
     }
 }
 

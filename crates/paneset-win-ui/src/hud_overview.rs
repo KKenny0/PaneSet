@@ -22,11 +22,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
     GetWindowLongPtrW, HCURSOR, HWND_TOPMOST, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassW,
-    SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    SW_HIDE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
@@ -119,8 +118,8 @@ impl OverviewHud {
                 WS_POPUP,
                 0,
                 0,
-                1040,
-                680,
+                1060,
+                700,
                 Some(host_hwnd),
                 None,
                 Some(hinstance.into()),
@@ -131,14 +130,11 @@ impl OverviewHud {
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         let backdrop = apply_window_backdrop(hwnd, theme, resolve_backdrop());
 
-        // Pre-warm swapchain so the very first Ctrl+Alt+Space summon stays under 16ms.
-        let surface = DCompSurface::new(&graphics, hwnd, 1040, 680, dpi).ok();
-
         let inner = Box::new(RefCell::new(HudInner {
             host_hwnd,
             action_queue,
             graphics,
-            surface,
+            surface: None,
             thumbnails: ThumbnailPool::new(hwnd),
             available_thumbs: HashSet::new(),
             theme,
@@ -222,17 +218,20 @@ impl OverviewHud {
         let x = work_area.x + (work_area.width - width_px) / 2;
         let y = work_area.y + (work_area.height - height_px) / 2;
 
-        {
+        let t_show_entry = Instant::now();
+        let ipc_ms = t_show_entry.duration_since(started_at).as_secs_f64() * 1000.0;
+
+        let (thumbs_ms, render_ms) = {
             let mut inner = self.inner.borrow_mut();
             inner.showing = true;
             inner.dpi = target_dpi;
             inner.state = Some(state);
             inner.available_thumbs.clear();
-            inner.backdrop = apply_window_backdrop(self.hwnd, inner.theme, resolve_backdrop());
             ensure_hud_surface(&mut inner, self.hwnd, width_px as u32, height_px as u32);
-            render_and_sync_hud(self.hwnd, &mut inner);
-        }
+            render_and_sync_hud(self.hwnd, &mut inner)
+        };
 
+        let t_win = Instant::now();
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -241,11 +240,11 @@ impl OverviewHud {
                 y,
                 width_px,
                 height_px,
-                SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                SWP_SHOWWINDOW,
             );
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
         }
+        let show_ms = t_win.elapsed().as_secs_f64() * 1000.0;
 
         let elapsed_ms = started_at.elapsed().as_secs_f64() * 1000.0;
         let mut inner = self.inner.borrow_mut();
@@ -257,12 +256,16 @@ impl OverviewHud {
         if actual_dpi != inner.dpi {
             inner.dpi = actual_dpi;
             ensure_hud_surface(&mut inner, self.hwnd, width_px as u32, height_px as u32);
-            render_and_sync_hud(self.hwnd, &mut inner);
+            let _ = render_and_sync_hud(self.hwnd, &mut inner);
         }
 
         tracing::info!(
-            "hud_summon first_frame_ms={:.2} thumbs={} dpi={}",
+            "hud_summon first_frame_ms={:.2} ipc_ms={:.2} thumbs_ms={:.2} render_ms={:.2} show_ms={:.2} thumbs={} dpi={}",
             elapsed_ms,
+            ipc_ms,
+            thumbs_ms,
+            render_ms,
+            show_ms,
             inner.thumbnails.active_count(),
             inner.dpi
         );
@@ -302,6 +305,7 @@ fn hide_hud_inner(hwnd: HWND, inner: &mut HudInner) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
+    inner.surface = None;
     inner.graphics.trim();
 }
 
@@ -333,60 +337,105 @@ fn ensure_hud_surface(inner: &mut HudInner, hwnd: HWND, width_px: u32, height_px
     }
 }
 
-fn render_and_sync_hud(_hwnd: HWND, inner: &mut HudInner) {
+fn compute_grid_thumb_slots(
+    bounds_dip: DipRect,
+    scale: DpiScale,
+    state: &mut Surface1State,
+) -> (Vec<ThumbnailSlot>, DipRect) {
+    let root = bounds_dip.inset(1.0, 1.0);
+    let (_, body_and_footer) = root.split_top(54.0, 1.0);
+    let (body, _) = body_and_footer.split_bottom(42.0, 1.0);
+    let inspector_w = (body.w * 0.315).clamp(300.0, 336.0);
+    let (left_pane, _) = body.split_right(inspector_w, 1.0);
+    let inner = left_pane.inset(14.0, 10.0);
+    let (_, mut rest) = inner.split_top(22.0, 8.0);
+    if state.notice.is_some() {
+        let (_, next) = rest.split_top(32.0, 8.0);
+        rest = next;
+    }
+    let viewport = rest;
+    let viewport_px = viewport.to_px(scale);
+
+    let filtered = state.filtered_candidate_indices();
+    let grid_rows = filtered.len().div_ceil(GRID_COLS);
+    let cards_h = if grid_rows == 0 {
+        110.0
+    } else {
+        grid_rows as f32 * CARD_HEIGHT_DIP + (grid_rows.saturating_sub(1) as f32) * CARD_GAP_DIP
+    };
+    let min_block_h = if state.minimized_windows.is_empty() {
+        0.0
+    } else if state.minimized_expanded {
+        let pill_rows = state.minimized_windows.len().div_ceil(2) as f32;
+        12.0 + 30.0 + 6.0 + pill_rows * 28.0 + 6.0
+    } else {
+        12.0 + 30.0 + 4.0
+    };
+    let content_h = cards_h + min_block_h + 6.0;
+    state.max_scroll_y = (content_h - viewport.h).max(0.0);
+    state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll_y);
+
+    let scrollbar_reserve = if state.max_scroll_y > 1.0 { 10.0 } else { 0.0 };
+    let content_area = DipRect::new(
+        viewport.x,
+        viewport.y - state.scroll_y,
+        viewport.w - scrollbar_reserve,
+        content_h,
+    );
+
+    let mut slots = Vec::with_capacity(filtered.len());
+    for (filt_idx, &cand_idx) in filtered.iter().enumerate() {
+        let cell = content_area.grid_cell(
+            GRID_COLS,
+            CARD_GAP_DIP,
+            CARD_GAP_DIP,
+            CARD_HEIGHT_DIP,
+            filt_idx,
+        );
+        let card_inner = cell.inset(8.0, 6.0);
+        let (_, rest_card) = card_inner.split_top(20.0, 5.0);
+        let (preview_slot, _) = rest_card.split_bottom(34.0, 6.0);
+        slots.push(ThumbnailSlot {
+            window_id: state.candidates()[cand_idx].info.identity.id,
+            slot_px: preview_slot.inset(3.0, 3.0).to_px(scale),
+            viewport_px,
+        });
+    }
+    (slots, viewport)
+}
+
+fn render_and_sync_hud(_hwnd: HWND, inner: &mut HudInner) -> (f64, f64) {
     let palette = Palette::for_mode(inner.theme);
     let backdrop = inner.backdrop;
     let graphics = Rc::clone(&inner.graphics);
     let scale = DpiScale::from_dpi(inner.dpi);
 
-    // First pass computes layout & paints with last known thumbnail availability, returning
-    // exact physical thumbnail slots for DWM registration.
-    let mut thumb_slots = Vec::new();
-    let mut caret_px = inner.search_caret_px;
-    let mut cards_vp = inner.cards_viewport_dip;
+    let Some(bounds_dip) = inner.surface.as_ref().map(|s| s.bounds_dip()) else {
+        return (0.0, 0.0);
+    };
 
-    {
-        let Some(state) = inner.state.as_mut() else {
-            return;
-        };
-        let Some(surface) = inner.surface.as_mut() else {
-            return;
-        };
+    let t_thumbs = Instant::now();
+    let (thumb_slots, cards_vp) = match inner.state.as_mut() {
+        Some(state) => compute_grid_thumb_slots(bounds_dip, scale, state),
+        None => return (0.0, 0.0),
+    };
+    inner.cards_viewport_dip = cards_vp;
+    inner.available_thumbs = inner.thumbnails.sync(&thumb_slots);
+    let thumbs_ms = t_thumbs.elapsed().as_secs_f64() * 1000.0;
+
+    let t_render = Instant::now();
+    let mut caret_px = inner.search_caret_px;
+    if let (Some(state), Some(surface)) = (inner.state.as_mut(), inner.surface.as_mut()) {
         let hit_map = &mut inner.hit_map;
         let known_thumbs = &inner.available_thumbs;
         hit_map.clear();
-
         let _ = surface.render(&graphics, |p| {
-            let out = paint_surface1(p, &palette, backdrop, state, known_thumbs, hit_map);
-            thumb_slots = out.thumb_slots;
-            caret_px = out.search_caret_px;
-            cards_vp = out.cards_viewport_dip;
+            caret_px = paint_surface1(p, &palette, backdrop, state, known_thumbs, hit_map);
         });
     }
-
     inner.search_caret_px = caret_px;
-    inner.cards_viewport_dip = cards_vp;
-
-    let synced = inner.thumbnails.sync(&thumb_slots);
-    if synced != inner.available_thumbs {
-        inner.available_thumbs = synced;
-        // Re-paint once so cards with newly confirmed live DWM thumbnails drop fallback wireframes.
-        if let (Some(state), Some(surface)) = (inner.state.as_mut(), inner.surface.as_mut()) {
-            let hit_map = &mut inner.hit_map;
-            let known_thumbs = &inner.available_thumbs;
-            hit_map.clear();
-            let _ = surface.render(&graphics, |p| {
-                let _ = paint_surface1(p, &palette, backdrop, state, known_thumbs, hit_map);
-            });
-        }
-    }
-    let _ = scale;
-}
-
-struct PaintOutput {
-    thumb_slots: Vec<ThumbnailSlot>,
-    search_caret_px: POINT,
-    cards_viewport_dip: DipRect,
+    let render_ms = t_render.elapsed().as_secs_f64() * 1000.0;
+    (thumbs_ms, render_ms)
 }
 
 fn paint_surface1(
@@ -396,7 +445,7 @@ fn paint_surface1(
     state: &mut Surface1State,
     available_thumbs: &HashSet<WindowId>,
     hit_map: &mut HitMap,
-) -> PaintOutput {
+) -> POINT {
     p.draw_window_shell(pal, backdrop, HUD_RADIUS_DIP);
 
     let root = p.bounds_dip.inset(1.0, 1.0);
@@ -421,16 +470,11 @@ fn paint_surface1(
         pal.divider,
     );
 
-    let (thumb_slots, cards_viewport_dip) =
-        paint_left_grid(p, pal, left_pane, state, available_thumbs, hit_map);
+    paint_left_grid(p, pal, left_pane, state, available_thumbs, hit_map);
     paint_right_inspector(p, pal, right_pane, state, hit_map);
     paint_bottom_strip(p, pal, footer, state, hit_map);
 
-    PaintOutput {
-        thumb_slots,
-        search_caret_px,
-        cards_viewport_dip,
-    }
+    search_caret_px
 }
 
 fn paint_topbar(
@@ -698,7 +742,7 @@ fn paint_left_grid(
     state: &mut Surface1State,
     available_thumbs: &HashSet<WindowId>,
     hit_map: &mut HitMap,
-) -> (Vec<ThumbnailSlot>, DipRect) {
+) {
     let inner = pane.inset(14.0, 10.0);
     let filtered = state.filtered_candidate_indices();
 
@@ -746,7 +790,6 @@ fn paint_left_grid(
     }
 
     let viewport = rest;
-    let viewport_px = viewport.to_px(p.scale);
 
     // Compute total scrollable content height (cards + minimized disclosure)
     let grid_rows = filtered.len().div_ceil(GRID_COLS);
@@ -776,8 +819,6 @@ fn paint_left_grid(
     );
 
     p.push_clip(viewport);
-
-    let mut thumb_slots = Vec::with_capacity(filtered.len());
 
     if filtered.is_empty() {
         let empty_box = DipRect::new(viewport.x, viewport.y + 12.0, content_area.w, 84.0);
@@ -953,23 +994,6 @@ fn paint_left_grid(
                 if let Some(vis_card) = cell.intersect(viewport) {
                     hit_map.push(vis_card, HitTarget::CandidateCard(cand_idx));
                 }
-
-                // Register live DWM thumbnail slot
-                thumb_slots.push(ThumbnailSlot {
-                    window_id: item.info.identity.id,
-                    slot_px: thumb_inner.to_px(p.scale),
-                    viewport_px,
-                });
-            } else {
-                // Keep offscreen cards in slots so DWM hides them cleanly while scrolled out
-                let card_inner = cell.inset(8.0, 6.0);
-                let (_, rest_card) = card_inner.split_top(20.0, 5.0);
-                let (preview_slot, _) = rest_card.split_bottom(34.0, 6.0);
-                thumb_slots.push(ThumbnailSlot {
-                    window_id: item.info.identity.id,
-                    slot_px: preview_slot.inset(3.0, 3.0).to_px(p.scale),
-                    viewport_px,
-                });
             }
         }
     }
@@ -1062,8 +1086,6 @@ fn paint_left_grid(
             pal.scrollbar_thumb,
         );
     }
-
-    (thumb_slots, viewport)
 }
 
 fn paint_metadata_fallback_card(

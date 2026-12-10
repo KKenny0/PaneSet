@@ -47,10 +47,14 @@ struct DaemonState {
 }
 
 impl DaemonState {
-    fn refresh_full(&mut self) {
+    fn refresh_displays(&mut self) {
         if let Ok(displays) = self.driver.list_displays() {
             self.engine.index.sync_displays(displays);
         }
+    }
+
+    fn refresh_full(&mut self) {
+        self.refresh_displays();
         if let Ok(windows) = self.driver.list_windows() {
             let fg = self.driver.foreground_window();
             self.engine.index.sync_windows(windows, fg);
@@ -97,7 +101,7 @@ impl DaemonState {
                 }))
             }
             Command::ListDisplays => {
-                self.refresh_full();
+                self.refresh_displays();
                 Ok(ResponsePayload::Displays(
                     self.engine.index.displays().to_vec(),
                 ))
@@ -451,33 +455,41 @@ fn main() {
     #[cfg(unix)]
     let _signal_guard = signals::SignalGuard::install(Arc::clone(&running), socket_path.clone());
 
-    // Blocking event consumer (0 idle wakeups): wakes only on OS events or channel drop.
+    // Blocking event consumer (0 idle wakeups): wakes only on OS events or channel drop,
+    // coalescing bursts of WindowCreated/WindowChanged so one refresh serves the whole burst.
     let event_state = Arc::clone(&state);
     let event_thread = thread::spawn(move || {
-        while let Ok(evt) = event_rx.recv() {
-            match evt {
-                PlatformEvent::FocusChanged(id) => {
-                    if let Ok(mut guard) = event_state.lock() {
-                        if guard.engine.index.window(id).is_none() {
-                            guard.refresh_full();
-                        }
-                        guard.engine.index.apply_event(IndexEvent::FocusChanged(id));
-                    }
+        while let Ok(first) = event_rx.recv() {
+            let mut batch = vec![first];
+            while let Ok(more) = event_rx.try_recv() {
+                batch.push(more);
+            }
+            let mut needs_refresh = false;
+            let mut destroyed = Vec::new();
+            let mut last_focus = None;
+            for evt in batch {
+                match evt {
+                    PlatformEvent::FocusChanged(id) => last_focus = Some(id),
+                    PlatformEvent::WindowDestroyed(id) => destroyed.push(id),
+                    PlatformEvent::WindowCreated(_)
+                    | PlatformEvent::WindowChanged(_)
+                    | PlatformEvent::DisplaysChanged => needs_refresh = true,
                 }
-                PlatformEvent::WindowDestroyed(id) => {
-                    if let Ok(mut guard) = event_state.lock() {
-                        guard
-                            .engine
-                            .index
-                            .apply_event(IndexEvent::WindowDestroyed(id));
-                    }
+            }
+            if let Ok(mut guard) = event_state.lock() {
+                for id in destroyed {
+                    guard
+                        .engine
+                        .index
+                        .apply_event(IndexEvent::WindowDestroyed(id));
                 }
-                PlatformEvent::WindowCreated(_)
-                | PlatformEvent::WindowChanged(_)
-                | PlatformEvent::DisplaysChanged => {
-                    if let Ok(mut guard) = event_state.lock() {
-                        guard.refresh_full();
-                    }
+                if needs_refresh
+                    || last_focus.is_some_and(|id| guard.engine.index.window(id).is_none())
+                {
+                    guard.refresh_full();
+                }
+                if let Some(id) = last_focus {
+                    guard.engine.index.apply_event(IndexEvent::FocusChanged(id));
                 }
             }
         }

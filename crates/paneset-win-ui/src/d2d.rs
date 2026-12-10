@@ -392,6 +392,16 @@ impl DCompSurface {
         Ok(())
     }
 
+    pub fn bounds_dip(&self) -> DipRect {
+        let scale = DpiScale::from_dpi(self.dpi);
+        DipRect::new(
+            0.0,
+            0.0,
+            scale.to_dip(self.width_px as f32),
+            scale.to_dip(self.height_px as f32),
+        )
+    }
+
     pub fn render<F>(&mut self, ctx: &GraphicsContext, draw_fn: F) -> WinResult<()>
     where
         F: FnOnce(&mut FramePainter<'_>),
@@ -743,7 +753,9 @@ fn create_d3d11_device() -> WinResult<ID3D11Device> {
         D3D_FEATURE_LEVEL_10_1,
         D3D_FEATURE_LEVEL_10_0,
     ];
-    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+    // Prefer WARP for flat 2D UI rendering: avoids loading 100+ MB GPU vendor user-mode
+    // drivers while keeping sub-3ms Direct2D frames and GPU zero-copy DWM thumbnails.
+    for driver in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
         let mut device: Option<ID3D11Device> = None;
         let res = unsafe {
             D3D11CreateDevice(
