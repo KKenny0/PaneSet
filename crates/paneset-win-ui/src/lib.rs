@@ -9,6 +9,9 @@ pub mod hud_overview;
 pub mod ime_input;
 pub mod ipc_client;
 pub mod layout_box;
+pub mod settings;
+#[cfg(windows)]
+pub mod settings_window;
 pub mod state;
 pub mod theme;
 #[cfg(windows)]

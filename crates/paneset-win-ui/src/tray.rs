@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
-use paneset_protocol::{ArrangementKind, DisplayId, WindowId};
+use paneset_protocol::{DisplayId, WindowId};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -34,9 +34,11 @@ use crate::d2d::{
 use crate::daemon_host::{
     DEFAULT_SINGLE_INSTANCE_MUTEX, DaemonHost, DaemonHostError, SingleInstanceGuard,
 };
-use crate::hotkeys::{HotkeyAction, HotkeyManager};
+use crate::hotkeys::HotkeyManager;
 use crate::hud_overview::{HudAction, OverviewHud, WM_APP_HUD_ACTION};
 use crate::ipc_client::IpcError;
+use crate::settings::{AppSettings, HotkeySlot, default_settings_path, startup};
+use crate::settings_window::{SettingsWindow, WM_APP_SETTINGS_CHANGED};
 use crate::state::{HudNotice, NoticeSeverity, Surface1State, TrayPopoverState};
 use crate::theme::ThemeMode;
 use crate::tray_popover::{PopoverCommand, TrayPopover, WM_APP_POPOVER_ACTION, rect_center};
@@ -46,6 +48,7 @@ const WM_TRAY_CALLBACK: u32 = 0x8000 + 0x50;
 pub const WM_APP_SUMMON_HUD: u32 = 0x8000 + 0x51;
 pub const WM_APP_QUIT: u32 = 0x8000 + 0x52;
 pub const WM_APP_SHOW_POPOVER: u32 = 0x8000 + 0x53;
+pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 0x54;
 
 const TRAY_ICON_ID: u32 = 1;
 
@@ -53,12 +56,14 @@ const MENU_OPEN_HUD: usize = 1001;
 const MENU_MRU_2: usize = 1002;
 const MENU_SCREEN_ALL: usize = 1003;
 const MENU_UNDO: usize = 1004;
+const MENU_SETTINGS: usize = 1005;
 const MENU_QUIT: usize = 1009;
 
 pub struct AppOptions {
     pub socket_path: Option<PathBuf>,
     pub state_dir: Option<PathBuf>,
     pub mutex_name: Option<String>,
+    pub settings_path: Option<PathBuf>,
 }
 
 impl Default for AppOptions {
@@ -67,6 +72,7 @@ impl Default for AppOptions {
             socket_path: std::env::var_os("PANESET_IPC_SOCKET").map(PathBuf::from),
             state_dir: std::env::var_os("PANESET_STATE_DIR").map(PathBuf::from),
             mutex_name: std::env::var("PANESET_SINGLE_INSTANCE_MUTEX").ok(),
+            settings_path: None,
         }
     }
 }
@@ -94,6 +100,13 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
         }
         Err(err) => return Err(err.to_string()),
     };
+
+    let settings_path = options.settings_path.unwrap_or_else(default_settings_path);
+    let (mut settings, settings_warn) = AppSettings::load_or_default(&settings_path);
+    if let Some(msg) = settings_warn {
+        tracing::warn!("{msg}");
+    }
+    settings.launch_at_startup = startup::is_enabled(startup::DEFAULT_RUN_VALUE);
 
     let daemon = DaemonHost::connect_or_spawn(options.socket_path, options.state_dir)
         .map_err(|e| e.to_string())?;
@@ -132,15 +145,18 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     };
 
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    let theme = query_system_theme();
+    let theme = settings.theme.resolve(query_system_theme());
     let tray_icon = build_tray_icon();
     let tray_added = register_tray_icon(hwnd, tray_icon, NIM_ADD);
-    let hotkeys = HotkeyManager::register_defaults(hwnd);
+    let hotkeys = HotkeyManager::register_from_config(hwnd, &settings.hotkeys);
     let hud_actions = Rc::new(RefCell::new(VecDeque::new()));
     let hud = OverviewHud::create(hwnd, Rc::clone(&graphics), Rc::clone(&hud_actions), theme)
         .map_err(|e| format!("OverviewHud init failed: {e}"))?;
     let popover = TrayPopover::create(hwnd, Rc::clone(&graphics), theme)
         .map_err(|e| format!("TrayPopover init failed: {e}"))?;
+    let settings_window =
+        SettingsWindow::create(hwnd, Rc::clone(&graphics), theme, settings.clone())
+            .map_err(|e| format!("SettingsWindow init failed: {e}"))?;
     graphics.trim();
 
     tracing::info!(
@@ -158,10 +174,12 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
         hud,
         hud_actions,
         popover,
+        settings_window,
+        settings,
+        settings_path,
         tray_icon,
         tray_added,
         theme,
-        last_layout: ArrangementKind::Automatic,
         last_notice: None,
     }));
     let state_ptr = (&*app_state as *const RefCell<HostApp>) as isize;
@@ -196,10 +214,12 @@ struct HostApp {
     hud: OverviewHud,
     hud_actions: Rc<RefCell<VecDeque<HudAction>>>,
     popover: TrayPopover,
+    settings_window: SettingsWindow,
+    settings: AppSettings,
+    settings_path: PathBuf,
     tray_icon: HICON,
     tray_added: bool,
     theme: ThemeMode,
-    last_layout: ArrangementKind,
     last_notice: Option<HudNotice>,
 }
 
@@ -226,6 +246,7 @@ impl HostApp {
         TrayPopoverState {
             status,
             snapshots,
+            hotkeys: self.settings.hotkeys.clone(),
             hotkey_conflicts: self.hotkeys.conflicts().to_vec(),
             last_notice: self.last_notice.clone(),
             hovered: None,
@@ -257,7 +278,8 @@ impl HostApp {
         let fg_id = (!fg_hwnd.0.is_null()
             && fg_hwnd != self.hwnd
             && fg_hwnd != self.hud.hwnd()
-            && fg_hwnd != self.popover.hwnd())
+            && fg_hwnd != self.popover.hwnd()
+            && fg_hwnd != self.settings_window.hwnd())
         .then_some(WindowId(fg_hwnd.0 as usize as u64));
 
         let fallback_display = cursor_display_id();
@@ -289,15 +311,80 @@ impl HostApp {
         };
         let snapshots = self.call_daemon(|c| c.list_snapshots()).unwrap_or_default();
 
-        let state = Surface1State::new(
+        let mut state = Surface1State::new(
             displays,
             windows,
             fg_id,
             fallback_display,
             snapshots,
-            self.last_layout,
+            self.settings.default_layout,
         );
+        state.gap_px = self.settings.gap_px;
+        state.undo_shortcut = self.settings.hotkeys.undo.display_label();
         self.hud.show(state, started);
+    }
+
+    fn open_settings(&mut self) {
+        self.hud.hide();
+        self.popover.hide();
+        self.settings.launch_at_startup = startup::is_enabled(startup::DEFAULT_RUN_VALUE);
+        let status = self.call_daemon(|c| c.status()).ok();
+        self.settings_window.show(
+            self.settings.clone(),
+            self.hotkeys.conflicts().to_vec(),
+            status,
+        );
+    }
+
+    fn apply_settings_from_window(&mut self) {
+        let prev = self.settings.clone();
+        let mut next = self.settings_window.current_settings();
+        next.sanitize();
+
+        let mut feedback: Option<String> = None;
+
+        if next.launch_at_startup != prev.launch_at_startup
+            && let Ok(exe) = std::env::current_exe()
+        {
+            match startup::set_enabled(startup::DEFAULT_RUN_VALUE, &exe, next.launch_at_startup) {
+                Ok(()) => {
+                    feedback = Some(if next.launch_at_startup {
+                        "已开启开机自动启动".into()
+                    } else {
+                        "已关闭开机自动启动".into()
+                    });
+                }
+                Err(err) => {
+                    next.launch_at_startup = prev.launch_at_startup;
+                    feedback = Some(err);
+                }
+            }
+        }
+
+        if next.hotkeys != prev.hotkeys {
+            self.hotkeys.rebind(&next.hotkeys);
+        }
+
+        let resolved_theme = next.theme.resolve(query_system_theme());
+        if resolved_theme != self.theme {
+            self.theme = resolved_theme;
+            self.popover.set_theme(resolved_theme);
+            self.hud.set_theme(resolved_theme);
+            self.settings_window.set_theme(resolved_theme);
+        }
+
+        if let Err(err) = next.save_atomic(&self.settings_path) {
+            feedback = Some(format!("保存配置失败: {err}"));
+        }
+
+        self.settings = next;
+        let status = self.call_daemon(|c| c.status()).ok();
+        self.settings_window.sync_runtime_status(
+            self.settings.clone(),
+            self.hotkeys.conflicts().to_vec(),
+            status,
+            feedback,
+        );
     }
 
     fn toggle_popover(&mut self) {
@@ -325,11 +412,11 @@ impl HostApp {
                     window_ids,
                     display_id,
                     kind,
+                    gap,
                 } => {
-                    self.last_layout = kind;
-                    match self.call_daemon(|c| {
-                        c.arrange(window_ids.clone(), Some(display_id), kind, None)
-                    }) {
+                    match self
+                        .call_daemon(|c| c.arrange(window_ids.clone(), Some(display_id), kind, gap))
+                    {
                         Ok(op) => {
                             self.last_notice = Some(HudNotice {
                                 severity: if op.all_succeeded() {
@@ -352,27 +439,24 @@ impl HostApp {
                     count,
                     display_id,
                     kind,
-                } => {
-                    self.last_layout = kind;
-                    match self.call_daemon(|c| c.arrange_mru(count, display_id, kind)) {
-                        Ok(op) => {
-                            self.last_notice = Some(HudNotice {
-                                severity: if op.all_succeeded() {
-                                    NoticeSeverity::Info
-                                } else {
-                                    NoticeSeverity::Warning
-                                },
-                                text: op.notice,
-                            });
-                        }
-                        Err(err) => {
-                            self.last_notice = Some(HudNotice {
-                                severity: NoticeSeverity::Error,
-                                text: err.to_string(),
-                            });
-                        }
+                } => match self.call_daemon(|c| c.arrange_mru(count, display_id, kind)) {
+                    Ok(op) => {
+                        self.last_notice = Some(HudNotice {
+                            severity: if op.all_succeeded() {
+                                NoticeSeverity::Info
+                            } else {
+                                NoticeSeverity::Warning
+                            },
+                            text: op.notice,
+                        });
                     }
-                }
+                    Err(err) => {
+                        self.last_notice = Some(HudNotice {
+                            severity: NoticeSeverity::Error,
+                            text: err.to_string(),
+                        });
+                    }
+                },
                 HudAction::UndoLatest => {
                     self.run_undo(1);
                     if self.hud.is_visible() {
@@ -390,12 +474,16 @@ impl HostApp {
                             .update_after_undo(displays, windows, snapshots, notice);
                     }
                 }
+                HudAction::OpenSettings => {
+                    self.open_settings();
+                }
             }
         }
     }
 
     fn run_mru2(&mut self) {
-        match self.call_daemon(|c| c.arrange_mru(2, None, ArrangementKind::Automatic)) {
+        let layout = self.settings.default_layout;
+        match self.call_daemon(|c| c.arrange_mru(2, None, layout)) {
             Ok(op) => {
                 self.last_notice = Some(HudNotice {
                     severity: if op.all_succeeded() {
@@ -416,7 +504,8 @@ impl HostApp {
     }
 
     fn run_arrange_screen(&mut self) {
-        match self.call_daemon(|c| c.arrange_screen(None, ArrangementKind::Automatic)) {
+        let layout = self.settings.default_layout;
+        match self.call_daemon(|c| c.arrange_screen(None, layout)) {
             Ok(op) => {
                 self.last_notice = Some(HudNotice {
                     severity: if op.all_succeeded() {
@@ -484,6 +573,13 @@ impl HostApp {
             );
             let _ = AppendMenuW(menu, MF_STRING, MENU_UNDO, w!("撤销最近一步\tCtrl+Alt+Z"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_SETTINGS,
+                w!("快捷键与偏好设置…\tCtrl+,"),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("退出 PaneSet"));
 
             let mut pt = POINT::default();
@@ -512,11 +608,12 @@ impl HostApp {
     }
 
     fn on_theme_change(&mut self) {
-        let next_theme = query_system_theme();
+        let next_theme = self.settings.theme.resolve(query_system_theme());
         if next_theme != self.theme {
             self.theme = next_theme;
             self.popover.set_theme(next_theme);
             self.hud.set_theme(next_theme);
+            self.settings_window.set_theme(next_theme);
         }
         let next_icon = build_tray_icon();
         if !next_icon.0.is_null() {
@@ -539,6 +636,7 @@ impl HostApp {
     fn request_quit(&mut self) {
         self.hud.hide();
         self.popover.hide();
+        self.settings_window.hide();
         unsafe {
             PostQuitMessage(0);
         }
@@ -547,6 +645,7 @@ impl HostApp {
     fn cleanup(&mut self) {
         self.hud.hide();
         self.popover.hide();
+        self.settings_window.hide();
         self.hotkeys.unregister_all();
         if self.tray_added {
             let _ = remove_tray_icon(self.hwnd);
@@ -641,11 +740,11 @@ unsafe extern "system" fn host_wnd_proc(
 
         match msg {
             WM_HOTKEY => {
-                match HotkeyAction::from_id(wparam.0 as i32) {
-                    Some(HotkeyAction::ToggleHud) => app.toggle_hud(),
-                    Some(HotkeyAction::ArrangeMru2) => app.run_mru2(),
-                    Some(HotkeyAction::ArrangeScreen) => app.run_arrange_screen(),
-                    Some(HotkeyAction::Undo) => app.run_undo(1),
+                match HotkeySlot::from_id(wparam.0 as i32) {
+                    Some(HotkeySlot::ToggleHud) => app.toggle_hud(),
+                    Some(HotkeySlot::ArrangeMru2) => app.run_mru2(),
+                    Some(HotkeySlot::ArrangeScreen) => app.run_arrange_screen(),
+                    Some(HotkeySlot::Undo) => app.run_undo(1),
                     None => {}
                 }
                 return LRESULT(0);
@@ -671,6 +770,8 @@ unsafe extern "system" fn host_wnd_proc(
                     app.run_undo(1);
                 } else if cmd == PopoverCommand::Refresh as usize {
                     app.refresh_popover();
+                } else if cmd == PopoverCommand::OpenSettings as usize {
+                    app.open_settings();
                 } else if cmd == PopoverCommand::Quit as usize {
                     app.request_quit();
                 } else if cmd >= PopoverCommand::RestoreSnapshotBase as usize {
@@ -683,12 +784,17 @@ unsafe extern "system" fn host_wnd_proc(
                 app.drain_hud_actions();
                 return LRESULT(0);
             }
+            WM_APP_SETTINGS_CHANGED => {
+                app.apply_settings_from_window();
+                return LRESULT(0);
+            }
             WM_COMMAND => {
                 match wparam.0 & 0xFFFF {
                     MENU_OPEN_HUD => app.summon_hud(),
                     MENU_MRU_2 => app.run_mru2(),
                     MENU_SCREEN_ALL => app.run_arrange_screen(),
                     MENU_UNDO => app.run_undo(1),
+                    MENU_SETTINGS => app.open_settings(),
                     MENU_QUIT => app.request_quit(),
                     _ => {}
                 }
@@ -700,6 +806,10 @@ unsafe extern "system" fn host_wnd_proc(
             }
             WM_APP_SHOW_POPOVER => {
                 app.toggle_popover();
+                return LRESULT(0);
+            }
+            WM_APP_OPEN_SETTINGS => {
+                app.open_settings();
                 return LRESULT(0);
             }
             WM_APP_QUIT => {

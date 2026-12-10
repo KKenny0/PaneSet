@@ -259,6 +259,7 @@ dependencies = [
  "libc",
  "paneset-core",
  "paneset-protocol",
+ "serde",
  "serde_json",
  "thiserror",
  "tracing",
