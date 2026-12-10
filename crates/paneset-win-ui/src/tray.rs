@@ -36,6 +36,7 @@ use crate::daemon_host::{
 };
 use crate::hotkeys::{HotkeyAction, HotkeyManager};
 use crate::hud_overview::{HudAction, OverviewHud, WM_APP_HUD_ACTION};
+use crate::ipc_client::IpcError;
 use crate::state::{HudNotice, NoticeSeverity, Surface1State, TrayPopoverState};
 use crate::theme::ThemeMode;
 use crate::tray_popover::{PopoverCommand, TrayPopover, WM_APP_POPOVER_ACTION, rect_center};
@@ -203,10 +204,25 @@ struct HostApp {
 }
 
 impl HostApp {
-    fn build_popover_state(&self) -> TrayPopoverState {
-        let client = self.daemon.client();
-        let status = client.status().ok();
-        let snapshots = client.list_snapshots().unwrap_or_default();
+    fn call_daemon<T, F>(&mut self, mut op: F) -> Result<T, IpcError>
+    where
+        F: FnMut(&crate::ipc_client::IpcClient) -> Result<T, IpcError>,
+    {
+        match op(self.daemon.client()) {
+            Ok(val) => Ok(val),
+            Err(IpcError::Transport(_)) => {
+                if let Err(err) = self.daemon.ensure_running() {
+                    return Err(IpcError::Protocol(err.to_string()));
+                }
+                op(self.daemon.client())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn build_popover_state(&mut self) -> TrayPopoverState {
+        let status = self.call_daemon(|c| c.status()).ok();
+        let snapshots = self.call_daemon(|c| c.list_snapshots()).unwrap_or_default();
         TrayPopoverState {
             status,
             snapshots,
@@ -225,6 +241,14 @@ impl HostApp {
         self.summon_hud();
     }
 
+    fn show_or_focus_hud(&mut self) {
+        if self.hud.is_visible() {
+            self.hud.focus();
+            return;
+        }
+        self.summon_hud();
+    }
+
     fn summon_hud(&mut self) {
         let started = Instant::now();
         self.popover.hide();
@@ -237,28 +261,33 @@ impl HostApp {
         .then_some(WindowId(fg_hwnd.0 as usize as u64));
 
         let fallback_display = cursor_display_id();
-        let client = self.daemon.client();
-        let displays = match client.list_displays() {
+        let displays = match self.call_daemon(|c| c.list_displays()) {
             Ok(d) => d,
             Err(err) => {
                 self.last_notice = Some(HudNotice {
                     severity: NoticeSeverity::Error,
                     text: err.to_string(),
                 });
+                let anchor = tray_icon_anchor(self.hwnd);
+                let state = self.build_popover_state();
+                self.popover.show(state, anchor);
                 return;
             }
         };
-        let windows = match client.list_windows(None, true) {
+        let windows = match self.call_daemon(|c| c.list_windows(None, true)) {
             Ok(w) => w,
             Err(err) => {
                 self.last_notice = Some(HudNotice {
                     severity: NoticeSeverity::Error,
                     text: err.to_string(),
                 });
+                let anchor = tray_icon_anchor(self.hwnd);
+                let state = self.build_popover_state();
+                self.popover.show(state, anchor);
                 return;
             }
         };
-        let snapshots = client.list_snapshots().unwrap_or_default();
+        let snapshots = self.call_daemon(|c| c.list_snapshots()).unwrap_or_default();
 
         let state = Surface1State::new(
             displays,
@@ -298,11 +327,9 @@ impl HostApp {
                     kind,
                 } => {
                     self.last_layout = kind;
-                    match self
-                        .daemon
-                        .client()
-                        .arrange(window_ids, Some(display_id), kind, None)
-                    {
+                    match self.call_daemon(|c| {
+                        c.arrange(window_ids.clone(), Some(display_id), kind, None)
+                    }) {
                         Ok(op) => {
                             self.last_notice = Some(HudNotice {
                                 severity: if op.all_succeeded() {
@@ -327,7 +354,7 @@ impl HostApp {
                     kind,
                 } => {
                     self.last_layout = kind;
-                    match self.daemon.client().arrange_mru(count, display_id, kind) {
+                    match self.call_daemon(|c| c.arrange_mru(count, display_id, kind)) {
                         Ok(op) => {
                             self.last_notice = Some(HudNotice {
                                 severity: if op.all_succeeded() {
@@ -349,12 +376,18 @@ impl HostApp {
                 HudAction::UndoLatest => {
                     self.run_undo(1);
                     if self.hud.is_visible() {
-                        let snapshots = self.daemon.client().list_snapshots().unwrap_or_default();
+                        let displays = self.call_daemon(|c| c.list_displays()).unwrap_or_default();
+                        let windows = self
+                            .call_daemon(|c| c.list_windows(None, true))
+                            .unwrap_or_default();
+                        let snapshots =
+                            self.call_daemon(|c| c.list_snapshots()).unwrap_or_default();
                         let notice = self.last_notice.clone().unwrap_or(HudNotice {
                             severity: NoticeSeverity::Info,
                             text: "已恢复上一步".into(),
                         });
-                        self.hud.update_after_undo(snapshots, notice);
+                        self.hud
+                            .update_after_undo(displays, windows, snapshots, notice);
                     }
                 }
             }
@@ -362,11 +395,7 @@ impl HostApp {
     }
 
     fn run_mru2(&mut self) {
-        match self
-            .daemon
-            .client()
-            .arrange_mru(2, None, ArrangementKind::Automatic)
-        {
+        match self.call_daemon(|c| c.arrange_mru(2, None, ArrangementKind::Automatic)) {
             Ok(op) => {
                 self.last_notice = Some(HudNotice {
                     severity: if op.all_succeeded() {
@@ -387,11 +416,7 @@ impl HostApp {
     }
 
     fn run_arrange_screen(&mut self) {
-        match self
-            .daemon
-            .client()
-            .arrange_screen(None, ArrangementKind::Automatic)
-        {
+        match self.call_daemon(|c| c.arrange_screen(None, ArrangementKind::Automatic)) {
             Ok(op) => {
                 self.last_notice = Some(HudNotice {
                     severity: if op.all_succeeded() {
@@ -412,7 +437,7 @@ impl HostApp {
     }
 
     fn run_undo(&mut self, steps: usize) {
-        match self.daemon.client().undo(steps) {
+        match self.call_daemon(|c| c.undo(steps)) {
             Ok(op) => {
                 self.last_notice = Some(HudNotice {
                     severity: if op.all_succeeded() {
@@ -670,7 +695,7 @@ unsafe extern "system" fn host_wnd_proc(
                 return LRESULT(0);
             }
             WM_APP_SUMMON_HUD => {
-                app.toggle_hud();
+                app.show_or_focus_hud();
                 return LRESULT(0);
             }
             WM_APP_SHOW_POPOVER => {

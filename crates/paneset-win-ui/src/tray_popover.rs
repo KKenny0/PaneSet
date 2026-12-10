@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
     GetCursorPos, GetWindowLongPtrW, HCURSOR, HWND_TOPMOST, IDC_ARROW, LoadCursorW, PostMessageW,
     RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
@@ -626,6 +626,18 @@ unsafe extern "system" fn popover_wnd_proc(
                 render_popover(hwnd, &mut inner);
             }
             let _ = unsafe { windows::Win32::Graphics::Gdi::ValidateRect(Some(hwnd), None) };
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Ok(mut inner) = cell.try_borrow_mut() {
+                inner.visible = false;
+                inner.state.hovered = None;
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                inner.surface = None;
+                inner.graphics.trim();
+            }
             LRESULT(0)
         }
         WM_ACTIVATE => {

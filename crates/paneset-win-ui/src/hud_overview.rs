@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
     GetWindowLongPtrW, HCURSOR, HWND_TOPMOST, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassW,
     SW_HIDE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
     WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -182,15 +182,24 @@ impl OverviewHud {
         }
     }
 
+    pub fn focus(&self) {
+        if self.inner.borrow().visible {
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+            }
+        }
+    }
+
     pub fn update_after_undo(
         &self,
+        displays: Vec<DisplayArea>,
+        all_windows: Vec<paneset_protocol::WindowInfo>,
         snapshots: Vec<paneset_protocol::SnapshotSummary>,
         notice: HudNotice,
     ) {
         let mut inner = self.inner.borrow_mut();
         if let Some(state) = &mut inner.state {
-            state.snapshots = snapshots;
-            state.notice = Some(notice);
+            state.refresh_world(displays, all_windows, snapshots, notice);
         }
         if inner.visible {
             render_and_sync_hud(self.hwnd, &mut inner);
@@ -1757,6 +1766,12 @@ unsafe extern "system" fn hud_wnd_proc(
                 render_and_sync_hud(hwnd, &mut inner);
             }
             let _ = unsafe { ValidateRect(Some(hwnd), None) };
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Ok(mut inner) = cell.try_borrow_mut() {
+                hide_hud_inner(hwnd, &mut inner);
+            }
             LRESULT(0)
         }
         WM_ACTIVATE => {

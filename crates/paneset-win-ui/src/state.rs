@@ -311,6 +311,41 @@ impl Surface1State {
         self.layout_kind = kind;
     }
 
+    pub fn refresh_world(
+        &mut self,
+        displays: Vec<DisplayArea>,
+        all_windows: Vec<WindowInfo>,
+        snapshots: Vec<SnapshotSummary>,
+        notice: HudNotice,
+    ) {
+        if !displays.is_empty() {
+            self.displays = displays;
+            if !self.displays.iter().any(|d| d.id == self.target_display) {
+                self.target_display = self
+                    .displays
+                    .iter()
+                    .find(|d| d.is_primary)
+                    .or_else(|| self.displays.first())
+                    .map(|d| d.id)
+                    .unwrap_or(DisplayId(0));
+            }
+        }
+        let mut active = Vec::new();
+        let mut minimized = Vec::new();
+        for win in all_windows {
+            if win.minimized {
+                minimized.push(win);
+            } else {
+                active.push(win);
+            }
+        }
+        self.selection.refresh(&active);
+        self.minimized_windows = minimized;
+        self.snapshots = snapshots;
+        self.notice = Some(notice);
+        self.clamp_focus();
+    }
+
     pub fn navigate_grid(&mut self, delta: isize) {
         let len = self.filtered_candidate_indices().len();
         if len == 0 {
@@ -474,6 +509,23 @@ mod tests {
         state.set_scope(WindowScope::TargetScreen);
         let filtered = state.filtered_candidate_indices();
         assert_eq!(filtered.len(), 2);
+        assert_eq!(state.selected_window_ids(), vec![WindowId(2), WindowId(1)]);
+
+        let moved_windows = vec![
+            window(1, "Code", "main.rs", 1, false, false),
+            window(2, "Chrome", "Issue #2", 1, false, false),
+            window(3, "Taskmgr", "任务管理器", 1, false, true),
+        ];
+        state.refresh_world(
+            vec![display(1, 0, true), display(2, 2560, false)],
+            moved_windows,
+            Vec::new(),
+            HudNotice {
+                severity: NoticeSeverity::Info,
+                text: "已恢复".into(),
+            },
+        );
+        assert_eq!(state.filtered_candidate_indices().len(), 3);
         assert_eq!(state.selected_window_ids(), vec![WindowId(2), WindowId(1)]);
     }
 

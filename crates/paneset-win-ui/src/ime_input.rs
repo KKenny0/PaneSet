@@ -65,6 +65,10 @@ impl SearchInputState {
     }
 
     pub fn update_composition(&mut self, text: String, cursor_chars: usize) {
+        if text.is_empty() {
+            self.composition = None;
+            return;
+        }
         let len = text.chars().count();
         self.composition = Some(CompositionState {
             text,
@@ -157,5 +161,20 @@ mod tests {
         assert_eq!(input.on_key(SearchKey::Backspace), SearchAction::Changed);
         assert_eq!(input.committed(), "W微");
         assert_eq!(input.on_key(SearchKey::Escape), SearchAction::Dismiss);
+    }
+
+    #[test]
+    fn empty_composition_update_clears_composing_state() {
+        let mut input = SearchInputState::default();
+        input.start_composition();
+        input.update_composition("ni".into(), 2);
+        assert!(input.is_composing());
+
+        assert!(input.commit_composition("你"));
+        input.update_composition(String::new(), 0);
+        assert!(!input.is_composing());
+        assert_eq!(input.committed(), "你");
+        assert_eq!(input.on_key(SearchKey::Escape), SearchAction::Dismiss);
+        assert_eq!(input.on_key(SearchKey::Enter), SearchAction::Submit);
     }
 }

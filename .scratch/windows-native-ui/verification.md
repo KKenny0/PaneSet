@@ -82,6 +82,7 @@ Measured via `GetGuiResources(GR_GDIOBJECTS, GR_USEROBJECTS)` and `GetProcessHan
 | IME composition safety | Send `WM_IME_STARTCOMPOSITION` -> `VK_RETURN` and `VK_ESCAPE` -> `WM_IME_ENDCOMPOSITION` | Partial; synthetic `WM_IME_*` message blocking passes, interactive Microsoft Pinyin popup tracking needs manual spot-check |
 | UIPI elevated window badge | Unit-tested `Surface1State` warning notice and non-selection + `OpenProcessToken` / `TokenElevation` probe | Partial; unit tests pass, live elevated `taskmgr.exe` check not run in this non-interactive session |
 | Live DWM thumbnails and visual check | Capture screenshots of Surface 1 and Surface 4A on Win10 19045 | Pass; 6/6 live DWM thumbnails render inside clipped card slots with crisp text and 1px borders |
+| Post-interrogate hardening (5 findings) | Re-run release `paneset-app.exe` against second-instance launch, `WM_CLOSE` on HUD and popover, `WM_IME_COMPOSITION` with empty `GCS_COMPSTR`, inline Undo candidate refresh, and mid-session `panesetd` crash respawn | Pass; second launch kept HUD visible (`before=True`, `after=True`), `WM_CLOSE` hid both windows with `IsWindow=True` and clean reopen, empty `GCS_COMPSTR` let `Esc` dismiss, inline Undo refreshed Display 1 `TargetScreen` arrange `(0, 1286)`, killing `panesetd` (147972) respawned `panesetd` (184792) with `hud_vis=True` and 0 leftover processes on quit |
 
 ## Premise-Collapse Gate assessment
 

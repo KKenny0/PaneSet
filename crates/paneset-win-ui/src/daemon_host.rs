@@ -73,42 +73,47 @@ impl DaemonHost {
         state_dir: Option<PathBuf>,
     ) -> Result<Self, DaemonHostError> {
         let resolved_socket = socket_path.unwrap_or_else(default_socket_path);
-        let client = IpcClient::new(resolved_socket.clone());
-        if client.ping().is_ok() {
-            return Ok(Self {
-                client,
-                spawned_child: None,
-                state_dir,
-            });
+        let client = IpcClient::new(resolved_socket);
+        let mut host = Self {
+            client,
+            spawned_child: None,
+            state_dir,
+        };
+        host.ensure_running()?;
+        Ok(host)
+    }
+
+    pub fn ensure_running(&mut self) -> Result<(), DaemonHostError> {
+        if let Some(child) = self.spawned_child.as_mut()
+            && matches!(child.try_wait(), Ok(Some(_)))
+        {
+            self.spawned_child = None;
+        }
+        if self.client.ping().is_ok() {
+            return Ok(());
         }
 
         let daemon_exe = resolve_daemon_binary()?;
         let mut cmd = ProcessCommand::new(&daemon_exe);
         cmd.creation_flags(CREATE_NO_WINDOW);
-        if resolved_socket != default_socket_path() {
-            cmd.arg("--socket").arg(&resolved_socket);
+        let socket = self.client.socket_path();
+        if socket != default_socket_path() {
+            cmd.arg("--socket").arg(socket);
         }
-        if let Some(dir) = &state_dir {
+        if let Some(dir) = &self.state_dir {
             cmd.arg("--state-dir").arg(dir);
         }
         let mut child = cmd.spawn()?;
 
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {
-            if client.ping().is_ok() {
-                return Ok(Self {
-                    client,
-                    spawned_child: Some(child),
-                    state_dir,
-                });
+            if self.client.ping().is_ok() {
+                self.spawned_child = Some(child);
+                return Ok(());
             }
             if let Ok(Some(status)) = child.try_wait() {
-                if client.ping().is_ok() {
-                    return Ok(Self {
-                        client,
-                        spawned_child: None,
-                        state_dir,
-                    });
+                if self.client.ping().is_ok() {
+                    return Ok(());
                 }
                 return Err(DaemonHostError::ReadyTimeout(format!(
                     "panesetd exited early with {status}"
@@ -121,7 +126,7 @@ impl DaemonHost {
         let _ = child.wait();
         Err(DaemonHostError::ReadyTimeout(format!(
             "pipe {}",
-            resolved_socket.display()
+            self.client.socket_path().display()
         )))
     }
 
