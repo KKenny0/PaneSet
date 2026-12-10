@@ -216,6 +216,21 @@ impl Surface1State {
             .unwrap_or_else(|| "D?".into())
     }
 
+    pub fn display_badge_tag(&self, id: DisplayId) -> String {
+        self.displays
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.id == id)
+            .map(|(idx, d)| {
+                if d.is_primary {
+                    format!("主屏 D{}", idx + 1)
+                } else {
+                    format!("副屏 D{}", idx + 1)
+                }
+            })
+            .unwrap_or_else(|| "其他屏".into())
+    }
+
     pub fn filtered_candidate_indices(&self) -> Vec<usize> {
         let query_matches = self.selection.filter(self.search.filter_query());
         match self.scope {
