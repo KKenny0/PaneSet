@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use paneset_protocol::{
-    ArrangementKind, DisplayArea, DisplayId, OperationReport, Rect, SnapshotEntry, SnapshotKind,
-    WindowId, WindowInfo, WindowOutcome, WindowStateSnapshot, ZoneTemplate,
+    ArrangementKind, DisplayArea, DisplayId, OperationReport, PreDragSnapshot, Rect, SnapshotEntry,
+    SnapshotKind, WindowId, WindowInfo, WindowOutcome, WindowStateSnapshot, ZoneTemplate,
 };
 use thiserror::Error;
 
@@ -183,18 +183,36 @@ impl PaneSetEngine {
         template: ZoneTemplate,
         zone_index: usize,
     ) -> Result<PlannedBatch, EngineError> {
+        self.plan_place_with_options(window_id, display_id, template, zone_index, None, None)
+    }
+
+    pub fn plan_place_with_options(
+        &self,
+        window_id: WindowId,
+        display_id: DisplayId,
+        template: ZoneTemplate,
+        zone_index: usize,
+        gap: Option<i32>,
+        pre_drag: Option<PreDragSnapshot>,
+    ) -> Result<PlannedBatch, EngineError> {
         let display = self.resolve_display(Some(display_id))?;
         let win = self
             .index
             .window(window_id)
             .ok_or_else(|| EngineError::Validation("目标窗口已关闭或不可用。".into()))?;
-        let rects = zones(display.work_area, template, DEFAULT_GAP)?;
+        let rects = zones(display.work_area, template, gap.unwrap_or(DEFAULT_GAP))?;
         validate_min_size(&rects)?;
         let &target_rect = rects.get(zone_index).ok_or_else(|| {
             EngineError::Validation(format!("分区索引 {zone_index} 超出模板范围。"))
         })?;
 
-        let snap = snapshot_of(win);
+        let mut snap = snapshot_of(win);
+        if let Some(orig) = pre_drag {
+            snap.bounds = orig.bounds;
+            snap.normal_bounds = orig.normal_bounds;
+            snap.display_id = orig.display_id;
+            snap.maximized = orig.maximized;
+        }
         let op = WindowOp {
             window_id: win.identity.id,
             pid: win.identity.pid,

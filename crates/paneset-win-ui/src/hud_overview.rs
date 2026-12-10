@@ -55,6 +55,7 @@ pub enum HudAction {
         window_ids: Vec<WindowId>,
         display_id: DisplayId,
         kind: ArrangementKind,
+        gap: Option<i32>,
     },
     QuickMru {
         count: usize,
@@ -62,6 +63,7 @@ pub enum HudAction {
         kind: ArrangementKind,
     },
     UndoLatest,
+    OpenSettings,
 }
 
 struct HudInner {
@@ -505,6 +507,32 @@ fn paint_topbar(
         TextAlign::Left,
         true,
     );
+
+    let (rest, settings_btn) = rest.split_right(32.0, 8.0);
+    let gear_hover = state.hovered == Some(HitTarget::OpenSettings);
+    p.fill_rounded_rect(
+        settings_btn,
+        6.0,
+        if gear_hover {
+            pal.elevated_hover
+        } else {
+            pal.elevated
+        },
+    );
+    p.stroke_rounded_rect(settings_btn, 6.0, p.one_px(), pal.border);
+    p.draw_text(
+        "⚙",
+        settings_btn,
+        TextStyle::Body,
+        if gear_hover {
+            pal.jade
+        } else {
+            pal.ink_secondary
+        },
+        TextAlign::Center,
+        true,
+    );
+    hit_map.push(settings_btn, HitTarget::OpenSettings);
 
     let (rest, scope_box) = rest.split_right(148.0, 10.0);
     p.fill_rounded_rect(scope_box, 7.0, pal.inset);
@@ -1642,8 +1670,9 @@ fn paint_bottom_strip(
             pal.border
         },
     );
+    let undo_label = format!("撤销上一步  {}", state.undo_shortcut);
     p.draw_text(
-        "撤销上一步  Ctrl+Alt+Z",
+        &undo_label,
         undo_btn,
         TextStyle::Caption,
         if has_snaps {
@@ -1903,6 +1932,11 @@ unsafe extern "system" fn hud_wnd_proc(
             }
 
             let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+            if ctrl_down && vk == crate::settings::VK_OEM_COMMA_CODE as u16 {
+                hide_hud_inner(hwnd, &mut inner);
+                dispatch_action(&inner, HudAction::OpenSettings);
+                return LRESULT(0);
+            }
             if vk == VK_ESCAPE.0 {
                 let action = inner
                     .state
@@ -1940,6 +1974,7 @@ unsafe extern "system" fn hud_wnd_proc(
                             let window_ids = state.selected_window_ids();
                             let display_id = state.target_display;
                             let kind = state.layout_kind;
+                            let gap = Some(state.gap_px);
                             hide_hud_inner(hwnd, &mut inner);
                             dispatch_action(
                                 &inner,
@@ -1947,6 +1982,7 @@ unsafe extern "system" fn hud_wnd_proc(
                                     window_ids,
                                     display_id,
                                     kind,
+                                    gap,
                                 },
                             );
                         } else {
@@ -2139,6 +2175,10 @@ fn handle_hud_click(hwnd: HWND, inner: &mut HudInner, target: HitTarget) {
                 },
             );
         }
+        HitTarget::OpenSettings => {
+            hide_hud_inner(hwnd, inner);
+            dispatch_action(inner, HudAction::OpenSettings);
+        }
         HitTarget::Scope(scope) => {
             if let Some(state) = &mut inner.state {
                 state.set_scope(scope);
@@ -2200,6 +2240,7 @@ fn handle_hud_click(hwnd: HWND, inner: &mut HudInner, target: HitTarget) {
                     let window_ids = state.selected_window_ids();
                     let display_id = state.target_display;
                     let kind = state.layout_kind;
+                    let gap = Some(state.gap_px);
                     hide_hud_inner(hwnd, inner);
                     dispatch_action(
                         inner,
@@ -2207,6 +2248,7 @@ fn handle_hud_click(hwnd: HWND, inner: &mut HudInner, target: HitTarget) {
                             window_ids,
                             display_id,
                             kind,
+                            gap,
                         },
                     );
                 }

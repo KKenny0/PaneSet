@@ -1,110 +1,52 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
-    VK_SPACE,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+    VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
 
+use crate::settings::{HotkeyConfig, HotkeySlot};
 use crate::state::HotkeyConflict;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HotkeyAction {
-    ToggleHud = 1,
-    ArrangeMru2 = 2,
-    ArrangeScreen = 3,
-    Undo = 4,
-}
-
-impl HotkeyAction {
-    pub fn from_id(id: i32) -> Option<Self> {
-        match id {
-            1 => Some(Self::ToggleHud),
-            2 => Some(Self::ArrangeMru2),
-            3 => Some(Self::ArrangeScreen),
-            4 => Some(Self::Undo),
-            _ => None,
-        }
-    }
-
-    pub fn spec(self) -> HotkeySpec {
-        match self {
-            Self::ToggleHud => HotkeySpec {
-                action: self,
-                label: "窗口总览 HUD",
-                shortcut: "Ctrl+Alt+Space",
-                modifiers: MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                vk: VK_SPACE.0 as u32,
-            },
-            Self::ArrangeMru2 => HotkeySpec {
-                action: self,
-                label: "MRU 并排最近 2 窗",
-                shortcut: "Ctrl+Alt+2",
-                modifiers: MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                vk: b'2' as u32,
-            },
-            Self::ArrangeScreen => HotkeySpec {
-                action: self,
-                label: "本屏全部排布",
-                shortcut: "Ctrl+Alt+1",
-                modifiers: MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                vk: b'1' as u32,
-            },
-            Self::Undo => HotkeySpec {
-                action: self,
-                label: "撤销上一步",
-                shortcut: "Ctrl+Alt+Z",
-                modifiers: MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
-                vk: b'Z' as u32,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct HotkeySpec {
-    pub action: HotkeyAction,
-    pub label: &'static str,
-    pub shortcut: &'static str,
-    pub modifiers: HOT_KEY_MODIFIERS,
-    pub vk: u32,
-}
-
-const DEFAULT_ACTIONS: [HotkeyAction; 4] = [
-    HotkeyAction::ToggleHud,
-    HotkeyAction::ArrangeMru2,
-    HotkeyAction::ArrangeScreen,
-    HotkeyAction::Undo,
-];
 
 pub struct HotkeyManager {
     hwnd: HWND,
-    registered: Vec<HotkeyAction>,
+    registered: Vec<HotkeySlot>,
     conflicts: Vec<HotkeyConflict>,
 }
 
 impl HotkeyManager {
-    pub fn register_defaults(hwnd: HWND) -> Self {
-        let mut registered = Vec::with_capacity(DEFAULT_ACTIONS.len());
-        let mut conflicts = Vec::new();
-        for action in DEFAULT_ACTIONS {
-            let spec = action.spec();
-            let result =
-                unsafe { RegisterHotKey(Some(hwnd), action as i32, spec.modifiers, spec.vk) };
+    pub fn register_from_config(hwnd: HWND, config: &HotkeyConfig) -> Self {
+        let mut mgr = Self {
+            hwnd,
+            registered: Vec::with_capacity(HotkeySlot::ALL.len()),
+            conflicts: Vec::new(),
+        };
+        mgr.rebind(config);
+        mgr
+    }
+
+    pub fn rebind(&mut self, config: &HotkeyConfig) {
+        self.unregister_all();
+        self.conflicts.clear();
+        for slot in HotkeySlot::ALL {
+            let binding = config.binding(slot);
+            if !binding.enabled || !binding.combo.is_valid() {
+                continue;
+            }
+            let modifiers = HOT_KEY_MODIFIERS(binding.combo.modifiers) | MOD_NOREPEAT;
+            let result = unsafe {
+                RegisterHotKey(Some(self.hwnd), slot as i32, modifiers, binding.combo.vk)
+            };
             match result {
-                Ok(()) => registered.push(action),
+                Ok(()) => self.registered.push(slot),
                 Err(err) => {
-                    conflicts.push(HotkeyConflict {
-                        action_label: spec.label.into(),
-                        shortcut: spec.shortcut.into(),
+                    self.conflicts.push(HotkeyConflict {
+                        action_label: slot.label().into(),
+                        shortcut: binding.combo.format_label(),
                         reason: format!("已被其他程序占用 ({})", err.code()),
                     });
                 }
             }
-        }
-        Self {
-            hwnd,
-            registered,
-            conflicts,
         }
     }
 
@@ -112,14 +54,19 @@ impl HotkeyManager {
         &self.conflicts
     }
 
+    pub fn conflict_for(&self, slot: HotkeySlot) -> Option<&HotkeyConflict> {
+        let label = slot.label();
+        self.conflicts.iter().find(|c| c.action_label == label)
+    }
+
     pub fn registered_count(&self) -> usize {
         self.registered.len()
     }
 
     pub fn unregister_all(&mut self) {
-        for action in self.registered.drain(..) {
+        for slot in self.registered.drain(..) {
             unsafe {
-                let _ = UnregisterHotKey(Some(self.hwnd), action as i32);
+                let _ = UnregisterHotKey(Some(self.hwnd), slot as i32);
             }
         }
     }
@@ -145,6 +92,15 @@ pub enum PhysicalMouseButton {
 
 pub fn mouse_buttons_swapped() -> bool {
     unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 }
+}
+
+pub fn logical_primary_button_down() -> bool {
+    let vk = if mouse_buttons_swapped() {
+        VK_RBUTTON.0 as i32
+    } else {
+        VK_LBUTTON.0 as i32
+    };
+    (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
 }
 
 pub fn map_physical_button(button: PhysicalMouseButton, swapped: bool) -> LogicalMouseButton {

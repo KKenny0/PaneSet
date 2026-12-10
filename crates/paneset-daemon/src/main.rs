@@ -164,11 +164,15 @@ impl DaemonState {
                 display_id,
                 template,
                 zone_index,
+                gap,
+                pre_drag,
             } => {
                 self.refresh_full();
                 let plan = self
                     .engine
-                    .plan_place(window_id, display_id, template, zone_index)
+                    .plan_place_with_options(
+                        window_id, display_id, template, zone_index, gap, pre_drag,
+                    )
                     .map_err(|e| err("place-failed", e.to_string()))?;
                 let results = self.driver.apply_batch(&plan.ops);
                 let report = self.engine.commit_operation(plan, &results);

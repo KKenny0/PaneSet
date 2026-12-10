@@ -7,6 +7,7 @@ use paneset_protocol::{
 
 use crate::ime_input::SearchInputState;
 use crate::layout_box::DipRect;
+use crate::settings::{DragModifier, HotkeyConfig, HotkeySlot, ThemePreference};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowScope {
@@ -40,12 +41,21 @@ pub struct HotkeyConflict {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Shortcuts,
+    Layout,
+    Appearance,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     SearchBox,
     SearchClear,
     MruQuick(usize),
     Scope(WindowScope),
+    OpenSettings,
     CandidateCard(usize),
     ToggleMinimized,
     DismissNotice,
@@ -61,8 +71,23 @@ pub enum HitTarget {
     TrayArrangeScreen,
     TrayUndoLatest,
     TrayRestoreSnapshot(usize),
+    TrayOpenSettings,
     TrayRefresh,
     TrayQuit,
+    SettingsTab(SettingsTab),
+    SettingsRecordHotkey(HotkeySlot),
+    SettingsToggleHotkey(HotkeySlot),
+    SettingsFixPhotoshopUndo,
+    SettingsToggleDragEnabled,
+    SettingsDragModifier(DragModifier),
+    SettingsGap(i32),
+    SettingsDefaultLayout(ArrangementKind),
+    SettingsTheme(ThemePreference),
+    SettingsToggleStartup,
+    SettingsResetDefaults,
+    SettingsClose,
+    ToastUndo,
+    ToastDismiss,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +126,8 @@ pub struct Surface1State {
     pub target_display: DisplayId,
     pub scope: WindowScope,
     pub layout_kind: ArrangementKind,
+    pub gap_px: i32,
+    pub undo_shortcut: String,
     pub search: SearchInputState,
     pub focus_zone: FocusZone,
     pub focused_filtered_idx: usize,
@@ -157,6 +184,8 @@ impl Surface1State {
             target_display,
             scope: WindowScope::AllScreens,
             layout_kind: initial_layout,
+            gap_px: DEFAULT_GAP,
+            undo_shortcut: "Ctrl+Alt+Z".into(),
             search: SearchInputState::default(),
             focus_zone: FocusZone::Search,
             focused_filtered_idx: 0,
@@ -379,7 +408,7 @@ impl Surface1State {
             work_area,
             selected_count.max(2),
             self.layout_kind,
-            DEFAULT_GAP,
+            self.gap_px,
         ) {
             Ok(areas) => {
                 let fits = validate_min_size(&areas).is_ok();
@@ -411,6 +440,7 @@ impl Surface1State {
 pub struct TrayPopoverState {
     pub status: Option<DaemonStatus>,
     pub snapshots: Vec<SnapshotSummary>,
+    pub hotkeys: HotkeyConfig,
     pub hotkey_conflicts: Vec<HotkeyConflict>,
     pub last_notice: Option<HudNotice>,
     pub hovered: Option<HitTarget>,

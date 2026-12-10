@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
     GetCursorPos, GetWindowLongPtrW, HCURSOR, HWND_TOPMOST, IDC_ARROW, LoadCursorW, PostMessageW,
@@ -41,6 +41,7 @@ pub enum PopoverCommand {
     UndoLatest = 4,
     Refresh = 5,
     Quit = 6,
+    OpenSettings = 7,
     RestoreSnapshotBase = 100,
 }
 
@@ -409,16 +410,24 @@ fn paint_popover(
     let actions = [
         (
             "唤起窗口总览 HUD",
-            "Ctrl+Alt+Space",
+            state.hotkeys.summon.display_label(),
             HitTarget::TraySummonHud,
         ),
-        ("MRU 一键并排最近 2 窗", "Ctrl+Alt+2", HitTarget::TrayMru2),
+        (
+            "MRU 一键并排最近 2 窗",
+            state.hotkeys.mru2.display_label(),
+            HitTarget::TrayMru2,
+        ),
         (
             "本屏全部窗口排布",
-            "Ctrl+Alt+1",
+            state.hotkeys.screen_all.display_label(),
             HitTarget::TrayArrangeScreen,
         ),
-        ("撤销最近一步", "Ctrl+Alt+Z", HitTarget::TrayUndoLatest),
+        (
+            "撤销最近一步",
+            state.hotkeys.undo.display_label(),
+            HitTarget::TrayUndoLatest,
+        ),
     ];
     for (label, kbd, target) in actions {
         let (row, next) = rest.split_top(30.0, 2.0);
@@ -435,12 +444,12 @@ fn paint_popover(
             TextAlign::Left,
             true,
         );
-        let kbd_w = p.measure_text_width(kbd, TextStyle::MonoSmall, 110.0) + 12.0;
+        let kbd_w = p.measure_text_width(&kbd, TextStyle::MonoSmall, 110.0) + 12.0;
         let kbd_rect = DipRect::new(row.right() - kbd_w - 6.0, row.y + 5.0, kbd_w, 20.0);
         p.fill_rounded_rect(kbd_rect, 4.0, pal.kbd_bg);
         p.stroke_rounded_rect(kbd_rect, 4.0, p.one_px(), pal.kbd_border);
         p.draw_text_tabular(
-            kbd,
+            &kbd,
             kbd_rect,
             TextStyle::MonoSmall,
             pal.kbd_ink,
@@ -550,7 +559,29 @@ fn paint_popover(
     let div3 = DipRect::new(footer.x, footer.y - 6.0, footer.w, 1.0);
     p.fill_rect(div3, pal.divider);
 
-    let refresh_btn = DipRect::new(footer.x, footer.y + 2.0, 88.0, 28.0);
+    let settings_btn = DipRect::new(footer.x, footer.y + 2.0, 156.0, 28.0);
+    let settings_hovered = state.hovered == Some(HitTarget::TrayOpenSettings);
+    p.fill_rounded_rect(
+        settings_btn,
+        6.0,
+        if settings_hovered {
+            pal.elevated_hover
+        } else {
+            pal.elevated
+        },
+    );
+    p.stroke_rounded_rect(settings_btn, 6.0, p.one_px(), pal.border);
+    p.draw_text(
+        "偏好设置…  Ctrl+,",
+        settings_btn,
+        TextStyle::SmallMedium,
+        pal.ink_primary,
+        TextAlign::Center,
+        true,
+    );
+    hit_map.push(settings_btn, HitTarget::TrayOpenSettings);
+
+    let refresh_btn = DipRect::new(settings_btn.right() + 6.0, footer.y + 2.0, 52.0, 28.0);
     let refresh_hovered = state.hovered == Some(HitTarget::TrayRefresh);
     p.fill_rounded_rect(
         refresh_btn,
@@ -563,7 +594,7 @@ fn paint_popover(
     );
     p.stroke_rounded_rect(refresh_btn, 6.0, p.one_px(), pal.border);
     p.draw_text(
-        "刷新状态",
+        "刷新",
         refresh_btn,
         TextStyle::SmallMedium,
         pal.ink_secondary,
@@ -572,7 +603,7 @@ fn paint_popover(
     );
     hit_map.push(refresh_btn, HitTarget::TrayRefresh);
 
-    let quit_btn = DipRect::new(footer.right() - 96.0, footer.y + 2.0, 96.0, 28.0);
+    let quit_btn = DipRect::new(footer.right() - 88.0, footer.y + 2.0, 88.0, 28.0);
     let quit_hovered = state.hovered == Some(HitTarget::TrayQuit);
     p.fill_rounded_rect(
         quit_btn,
@@ -652,17 +683,48 @@ unsafe extern "system" fn popover_wnd_proc(
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
+                inner.surface = None;
+                inner.graphics.trim();
             }
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            if wparam.0 as u16 == VK_ESCAPE.0
+            let vk = wparam.0 as u16;
+            let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+            if ctrl_down && vk == crate::settings::VK_OEM_COMMA_CODE as u16 {
+                let host = if let Ok(mut inner) = cell.try_borrow_mut() {
+                    inner.visible = false;
+                    inner.state.hovered = None;
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                    inner.surface = None;
+                    inner.graphics.trim();
+                    Some(inner.host_hwnd)
+                } else {
+                    None
+                };
+                if let Some(h) = host {
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(h),
+                            WM_APP_POPOVER_ACTION,
+                            WPARAM(PopoverCommand::OpenSettings as usize),
+                            LPARAM(0),
+                        );
+                    }
+                }
+                return LRESULT(0);
+            }
+            if vk == VK_ESCAPE.0
                 && let Ok(mut inner) = cell.try_borrow_mut()
             {
                 inner.visible = false;
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
+                inner.surface = None;
+                inner.graphics.trim();
             }
             LRESULT(0)
         }
@@ -703,6 +765,7 @@ unsafe extern "system" fn popover_wnd_proc(
                             HitTarget::TrayMru2 => PopoverCommand::Mru2 as usize,
                             HitTarget::TrayArrangeScreen => PopoverCommand::ArrangeScreen as usize,
                             HitTarget::TrayUndoLatest => PopoverCommand::UndoLatest as usize,
+                            HitTarget::TrayOpenSettings => PopoverCommand::OpenSettings as usize,
                             HitTarget::TrayQuit => PopoverCommand::Quit as usize,
                             HitTarget::TrayRestoreSnapshot(idx) => {
                                 PopoverCommand::RestoreSnapshotBase as usize + idx

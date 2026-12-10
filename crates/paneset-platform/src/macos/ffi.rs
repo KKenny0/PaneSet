@@ -25,6 +25,12 @@ pub type AXValueRef = *mut c_void;
 pub type AXObserverRef = *mut c_void;
 pub type AXError = i32;
 pub type AXValueType = u32;
+pub type AXObserverCallback = unsafe extern "C" fn(
+    observer: AXObserverRef,
+    element: AXUIElementRef,
+    notification: CFStringRef,
+    refcon: *mut c_void,
+);
 
 pub const kCFStringEncodingUTF8: CFStringEncoding = 0x0800_0100;
 pub const kCFNumberSInt32Type: CFNumberType = 3;
@@ -121,11 +127,24 @@ unsafe extern "C" {
     ) -> CFRunLoopSourceRef;
     pub fn CFRunLoopSourceSignal(source: CFRunLoopSourceRef);
     pub fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
+    pub fn CFRunLoopRemoveSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
 }
 
 #[link(name = "objc", kind = "dylib")]
 unsafe extern "C" {
     pub fn objc_getClass(name: *const c_char) -> *mut c_void;
+    pub fn objc_allocateClassPair(
+        superclass: *mut c_void,
+        name: *const c_char,
+        extra_bytes: usize,
+    ) -> *mut c_void;
+    pub fn objc_registerClassPair(cls: *mut c_void);
+    pub fn class_addMethod(
+        cls: *mut c_void,
+        name: *mut c_void,
+        imp: *const c_void,
+        types: *const c_char,
+    ) -> i8;
     pub fn sel_registerName(name: *const c_char) -> *mut c_void;
     pub fn objc_msgSend();
     #[cfg(target_arch = "x86_64")]
@@ -178,6 +197,23 @@ unsafe extern "C" {
         element: AXUIElementRef,
         out_window_id: *mut CGWindowID,
     ) -> AXError;
+    pub fn AXObserverCreate(
+        application: i32,
+        callback: AXObserverCallback,
+        out_observer: *mut AXObserverRef,
+    ) -> AXError;
+    pub fn AXObserverAddNotification(
+        observer: AXObserverRef,
+        element: AXUIElementRef,
+        notification: CFStringRef,
+        refcon: *mut c_void,
+    ) -> AXError;
+    pub fn AXObserverRemoveNotification(
+        observer: AXObserverRef,
+        element: AXUIElementRef,
+        notification: CFStringRef,
+    ) -> AXError;
+    pub fn AXObserverGetRunLoopSource(observer: AXObserverRef) -> CFRunLoopSourceRef;
 }
 
 /// RAII wrapper around owned CoreFoundation / AX objects so `CFRelease` is always called.
