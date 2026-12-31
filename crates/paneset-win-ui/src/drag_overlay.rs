@@ -8,17 +8,16 @@ use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
-    GetWindowLongPtrW, HWND_TOPMOST, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowLongPtrW, HWND_TOPMOST, IsWindowVisible, RegisterClassW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WM_ERASEBKGND, WM_PAINT,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
 use crate::d2d::{DCompSurface, FramePainter, GraphicsContext, TextAlign, TextStyle};
-use crate::layout_box::{DipRect, DpiScale, drag_zone_label};
+use crate::layout_box::{DipRect, DpiScale, controls as dim, drag_zone_label};
 use crate::theme::{Palette, Rgba, ThemeMode};
 
 pub const DRAG_OVERLAY_CLASS: windows::core::PCWSTR = w!("PaneSetDragOverlayWindow");
@@ -34,7 +33,16 @@ pub struct DragOverlayFrame {
     pub modifier_label: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TemplateShortcuts {
+    #[default]
+    Hover,
+    Wheel,
+    DigitsAndWheel,
+}
+
 struct OverlayInner {
+    shortcuts: TemplateShortcuts,
     graphics: Rc<GraphicsContext>,
     surface: Option<DCompSurface>,
     theme: ThemeMode,
@@ -96,6 +104,7 @@ impl DragOverlay {
         let inner = Box::new(RefCell::new(OverlayInner {
             graphics,
             surface: None,
+            shortcuts: TemplateShortcuts::Hover,
             theme,
             frame: None,
             visible: false,
@@ -112,25 +121,35 @@ impl DragOverlay {
     }
 
     pub fn is_visible(&self) -> bool {
-        self.inner.borrow().visible
+        self.inner.borrow().visible && unsafe { IsWindowVisible(self.hwnd).as_bool() }
     }
 
     pub fn set_theme(&self, theme: ThemeMode) {
         let mut inner = self.inner.borrow_mut();
         inner.theme = theme;
-        if inner.visible {
-            render_overlay(&mut inner);
+        if inner.visible && !render_overlay(&mut inner) {
+            hide_overlay_inner(self.hwnd, &mut inner);
         }
     }
 
     pub fn show_or_update(&self, frame: DragOverlayFrame) {
+        self.show_with_shortcuts(frame, TemplateShortcuts::Hover);
+    }
+
+    pub(crate) fn show_with_shortcuts(
+        &self,
+        frame: DragOverlayFrame,
+        shortcuts: TemplateShortcuts,
+    ) {
+        let visible = self.is_visible();
         let mut inner = self.inner.borrow_mut();
-        if inner.visible && inner.frame.as_ref() == Some(&frame) {
+        if visible && inner.shortcuts == shortcuts && inner.frame.as_ref() == Some(&frame) {
             return;
         }
         let work = frame.work_area;
-        let dpi = frame.dpi.max(unsafe { GetDpiForWindow(self.hwnd) }).max(96);
-        let needs_move = !inner.visible
+        let dpi = frame.dpi.max(96);
+        inner.shortcuts = shortcuts;
+        let needs_move = !visible
             || inner
                 .frame
                 .as_ref()
@@ -152,11 +171,14 @@ impl DragOverlay {
                 inner.surface = DCompSurface::new(&inner.graphics, self.hwnd, w, h, dpi).ok();
             }
         }
-        render_overlay(&mut inner);
+        if !render_overlay(&mut inner) {
+            hide_overlay_inner(self.hwnd, &mut inner);
+            return;
+        }
 
-        if needs_move {
-            unsafe {
-                let _ = SetWindowPos(
+        if needs_move
+            && unsafe {
+                SetWindowPos(
                     self.hwnd,
                     Some(HWND_TOPMOST),
                     work.x,
@@ -164,8 +186,12 @@ impl DragOverlay {
                     work.width.max(1),
                     work.height.max(1),
                     SWP_SHOWWINDOW | SWP_NOACTIVATE,
-                );
+                )
+                .is_err()
             }
+        {
+            hide_overlay_inner(self.hwnd, &mut inner);
+            return;
         }
         inner.visible = true;
     }
@@ -186,7 +212,7 @@ impl Drop for DragOverlay {
 }
 
 fn hide_overlay_inner(hwnd: HWND, inner: &mut OverlayInner) {
-    if !inner.visible && inner.surface.is_none() {
+    if !inner.visible && inner.frame.is_none() && inner.surface.is_none() {
         return;
     }
     inner.visible = false;
@@ -198,21 +224,87 @@ fn hide_overlay_inner(hwnd: HWND, inner: &mut OverlayInner) {
     inner.graphics.trim();
 }
 
-fn render_overlay(inner: &mut OverlayInner) {
-    let Some(frame) = inner.frame.as_ref() else {
-        return;
-    };
-    let Some(surface) = inner.surface.as_mut() else {
-        return;
+fn render_overlay(inner: &mut OverlayInner) -> bool {
+    let (Some(frame), Some(surface)) = (&inner.frame, &mut inner.surface) else {
+        return false;
     };
     let palette = Palette::for_mode(inner.theme);
-    let graphics = Rc::clone(&inner.graphics);
-    let _ = surface.render(&graphics, |p| {
-        paint_blueprint(p, &palette, frame);
-    });
+    surface
+        .render(&inner.graphics, |p| {
+            paint_blueprint(p, &palette, frame, inner.shortcuts);
+        })
+        .is_ok()
 }
 
-fn paint_blueprint(p: &mut FramePainter<'_>, pal: &Palette, frame: &DragOverlayFrame) {
+fn drag_hint(
+    ctx: &GraphicsContext,
+    bounds: DipRect,
+    shortcuts: TemplateShortcuts,
+    modifier: &str,
+    hit: bool,
+) -> Option<(String, DipRect)> {
+    let (switch, compact) = match shortcuts {
+        TemplateShortcuts::DigitsAndWheel => ("按 1–6、用滚轮或划过模板切换", "1–6 或滚轮切换"),
+        TemplateShortcuts::Wheel => ("滚轮或划过模板切换", "滚轮切换模板"),
+        TemplateShortcuts::Hover => ("划过模板切换", "划过模板切换"),
+    };
+    let action = if hit {
+        "松开鼠标投放"
+    } else {
+        "移入分区后松开鼠标"
+    };
+    let fit = |text: String| {
+        let width = ctx.measure_text_width(&text, TextStyle::SmallMedium, dim::SIZE_960);
+        let w = width.ceil() + 2. * (dim::DRAG_HINT_INSET + dim::SPACE_2);
+        if width <= 0. || w + 2. * dim::SPACE_20 > bounds.w {
+            return None;
+        }
+        let pill = DipRect::new(
+            (bounds.w - w) * 0.5,
+            bounds.h - (dim::DRAG_HINT_HEIGHT + dim::SPACE_16),
+            w,
+            dim::DRAG_HINT_HEIGHT,
+        );
+        Some((text, pill))
+    };
+    fit(format!(
+        "{switch} · {action} · 松开 {modifier} 继续移动 · Esc 或右键取消"
+    ))
+    .or_else(|| {
+        fit(format!(
+            "{compact} · {action} · 松开 {modifier} 继续移动 · Esc 取消"
+        ))
+    })
+    .or_else(|| fit(format!("{compact} · {action} · Esc 取消")))
+    .or_else(|| fit(format!("{action} · Esc 取消")))
+    .or_else(|| fit("Esc 取消".into()))
+}
+
+fn label_area(zone: DipRect, dock: DipRect, hint: DipRect) -> Option<DipRect> {
+    let mut top = zone.y;
+    let mut bottom = zone.bottom();
+    if zone.intersect(dock).is_some() {
+        top = top.max(dock.bottom() + dim::SPACE_8);
+    }
+    if zone.intersect(hint).is_some() {
+        bottom = bottom.min(hint.y - dim::SPACE_8);
+    }
+    let available = bottom - top;
+    if available < dim::DRAG_LABEL_TITLE_HEIGHT || zone.w <= 2. * dim::SPACE_4 {
+        return None;
+    }
+    let w = (zone.w - 2. * dim::SPACE_4).min(dim::DRAG_LABEL_WIDTH);
+    let h = available.min(dim::DRAG_LABEL_HEIGHT);
+    let y = (zone.y + (zone.h - h) * 0.5).clamp(top, (bottom - h).max(top));
+    Some(DipRect::new(zone.x + (zone.w - w) * 0.5, y, w, h))
+}
+
+fn paint_blueprint(
+    p: &mut FramePainter<'_>,
+    pal: &Palette,
+    frame: &DragOverlayFrame,
+    shortcuts: TemplateShortcuts,
+) {
     let scale = DpiScale::from_dpi(frame.dpi);
     let origin_x = frame.work_area.x;
     let origin_y = frame.work_area.y;
@@ -232,36 +324,63 @@ fn paint_blueprint(p: &mut FramePainter<'_>, pal: &Palette, frame: &DragOverlayF
     };
     let idle_border = match pal.mode {
         ThemeMode::Dark => Rgba::from_hex(0xF2F4F7, 0.28),
-        ThemeMode::Light => Rgba::from_hex(0x14181D, 0.28),
+        ThemeMode::Light => Rgba::from_hex(0x1C1C25, 0.28),
     };
     let active_fill = match pal.mode {
-        ThemeMode::Dark => pal.jade.with_alpha(0.22),
-        ThemeMode::Light => pal.jade.with_alpha(0.18),
+        ThemeMode::Dark => pal.accent.with_alpha(0.22),
+        ThemeMode::Light => pal.accent.with_alpha(0.18),
     };
 
+    let dock = if frame.view.toolbar.slots.is_empty() {
+        DipRect::default()
+    } else {
+        to_local_dip(frame.view.toolbar.bounds)
+    };
+    let hint = drag_hint(
+        p.ctx,
+        p.bounds_dip,
+        shortcuts,
+        &frame.modifier_label,
+        frame.hit_zone.is_some(),
+    )
+    .filter(|(_, rect)| rect.y >= dock.bottom() + dim::SPACE_8);
+    let hint_rect = hint.as_ref().map(|(_, rect)| *rect).unwrap_or_default();
+
     for (idx, &zone) in frame.view.zones.iter().enumerate() {
-        let rect = to_local_dip(zone).inset(4.0, 4.0);
+        let rect = to_local_dip(zone).inset_all(dim::DRAG_ZONE_INSET);
         let is_hit = frame.hit_zone == Some(idx);
         if is_hit {
-            p.fill_rounded_rect(rect, 9.0, active_fill);
-            p.stroke_rounded_rect(rect, 9.0, (p.one_px() * 1.5).max(1.5), pal.jade);
-            paint_reticle_corners(p, rect.inset(8.0, 8.0), pal.jade);
-
-            let label = drag_zone_label(frame.active_template, idx);
-            let dims = format!("{} × {} px", zone.width, zone.height);
-            let pill_w = 196.0;
-            let pill_h = 54.0;
-            let pill = DipRect::new(
-                rect.x + (rect.w - pill_w) * 0.5,
-                rect.y + (rect.h - pill_h) * 0.5,
-                pill_w,
-                pill_h,
+            p.fill_rounded_rect(rect, dim::RADIUS_DRAG_ZONE, active_fill);
+            p.stroke_rounded_rect(
+                rect,
+                dim::RADIUS_DRAG_ZONE,
+                (p.one_px() * 1.5).max(1.5),
+                pal.accent,
             );
-            p.fill_rounded_rect(pill, 8.0, pal.hud_bg_solid.with_alpha(0.92));
-            p.stroke_rounded_rect(pill, 8.0, p.one_px(), pal.jade_ring);
+            paint_reticle_corners(p, rect.inset(8.0, 8.0), pal.accent);
+        } else {
+            p.fill_rounded_rect(rect, dim::RADIUS_DRAG_ZONE, idle_fill);
+            p.stroke_rounded_rect_dashed(rect, dim::RADIUS_DRAG_ZONE, p.one_px(), idle_border);
+        }
+
+        let Some(pill) = label_area(rect, dock, hint_rect) else {
+            continue;
+        };
+        let label = drag_zone_label(frame.active_template, idx);
+        if is_hit && pill.h >= dim::DRAG_LABEL_HEIGHT {
+            let dims = format!("{} × {} px", zone.width, zone.height);
+            p.fill_rounded_rect(
+                pill,
+                dim::RADIUS_DRAG_LABEL,
+                pal.hud_bg_solid.with_alpha(0.92),
+            );
+            p.stroke_rounded_rect(pill, dim::RADIUS_DRAG_LABEL, p.one_px(), pal.accent_ring);
+            let (title, details) = pill
+                .inset_all(dim::DRAG_LABEL_INSET)
+                .split_top(dim::DRAG_LABEL_TITLE_HEIGHT, 0.);
             p.draw_text(
                 label,
-                DipRect::new(pill.x + 8.0, pill.y + 8.0, pill.w - 16.0, 20.0),
+                title,
                 TextStyle::BodySemiBold,
                 pal.ink_primary,
                 TextAlign::Center,
@@ -269,90 +388,108 @@ fn paint_blueprint(p: &mut FramePainter<'_>, pal: &Palette, frame: &DragOverlayF
             );
             p.draw_text_tabular(
                 &dims,
-                DipRect::new(pill.x + 8.0, pill.y + 28.0, pill.w - 16.0, 18.0),
+                details,
                 TextStyle::MonoSmall,
-                pal.jade,
+                pal.accent,
                 TextAlign::Center,
                 true,
             );
         } else {
-            p.fill_rounded_rect(rect, 9.0, idle_fill);
-            p.stroke_rounded_rect_dashed(rect, 9.0, p.one_px(), idle_border);
-            let label = drag_zone_label(frame.active_template, idx);
             p.draw_text(
                 label,
-                rect,
+                pill,
                 TextStyle::SmallMedium,
-                pal.ink_secondary,
+                if is_hit {
+                    pal.ink_primary
+                } else {
+                    pal.ink_secondary
+                },
                 TextAlign::Center,
                 true,
             );
         }
     }
 
-    if !frame.view.slots.is_empty() {
-        let first = to_local_dip(frame.view.slots[0].rect);
-        let last = to_local_dip(frame.view.slots[frame.view.slots.len() - 1].rect);
-        let dock = DipRect::new(
-            first.x - 10.0,
-            first.y - 8.0,
-            (last.right() - first.x) + 20.0,
-            first.h + 16.0,
+    if !dock.is_empty() {
+        p.fill_rounded_rect(
+            dock,
+            dim::RADIUS_DRAG_DOCK,
+            pal.hud_bg_solid.with_alpha(0.94),
         );
-        p.fill_rounded_rect(dock, 10.0, pal.hud_bg_solid.with_alpha(0.94));
-        p.stroke_rounded_rect(dock, 10.0, p.one_px(), pal.border_strong);
+        p.stroke_rounded_rect(dock, dim::RADIUS_DRAG_DOCK, p.one_px(), pal.border_strong);
 
-        for slot in &frame.view.slots {
+        for slot in &frame.view.toolbar.slots {
             let r = to_local_dip(slot.rect);
             let active = slot.template == frame.active_template;
-            p.fill_rounded_rect(r, 6.0, if active { pal.jade_soft } else { pal.elevated });
+            p.fill_rounded_rect(
+                r,
+                dim::RADIUS_DRAG_TEMPLATE,
+                if active {
+                    pal.accent_soft
+                } else {
+                    pal.elevated
+                },
+            );
             p.stroke_rounded_rect(
                 r,
-                6.0,
+                dim::RADIUS_DRAG_TEMPLATE,
                 if active { 1.5 } else { p.one_px() },
-                if active { pal.jade } else { pal.border },
+                if active { pal.accent } else { pal.border },
             );
-            let glyph = DipRect::new(r.x + 12.0, r.y + 7.0, r.w - 24.0, 22.0);
+            let glyph = DipRect::new(
+                r.x + dim::DRAG_ICON_INSET,
+                r.y + dim::DRAG_ICON_TOP,
+                r.w - 2. * dim::DRAG_ICON_INSET,
+                dim::DRAG_ICON_HEIGHT,
+            );
             p.draw_drag_template_glyph(
                 glyph,
                 slot.template,
-                if active { pal.jade } else { pal.ink_secondary },
+                if active {
+                    pal.accent
+                } else {
+                    pal.ink_secondary
+                },
             );
+            let label = ZoneTemplateCatalog::label(slot.template);
+            let caption = if shortcuts == TemplateShortcuts::DigitsAndWheel {
+                format!("{}  {label}", ZoneTemplateCatalog::number(slot.template))
+            } else {
+                label.to_owned()
+            };
             p.draw_text(
-                ZoneTemplateCatalog::label(slot.template),
-                DipRect::new(r.x + 3.0, r.y + 31.0, r.w - 6.0, 16.0),
+                &caption,
+                DipRect::new(
+                    r.x + dim::DRAG_CAPTION_INSET,
+                    r.y + dim::DRAG_CAPTION_TOP,
+                    r.w - 2. * dim::DRAG_CAPTION_INSET,
+                    dim::DRAG_CAPTION_HEIGHT,
+                ),
                 TextStyle::Caption,
-                if active { pal.jade } else { pal.ink_tertiary },
+                if active { pal.accent } else { pal.ink_tertiary },
                 TextAlign::Center,
                 true,
             );
         }
     }
 
-    let hint_text = if frame.source_title.is_empty() {
-        format!(
-            "松开鼠标投放至高亮分区 · 划过顶部切换模板 · 松开 {} 取消",
-            frame.modifier_label
-        )
-    } else {
-        format!(
-            "正在投放「{}」· 松开鼠标落位 · 松开 {} 取消",
-            frame.source_title, frame.modifier_label
-        )
+    let Some((hint_text, hint_pill)) = hint else {
+        return;
     };
-    let pill_w = (p.measure_text_width(&hint_text, TextStyle::SmallMedium, 640.0) + 32.0)
-        .clamp(280.0, (p.bounds_dip.w - 40.0).max(280.0));
-    let hint_pill = DipRect::new(
-        (p.bounds_dip.w - pill_w) * 0.5,
-        p.bounds_dip.h - 48.0,
-        pill_w,
-        32.0,
+    p.fill_rounded_rect(
+        hint_pill,
+        dim::RADIUS_DRAG_DOCK,
+        pal.hud_bg_solid.with_alpha(0.94),
     );
-    p.fill_rounded_rect(hint_pill, 16.0, pal.hud_bg_solid.with_alpha(0.94));
-    p.stroke_rounded_rect(hint_pill, 16.0, p.one_px(), pal.border_strong);
+    p.stroke_rounded_rect(
+        hint_pill,
+        dim::RADIUS_DRAG_DOCK,
+        p.one_px(),
+        pal.border_strong,
+    );
     p.draw_text(
         &hint_text,
-        hint_pill.inset(14.0, 0.0),
+        hint_pill.inset(dim::DRAG_HINT_INSET, 0.0),
         TextStyle::SmallMedium,
         pal.ink_primary,
         TextAlign::Center,
@@ -400,11 +537,13 @@ unsafe extern "system" fn overlay_wnd_proc(
     let cell = unsafe { &*ptr };
 
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             if let Ok(mut inner) = cell.try_borrow_mut()
                 && inner.visible
+                && !render_overlay(&mut inner)
             {
-                render_overlay(&mut inner);
+                hide_overlay_inner(hwnd, &mut inner);
             }
             let _ = unsafe { ValidateRect(Some(hwnd), None) };
             LRESULT(0)
@@ -425,7 +564,7 @@ mod tests {
     use paneset_core::layout::{DEFAULT_GAP, zones};
     use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, IsWindow};
 
-    use crate::layout_box::compute_drag_thumb_slots;
+    use crate::layout_box::compute_drag_toolbar;
 
     #[test]
     fn drag_overlay_is_click_through_non_activating_and_renders_cleanly() {
@@ -438,23 +577,122 @@ mod tests {
 
         let work = Rect::new(0, 40, 1280, 720);
         let z = zones(work, ZoneTemplate::MainAndSide, DEFAULT_GAP).unwrap();
-        let slots = compute_drag_thumb_slots(work, DpiScale::from_dpi(96));
+        let toolbar = compute_drag_toolbar(work, DpiScale::from_dpi(96));
         overlay.show_or_update(DragOverlayFrame {
             work_area: work,
             dpi: 96,
             view: DragZoneView {
                 work_area: work,
                 zones: z,
-                slots,
+                toolbar,
             },
             active_template: ZoneTemplate::MainAndSide,
             hit_zone: Some(0),
             source_title: "Contract.pdf".into(),
             modifier_label: "Shift".into(),
         });
+        for dpi in [144, 192, 120, 96] {
+            let mut frame = overlay.inner.borrow().frame.clone().unwrap();
+            frame.dpi = dpi;
+            frame.view.toolbar = compute_drag_toolbar(work, DpiScale::from_dpi(dpi));
+            overlay.show_or_update(frame);
+            let inner = overlay.inner.borrow();
+            let bounds = inner.surface.as_ref().unwrap().bounds_dip();
+            assert!((bounds.w - DpiScale::from_dpi(dpi).to_dip(work.width as f32)).abs() < 0.01);
+        }
         assert!(overlay.is_visible());
         assert!(unsafe { IsWindow(Some(overlay.hwnd())).as_bool() });
         overlay.hide();
         assert!(!overlay.is_visible());
+    }
+
+    fn check_label_area(zone: DipRect, dock: DipRect, hint: DipRect, scale: DpiScale) {
+        let Some(label) = label_area(zone, dock, hint) else {
+            assert!(zone.h < dock.bottom() + dim::DRAG_LABEL_TITLE_HEIGHT);
+            return;
+        };
+        assert!(label.intersect(dock).is_none() && label.intersect(hint).is_none());
+        assert!(label.x > zone.x && label.right() < zone.right());
+        assert!(label.y >= zone.y && label.bottom() <= zone.bottom() + scale.one_px_dip());
+    }
+
+    #[test]
+    fn drop_labels_and_cancel_hint_fit_the_visible_work_area() {
+        use crate::drag_monitor::DragTemplateInput;
+        use crate::settings::DragModifier;
+
+        let ctx = Rc::new(GraphicsContext::new().unwrap());
+        let overlay = DragOverlay::create(HWND::default(), ctx.clone(), ThemeMode::Dark).unwrap();
+        for (w, h, dpi) in [
+            (800, 600, 192),
+            (1024, 768, 192),
+            (1280, 720, 240),
+            (1280, 720, 192),
+            (1920, 1080, 144),
+        ] {
+            let scale = DpiScale::from_dpi(dpi);
+            let work = Rect::new(0, 0, w, h);
+            let local = |r: Rect| {
+                DipRect::new(
+                    scale.to_dip(r.x as f32),
+                    scale.to_dip(r.y as f32),
+                    scale.to_dip(r.width as f32),
+                    scale.to_dip(r.height as f32),
+                )
+            };
+            let bounds = local(work);
+            let toolbar = compute_drag_toolbar(work, scale);
+            let dock = local(toolbar.bounds);
+            let labels = ZoneTemplateCatalog::ORDER
+                .into_iter()
+                .flat_map(|template| zones(work, template, DEFAULT_GAP).unwrap())
+                .map(|zone| local(zone).inset_all(dim::DRAG_ZONE_INSET))
+                .collect::<Vec<_>>();
+            for (modifier, ime) in [
+                (DragModifier::CtrlShift, false),
+                (DragModifier::CtrlAltShift, false),
+                (DragModifier::CtrlAltShiftWin, false),
+                (DragModifier::CtrlAltShiftWin, true),
+            ] {
+                let keys = DragTemplateInput::shortcuts(modifier, ime);
+                for hit in [false, true] {
+                    let (text, hint) =
+                        drag_hint(&ctx, bounds, keys, modifier.label(), hit).unwrap();
+                    let width = ctx.measure_text_width(&text, TextStyle::SmallMedium, bounds.w);
+                    assert!(width + 2. * dim::DRAG_HINT_INSET <= hint.w, "{text}");
+                    assert!(text.contains("Esc") && text.contains("松开鼠标"), "{text}");
+                    assert_eq!(
+                        text.contains("1–6"),
+                        keys == TemplateShortcuts::DigitsAndWheel
+                    );
+                    assert_eq!(text.contains("滚轮"), keys != TemplateShortcuts::Hover);
+                    assert!(hint.x >= 0. && hint.right() <= bounds.w);
+                    assert!(hint.y >= dock.bottom() && hint.bottom() <= bounds.h);
+
+                    let template = ZoneTemplate::MainAndSide;
+                    overlay.show_with_shortcuts(
+                        DragOverlayFrame {
+                            work_area: work,
+                            dpi,
+                            view: DragZoneView {
+                                work_area: work,
+                                zones: zones(work, template, DEFAULT_GAP).unwrap(),
+                                toolbar: toolbar.clone(),
+                            },
+                            active_template: template,
+                            hit_zone: hit.then_some(1),
+                            source_title: "项目资料".into(),
+                            modifier_label: modifier.label().into(),
+                        },
+                        keys,
+                    );
+                    assert!(overlay.is_visible());
+                    for zone in &labels {
+                        check_label_area(*zone, dock, hint, scale);
+                    }
+                }
+            }
+        }
+        overlay.hide();
     }
 }

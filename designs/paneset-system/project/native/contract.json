@@ -1,0 +1,1005 @@
+{
+  "v": 1,
+  "components": {
+    "Icon": {
+      "tokens": [
+        "ink",
+        "stroke-icon",
+        "size-16"
+      ],
+      "states": [
+        "normal"
+      ],
+      "actions": []
+    },
+    "Button": {
+      "tokens": [
+        "button-main",
+        "button-label",
+        "button-soft",
+        "button-hover",
+        "radius-control",
+        "text-control",
+        "time-feedback",
+        "button-height",
+        "button-padding-x",
+        "button-padding-y",
+        "button-compact-height",
+        "button-compact-padding-x",
+        "button-compact-padding-y",
+        "button-square-size",
+        "button-primary-height",
+        "commit-height",
+        "commit-compact-height",
+        "radius-field"
+      ],
+      "states": [
+        "default",
+        "hover",
+        "pressed",
+        "focused",
+        "disabled"
+      ],
+      "actions": [
+        "MruQuick",
+        "OpenSettings",
+        "SettingsClose",
+        "SettingsResetDefaults"
+      ]
+    },
+    "Sequence": {
+      "tokens": [
+        "badge-a",
+        "badge-b",
+        "badge-ink",
+        "text-small-label",
+        "radius-small"
+      ],
+      "states": [
+        "single",
+        "double",
+        "triple"
+      ],
+      "actions": []
+    },
+    "Shortcut": {
+      "tokens": [
+        "key-fill",
+        "key-ink",
+        "radius-key",
+        "text-key",
+        "key-height",
+        "key-padding-x",
+        "key-padding-y",
+        "key-gap",
+        "key-separator-width",
+        "hint-label-gap",
+        "hint-gap",
+        "hint-row-step"
+      ],
+      "states": [
+        "default",
+        "long",
+        "disabled"
+      ],
+      "actions": []
+    },
+    "Segmented": {
+      "tokens": [
+        "toggle-picked",
+        "surface-inset",
+        "radius-control",
+        "text-control",
+        "tab-fill",
+        "selection-edge",
+        "selection-ink",
+        "segment-inset",
+        "segment-gap",
+        "segment-padding-x",
+        "segment-padding-y",
+        "segment-hit-height",
+        "control-height",
+        "segment-height",
+        "scope-width",
+        "scope-gap",
+        "layout-height",
+        "layout-compact-height",
+        "layout-icon-width",
+        "layout-icon-height",
+        "layout-icon-top",
+        "layout-caption-top",
+        "layout-icon-gap",
+        "layout-padding-x",
+        "layout-padding-y",
+        "radius-segment",
+        "radius-segment-large",
+        "radius-indicator",
+        "setting-control-width"
+      ],
+      "states": [
+        "selected",
+        "unselected",
+        "focused"
+      ],
+      "actions": [
+        "Scope",
+        "LayoutKind",
+        "SettingsGap",
+        "SettingsDefaultLayout"
+      ]
+    },
+    "Switch": {
+      "tokens": [
+        "switch-track",
+        "switch-knob",
+        "time-change",
+        "switch-height",
+        "switch-width",
+        "switch-inline-width",
+        "switch-inset",
+        "switch-knob-size"
+      ],
+      "states": [
+        "on",
+        "off",
+        "focused",
+        "disabled"
+      ],
+      "actions": [
+        "ToggleLiveGroup",
+        "SettingsToggleHotkey",
+        "SettingsToggleDragEnabled",
+        "SettingsToggleDefaultLiveGroup",
+        "SettingsToggleStartup"
+      ]
+    },
+    "Slider": {
+      "tokens": [
+        "ink",
+        "size-30",
+        "text-counter"
+      ],
+      "states": [
+        "initial",
+        "dragging",
+        "saved",
+        "cancelled",
+        "reduced"
+      ],
+      "actions": [
+        "SettingsTransparency",
+        "SettingsTransparencyStep"
+      ]
+    },
+    "SearchBox": {
+      "tokens": [
+        "field-fill",
+        "field-edge",
+        "focus",
+        "text-detail"
+      ],
+      "states": [
+        "empty",
+        "input",
+        "composing",
+        "cleared"
+      ],
+      "actions": [
+        "SearchBox",
+        "SearchClear"
+      ]
+    },
+    "Message": {
+      "tokens": [
+        "status-error",
+        "status-ok",
+        "status-warn",
+        "text-detail"
+      ],
+      "states": [
+        "info",
+        "ok",
+        "warn",
+        "error"
+      ],
+      "actions": [
+        "DismissNotice",
+        "SettingsFixPhotoshopUndo"
+      ]
+    },
+    "SettingRow": {
+      "tokens": [
+        "text-group",
+        "text-caption",
+        "setting-height",
+        "setting-min-height",
+        "setting-line-gap",
+        "setting-control-width",
+        "setting-control-gap",
+        "setting-inline-width",
+        "modifier-gap",
+        "hotkey-row-height"
+      ],
+      "states": [
+        "default",
+        "long",
+        "error"
+      ],
+      "actions": []
+    },
+    "KeyEditor": {
+      "tokens": [
+        "key-fill",
+        "key-ink",
+        "text-key",
+        "focus",
+        "hotkey-row-height",
+        "hotkey-row-min",
+        "hotkey-height",
+        "hotkey-inset-min",
+        "hotkey-min-width",
+        "hotkey-padding-x",
+        "hotkey-gap",
+        "hotkey-inline-height",
+        "hotkey-inline-width",
+        "hotkey-compact-limit",
+        "hotkey-footer-height",
+        "hotkey-footer-compact-height"
+      ],
+      "states": [
+        "initial",
+        "capture",
+        "conflict",
+        "disabled"
+      ],
+      "actions": [
+        "SettingsRecordHotkey"
+      ]
+    },
+    "SideNavigation": {
+      "tokens": [
+        "nav-active",
+        "tab-ink",
+        "text-body",
+        "line",
+        "selection-edge",
+        "selection-ink",
+        "nav-height",
+        "nav-gap",
+        "nav-inline-height"
+      ],
+      "states": [
+        "selected",
+        "hover",
+        "focused"
+      ],
+      "actions": [
+        "SettingsTab"
+      ]
+    },
+    "WindowTile": {
+      "tokens": [
+        "tile-fill",
+        "tile-selected",
+        "radius-tile",
+        "text-label",
+        "text-caption",
+        "card-first",
+        "card-second"
+      ],
+      "states": [
+        "ready",
+        "selected",
+        "disabled",
+        "minimized",
+        "unavailable"
+      ],
+      "actions": [
+        "CandidateCard"
+      ]
+    },
+    "DisplayPicker": {
+      "tokens": [
+        "tab-fill",
+        "tab-ink",
+        "line",
+        "text-control",
+        "selection-edge",
+        "selection-ink",
+        "display-height",
+        "display-compact-height",
+        "display-label-top",
+        "display-label-height",
+        "display-detail-top",
+        "display-detail-height",
+        "display-option-height",
+        "segment-inset"
+      ],
+      "states": [
+        "current",
+        "available",
+        "focused"
+      ],
+      "actions": [
+        "DisplayTile"
+      ]
+    },
+    "LayoutPreview": {
+      "tokens": [
+        "pane-base",
+        "preview-a",
+        "preview-b",
+        "text-caption",
+        "time-layout",
+        "radius-tile"
+      ],
+      "states": [
+        "none",
+        "automatic",
+        "columns",
+        "primary",
+        "grid",
+        "summary"
+      ],
+      "actions": []
+    },
+    "OrderList": {
+      "tokens": [
+        "badge-a",
+        "badge-b",
+        "text-control"
+      ],
+      "states": [
+        "empty",
+        "populated",
+        "reorder",
+        "removed"
+      ],
+      "actions": [
+        "RotateSelected",
+        "MoveSelected",
+        "RemoveSelected"
+      ]
+    },
+    "ThemePicker": {
+      "tokens": [
+        "control-selected",
+        "tab-ink",
+        "surface",
+        "line",
+        "text-control",
+        "radius-tile",
+        "selection-edge",
+        "selection-ink",
+        "theme-gap",
+        "theme-inset",
+        "theme-height",
+        "theme-compact-height"
+      ],
+      "states": [
+        "system",
+        "light",
+        "dark",
+        "focused"
+      ],
+      "actions": [
+        "SettingsTheme"
+      ]
+    },
+    "EmptyState": {
+      "tokens": [
+        "text-heading",
+        "text-body",
+        "ink-muted",
+        "radius-tile"
+      ],
+      "states": [
+        "start",
+        "search",
+        "display"
+      ],
+      "actions": []
+    },
+    "GroupToolbar": {
+      "tokens": [
+        "shadow-float",
+        "radius-pill",
+        "size-38"
+      ],
+      "states": [
+        "movable",
+        "syncing",
+        "unavailable"
+      ],
+      "actions": [
+        "LiveGroupSyncScroll",
+        "LiveGroupSwap",
+        "LiveGroupDissolve"
+      ]
+    },
+    "Divider": {
+      "tokens": [
+        "grip-fill",
+        "grip-hover",
+        "text-counter"
+      ],
+      "states": [
+        "idle",
+        "dragging",
+        "limit",
+        "cancelled"
+      ],
+      "actions": []
+    },
+    "DropOverlay": {
+      "tokens": [
+        "drag-target",
+        "selection-ink",
+        "selection-edge",
+        "text-heading",
+        "drag-template-width",
+        "drag-template-height",
+        "drag-template-gap",
+        "drag-template-top",
+        "drag-dock-padding-x",
+        "drag-dock-padding-y",
+        "drag-icon-inset",
+        "drag-icon-top",
+        "drag-icon-height",
+        "drag-caption-top",
+        "drag-caption-height",
+        "drag-caption-inset",
+        "drag-zone-inset",
+        "drag-label-width",
+        "drag-label-height",
+        "drag-label-inset",
+        "drag-hint-height",
+        "drag-hint-inset",
+        "radius-drag-zone",
+        "radius-drag-template",
+        "radius-drag-label",
+        "radius-drag-dock",
+        "drag-label-title-height"
+      ],
+      "states": [
+        "unmatched",
+        "left",
+        "right",
+        "cancelled"
+      ],
+      "actions": []
+    },
+    "StageBar": {
+      "tokens": [
+        "stage-warning",
+        "stage-failed",
+        "text-group",
+        "size-548",
+        "size-130",
+        "stage-fill"
+      ],
+      "states": [
+        "preflight",
+        "closed",
+        "active",
+        "blocked",
+        "pending"
+      ],
+      "actions": [
+        "ToggleOutput",
+        "StageSelect",
+        "ReleaseStage",
+        "ExitStage"
+      ]
+    },
+    "UndoToast": {
+      "tokens": [
+        "toast-fill",
+        "toast-ink",
+        "radius-toast",
+        "size-448"
+      ],
+      "states": [
+        "available",
+        "expired",
+        "dismissed"
+      ],
+      "actions": [
+        "ToastUndo",
+        "ToastDismiss"
+      ]
+    },
+    "TrayMenu": {
+      "tokens": [
+        "surface",
+        "text-key",
+        "shadow-float",
+        "size-340"
+      ],
+      "states": [
+        "ready",
+        "conflict",
+        "empty",
+        "history"
+      ],
+      "actions": [
+        "TraySummonHud",
+        "TrayMru2",
+        "TraySelectScreen",
+        "TrayArrangeScreen",
+        "TrayUndoLatest",
+        "TrayRestoreSnapshot",
+        "TrayOpenSettings",
+        "TrayRefresh",
+        "TrayQuit"
+      ]
+    },
+    "Overview": {
+      "tokens": [
+        "canvas",
+        "rail-fill",
+        "radius-shell",
+        "size-1240",
+        "size-800",
+        "shadow-shell",
+        "shell-edge",
+        "inspector-compact-limit",
+        "inspector-gap-compact",
+        "inspector-header-height",
+        "inspector-header-gap",
+        "inspector-display-gap",
+        "inspector-layout-gap",
+        "inspector-inset",
+        "inspector-narrow-inset",
+        "inspector-compact-inset",
+        "commit-dock-height",
+        "commit-dock-compact-height",
+        "commit-inset",
+        "commit-gap"
+      ],
+      "states": [
+        "empty",
+        "filtered",
+        "ready",
+        "arranged"
+      ],
+      "actions": [
+        "CloseHud",
+        "EnterStage",
+        "ToggleMinimized",
+        "CommitArrange",
+        "UndoLatest"
+      ]
+    },
+    "Settings": {
+      "tokens": [
+        "canvas",
+        "surface",
+        "radius-shell",
+        "size-880",
+        "size-660",
+        "shadow-shell",
+        "menu-fill",
+        "shell-edge",
+        "segment-height",
+        "segment-inset",
+        "setting-control-width",
+        "modifier-gap",
+        "modifier-height"
+      ],
+      "states": [
+        "general",
+        "hotkeys",
+        "layout",
+        "group",
+        "appearance",
+        "diagnostics"
+      ],
+      "actions": [
+        "SettingsDragModifier"
+      ]
+    }
+  },
+  "palette": {
+    "hud_bg_translucent": "canvas",
+    "hud_bg_solid": "canvas",
+    "rail_bg": "rail-fill",
+    "footer_bg": "canvas",
+    "card_header_bg": "tile-fill",
+    "shell_shadow": "print-faint",
+    "elevated": "surface",
+    "elevated_hover": "surface-hover",
+    "inset": "surface-inset",
+    "rim": "line",
+    "border": "line",
+    "border_strong": "border",
+    "divider": "line",
+    "ink_primary": "ink",
+    "ink_secondary": "ink-muted",
+    "ink_tertiary": "ink-muted",
+    "ink_inverse": "on-action",
+    "accent": "selection-ink",
+    "primary": "button-main",
+    "indicator": "toggle-picked",
+    "accent_strong": "tile-selected",
+    "accent_soft": "selection-fill",
+    "accent_softer": "surface-inset",
+    "accent_ring": "focus",
+    "amber": "status-warn",
+    "amber_soft": "wash-warn",
+    "amber_ring": "status-warn",
+    "crimson": "status-error",
+    "crimson_soft": "wash-error",
+    "crimson_ring": "status-error",
+    "kbd_bg": "key-fill",
+    "kbd_border": "line",
+    "kbd_ink": "key-ink",
+    "scrollbar_thumb": "border"
+  },
+  "typeStyles": {
+    "Heading": "heading",
+    "Brand": "wordmark",
+    "Search": "body",
+    "Body": "body",
+    "BodyMedium": "control",
+    "BodySemiBold": "group",
+    "Small": "detail",
+    "SmallMedium": "control",
+    "Caption": "caption",
+    "Mono": "key",
+    "MonoSmall": "folio",
+    "Badge": "badge"
+  },
+  "track": {
+    "Scope": "time-change",
+    "Display": "time-change",
+    "Layout": "time-change",
+    "Toggle": "time-change",
+    "Preview": "time-layout",
+    "Nav": "time-change",
+    "Hover": "time-feedback",
+    "Theme": "time-change",
+    "Feedback": "time-feedback",
+    "Badge": "time-feedback",
+    "Page": "time-change",
+    "Notice": "time-change",
+    "Recording": "time-change",
+    "Count": "time-change",
+    "Commit": "time-change"
+  },
+  "contrast": {
+    "text": [
+      [
+        "ink",
+        "canvas"
+      ],
+      [
+        "ink",
+        "surface"
+      ],
+      [
+        "ink",
+        "surface-inset"
+      ],
+      [
+        "ink-muted",
+        "surface"
+      ],
+      [
+        "ink-muted",
+        "surface-inset"
+      ],
+      [
+        "ink-muted",
+        "canvas"
+      ],
+      [
+        "ink-muted",
+        "surface-hover"
+      ],
+      [
+        "button-label",
+        "button-main"
+      ],
+      [
+        "key-ink",
+        "key-fill"
+      ],
+      [
+        "badge-ink",
+        "badge-a"
+      ],
+      [
+        "badge-ink",
+        "badge-b"
+      ],
+      [
+        "badge-ink",
+        "preview-a"
+      ],
+      [
+        "badge-ink",
+        "preview-b"
+      ],
+      [
+        "status-error",
+        "wash-error"
+      ],
+      [
+        "status-ok",
+        "wash-ok"
+      ],
+      [
+        "status-warn",
+        "wash-warn"
+      ],
+      [
+        "toast-ink",
+        "toast-fill"
+      ],
+      [
+        "on-slot-first",
+        "slot-first"
+      ],
+      [
+        "on-slot-second",
+        "slot-second"
+      ],
+      [
+        "stage-failed",
+        "surface"
+      ],
+      [
+        "stage-warning",
+        "surface"
+      ],
+      [
+        "ink",
+        "menu-fill"
+      ],
+      [
+        "ink",
+        "rail-fill"
+      ],
+      [
+        "ink",
+        "card-first"
+      ],
+      [
+        "ink",
+        "card-second"
+      ],
+      [
+        "ink",
+        "tab-fill"
+      ],
+      [
+        "ink-muted",
+        "rail-fill"
+      ],
+      [
+        "ink",
+        "pane-base"
+      ],
+      [
+        "ink-muted",
+        "pane-base"
+      ],
+      [
+        "ink",
+        "stage-fill"
+      ],
+      [
+        "ink-muted",
+        "stage-fill"
+      ],
+      [
+        "tab-ink",
+        "tab-fill"
+      ],
+      [
+        "tab-ink",
+        "nav-active"
+      ],
+      [
+        "ink",
+        "control-selected"
+      ],
+      [
+        "ink-muted",
+        "menu-fill"
+      ],
+      [
+        "selection-ink",
+        "tab-fill"
+      ],
+      [
+        "selection-ink",
+        "control-selected"
+      ],
+      [
+        "selection-ink",
+        "toggle-picked"
+      ],
+      [
+        "selection-ink",
+        "nav-active"
+      ],
+      [
+        "selection-ink",
+        "drag-target"
+      ]
+    ],
+    "control": [
+      [
+        "focus",
+        "surface"
+      ],
+      [
+        "focus",
+        "surface-inset"
+      ],
+      [
+        "focus",
+        "canvas"
+      ],
+      [
+        "border",
+        "surface"
+      ],
+      [
+        "border",
+        "canvas"
+      ],
+      [
+        "tile-selected",
+        "canvas"
+      ],
+      [
+        "switch-knob",
+        "switch-track"
+      ],
+      [
+        "grip-fill",
+        "canvas"
+      ],
+      [
+        "focus",
+        "rail-fill"
+      ],
+      [
+        "focus",
+        "menu-fill"
+      ],
+      [
+        "frame-line",
+        "rail-fill"
+      ],
+      [
+        "frame-line",
+        "menu-fill"
+      ],
+      [
+        "focus",
+        "stage-fill"
+      ],
+      [
+        "tab-ink",
+        "control-selected"
+      ],
+      [
+        "selection-edge",
+        "canvas"
+      ],
+      [
+        "selection-edge",
+        "surface"
+      ],
+      [
+        "selection-edge",
+        "surface-inset"
+      ],
+      [
+        "selection-edge",
+        "selection-fill"
+      ]
+    ]
+  },
+  "paperStyles": [],
+  "dimensionLinks": {
+    "segment-inset": "space-3",
+    "segment-gap": "space-2",
+    "segment-padding-x": "space-10",
+    "segment-padding-y": "space-4",
+    "scope-gap": "space-18",
+    "layout-icon-gap": "space-4",
+    "layout-padding-x": "space-4",
+    "layout-padding-y": "space-6",
+    "display-label-top": "space-4",
+    "button-padding-x": "space-14",
+    "button-padding-y": "space-6",
+    "button-compact-padding-x": "space-8",
+    "button-compact-padding-y": "space-4",
+    "switch-inset": "space-3",
+    "key-padding-x": "space-6",
+    "key-padding-y": "space-2",
+    "key-gap": "space-4",
+    "hint-label-gap": "space-6",
+    "hint-gap": "space-16",
+    "setting-line-gap": "space-4",
+    "setting-control-gap": "space-8",
+    "modifier-gap": "space-6",
+    "hotkey-inset-min": "space-2",
+    "hotkey-padding-x": "space-12",
+    "hotkey-gap": "space-12",
+    "nav-gap": "space-4",
+    "theme-gap": "space-12",
+    "theme-inset": "space-10",
+    "drag-template-gap": "space-8",
+    "drag-template-top": "space-16",
+    "drag-dock-padding-x": "space-10",
+    "drag-dock-padding-y": "space-8",
+    "drag-icon-inset": "space-12",
+    "drag-caption-inset": "space-3",
+    "drag-zone-inset": "space-4",
+    "drag-label-inset": "space-8",
+    "drag-hint-inset": "space-14",
+    "inspector-gap-compact": "space-8",
+    "inspector-header-gap": "space-10",
+    "inspector-display-gap": "space-20",
+    "inspector-layout-gap": "space-18",
+    "inspector-inset": "space-24",
+    "inspector-narrow-inset": "space-12",
+    "inspector-compact-inset": "space-6",
+    "commit-inset": "space-16",
+    "commit-gap": "space-14",
+    "layout-icon-top": "space-7",
+    "drag-icon-top": "space-7",
+    "segment-hit-height": "size-28",
+    "control-height": "size-34",
+    "segment-height": "control-height",
+    "layout-height": "size-64",
+    "layout-compact-height": "size-40",
+    "layout-icon-width": "size-24",
+    "layout-icon-height": "size-18",
+    "display-height": "size-58",
+    "display-compact-height": "size-36",
+    "display-label-height": "size-22",
+    "display-detail-height": "size-18",
+    "display-option-height": "size-44",
+    "button-height": "size-36",
+    "button-compact-height": "size-28",
+    "button-square-size": "size-34",
+    "button-primary-height": "size-42",
+    "commit-height": "size-44",
+    "commit-compact-height": "button-height",
+    "switch-height": "size-22",
+    "switch-width": "size-40",
+    "switch-inline-width": "size-38",
+    "switch-knob-size": "size-16",
+    "key-height": "size-22",
+    "key-separator-width": "size-16",
+    "hint-row-step": "size-28",
+    "setting-height": "size-68",
+    "setting-min-height": "size-36",
+    "setting-inline-width": "size-256",
+    "hotkey-row-height": "size-65",
+    "hotkey-row-min": "size-32",
+    "hotkey-height": "control-height",
+    "hotkey-min-width": "size-156",
+    "hotkey-inline-height": "size-32",
+    "hotkey-inline-width": "size-112",
+    "nav-height": "size-42",
+    "nav-inline-height": "size-40",
+    "drag-icon-height": "size-22",
+    "drag-caption-height": "size-16",
+    "drag-label-width": "size-196",
+    "drag-label-height": "size-54",
+    "drag-hint-height": "size-32",
+    "inspector-header-height": "size-22",
+    "commit-dock-compact-height": "size-88",
+    "hotkey-footer-compact-height": "size-52",
+    "drag-label-title-height": "size-20",
+    "modifier-height": "control-height"
+  }
+}

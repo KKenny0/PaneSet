@@ -1,5 +1,9 @@
-use paneset_core::drag::{DragThumbSlot, ZoneTemplateCatalog};
+use paneset_core::drag::{DragThumbSlot, DragToolbar, ZoneTemplateCatalog};
 use paneset_protocol::{Rect, ZoneTemplate};
+
+pub mod controls {
+    include!("../../../designs/paneset-system/project/native/controls.rs");
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DpiScale(pub f32);
@@ -119,6 +123,20 @@ impl DipRect {
             self.y + row as f32 * (row_h + gap_y),
             cell_w,
             row_h,
+        )
+    }
+
+    pub fn segment(self, count: usize, index: usize) -> Self {
+        let area = self.inset_all(controls::SEGMENT_INSET);
+        area.grid_cell(count, 0., 0., area.h, index)
+    }
+
+    pub fn switch_at(self, x: f32) -> Self {
+        Self::new(
+            x,
+            self.y + (self.h - controls::SWITCH_HEIGHT) * 0.5,
+            controls::SWITCH_WIDTH,
+            controls::SWITCH_HEIGHT,
         )
     }
 
@@ -242,22 +260,54 @@ pub fn anchor_popover(
     )
 }
 
-pub fn compute_drag_thumb_slots(work_area: Rect, scale: DpiScale) -> Vec<DragThumbSlot> {
-    let slot_w = scale.to_px_i32(84.0).max(40);
-    let slot_h = scale.to_px_i32(50.0).max(28);
-    let gap = scale.to_px_i32(8.0).max(2);
+pub fn compute_drag_toolbar(work_area: Rect, scale: DpiScale) -> DragToolbar {
     let order = ZoneTemplateCatalog::ORDER;
-    let total_w = slot_w * order.len() as i32 + gap * (order.len() as i32 - 1);
-    let start_x = work_area.x + ((work_area.width - total_w) / 2).max(0);
-    let y = work_area.y + scale.to_px_i32(16.0);
-    order
-        .iter()
+    let pad_x = scale.to_px_i32(controls::DRAG_DOCK_PADDING_X);
+    let pad_y = scale.to_px_i32(controls::DRAG_DOCK_PADDING_Y);
+    let gap = scale.to_px_i32(controls::DRAG_TEMPLATE_GAP);
+    let available = work_area.width - 2 * pad_x;
+    let width = |columns| (available + gap) / columns - gap;
+    let full = order.len() as i32;
+    let cols = if width(full) >= scale.to_px_i32(controls::SIZE_64) {
+        full
+    } else {
+        full / 2
+    };
+    let rows = full / cols;
+    let slot_w = width(cols).min(scale.to_px_i32(controls::DRAG_TEMPLATE_WIDTH));
+    let slot_h = scale.to_px_i32(controls::DRAG_TEMPLATE_HEIGHT);
+    let total_w = cols * (slot_w + gap) - gap;
+    let total_h = rows * (slot_h + gap) - gap;
+    let x = work_area.x + (work_area.width - total_w) / 2;
+    let y = work_area.y + scale.to_px_i32(controls::DRAG_TEMPLATE_TOP);
+    if slot_w <= 0 || y as i64 + i64::from(total_h + pad_y) > work_area.bottom() {
+        return DragToolbar::default();
+    }
+    let slots = order
+        .into_iter()
         .enumerate()
-        .map(|(i, &template)| DragThumbSlot {
-            rect: Rect::new(start_x + i as i32 * (slot_w + gap), y, slot_w, slot_h),
-            template,
+        .map(|(i, template)| {
+            let index = i as i32;
+            DragThumbSlot {
+                rect: Rect::new(
+                    x + index % cols * (slot_w + gap),
+                    y + index / cols * (slot_h + gap),
+                    slot_w,
+                    slot_h,
+                ),
+                template,
+            }
         })
-        .collect()
+        .collect();
+    DragToolbar {
+        bounds: Rect::new(
+            x - pad_x,
+            y - pad_y,
+            total_w + 2 * pad_x,
+            total_h + 2 * pad_y,
+        ),
+        slots,
+    }
 }
 
 pub fn drag_zone_label(template: ZoneTemplate, zone_index: usize) -> &'static str {
@@ -338,15 +388,43 @@ mod tests {
     }
 
     #[test]
+    fn segment_targets_preserve_text_and_icon_rows() {
+        let scope = DipRect::new(0., 0., controls::SCOPE_WIDTH, controls::SEGMENT_HEIGHT);
+        assert_eq!(scope.segment(2, 1), DipRect::new(79., 3., 76., 28.));
+        let settings = DipRect::new(
+            0.,
+            0.,
+            controls::SETTING_CONTROL_WIDTH,
+            controls::SEGMENT_HEIGHT,
+        );
+        assert_eq!(settings.segment(4, 3), DipRect::new(183., 3., 60., 28.));
+        for (height, target) in [
+            (controls::LAYOUT_HEIGHT, 58.),
+            (controls::LAYOUT_COMPACT_HEIGHT, 34.),
+        ] {
+            let layout = DipRect::new(10., 5., 310., height);
+            let cell = layout.segment(4, 0);
+            assert_eq!(cell, DipRect::new(13., 8., 76., target));
+            assert_eq!(cell.right(), layout.segment(4, 1).x);
+            assert!(!cell.contains(cell.right(), cell.y));
+        }
+        assert_eq!(settings.switch_at(206.), DipRect::new(206., 6., 40., 22.));
+    }
+
+    #[test]
     fn drag_thumb_slots_center_six_templates_inside_work_area() {
         let work = Rect::new(2560, 40, 2560, 1400);
-        let slots = compute_drag_thumb_slots(work, DpiScale::from_dpi(96));
+        let slots = compute_drag_toolbar(work, DpiScale::from_dpi(96)).slots;
         assert_eq!(slots.len(), 6);
         assert_eq!(slots[0].template, ZoneTemplate::TwoColumns);
-        assert_eq!(slots[5].template, ZoneTemplate::Grid);
+        assert_eq!(slots[2].template, ZoneTemplate::Grid);
+        assert_eq!(slots[5].template, ZoneTemplate::SideAndMain);
         assert!(slots[0].rect.x > work.x);
         assert!(slots[5].rect.right() < work.right());
-        assert_eq!(slots[0].rect.y, 56);
+        assert_eq!(slots[0].rect, Rect::new(3568, 56, 84, 50));
+        let scaled = compute_drag_toolbar(work, DpiScale::from_dpi(144)).slots;
+        assert_eq!(scaled[0].rect, Rect::new(3432, 64, 126, 75));
+        assert_eq!(i64::from(scaled[1].rect.x) - scaled[0].rect.right(), 12);
         assert_eq!(
             drag_zone_label(ZoneTemplate::MainAndSide, 0),
             "主工作区 · 2/3"

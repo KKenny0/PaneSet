@@ -1,0 +1,219 @@
+{
+  "manifestVersion": 3,
+  "name": "PaneSet",
+  "namespace": "PaneSet",
+  "files": [
+    "assets/Brand/README.md",
+    "assets/Icons/README.md",
+    "assets/Samples/README.md",
+    "components/Button/Button.d.ts",
+    "components/Button/README.md",
+    "components/DisplayPicker/DisplayPicker.d.ts",
+    "components/DisplayPicker/README.md",
+    "components/Divider/Divider.d.ts",
+    "components/Divider/README.md",
+    "components/DropOverlay/DropOverlay.d.ts",
+    "components/DropOverlay/README.md",
+    "components/EmptyState/EmptyState.d.ts",
+    "components/EmptyState/README.md",
+    "components/GroupToolbar/GroupToolbar.d.ts",
+    "components/GroupToolbar/README.md",
+    "components/Icon/Icon.d.ts",
+    "components/Icon/README.md",
+    "components/KeyEditor/KeyEditor.d.ts",
+    "components/KeyEditor/README.md",
+    "components/LayoutPreview/LayoutPreview.d.ts",
+    "components/LayoutPreview/README.md",
+    "components/Message/Message.d.ts",
+    "components/Message/README.md",
+    "components/OrderList/OrderList.d.ts",
+    "components/OrderList/README.md",
+    "components/Overview/Overview.d.ts",
+    "components/Overview/README.md",
+    "components/SearchBox/README.md",
+    "components/SearchBox/SearchBox.d.ts",
+    "components/Segmented/README.md",
+    "components/Segmented/Segmented.d.ts",
+    "components/Sequence/README.md",
+    "components/Sequence/Sequence.d.ts",
+    "components/SettingRow/README.md",
+    "components/SettingRow/SettingRow.d.ts",
+    "components/Settings/README.md",
+    "components/Settings/Settings.d.ts",
+    "components/Shortcut/README.md",
+    "components/Shortcut/Shortcut.d.ts",
+    "components/SideNavigation/README.md",
+    "components/SideNavigation/SideNavigation.d.ts",
+    "components/Slider/README.md",
+    "components/Slider/Slider.d.ts",
+    "components/StageBar/README.md",
+    "components/StageBar/StageBar.d.ts",
+    "components/Switch/README.md",
+    "components/Switch/Switch.d.ts",
+    "components/ThemePicker/README.md",
+    "components/ThemePicker/ThemePicker.d.ts",
+    "components/TrayMenu/README.md",
+    "components/TrayMenu/TrayMenu.d.ts",
+    "components/UndoToast/README.md",
+    "components/UndoToast/UndoToast.d.ts",
+    "components/WindowTile/README.md",
+    "components/WindowTile/WindowTile.d.ts",
+    "components/bundle.css",
+    "components/bundle.js",
+    "components/index.d.ts",
+    "tokens.css"
+  ],
+  "libraries": [],
+  "components": [
+    {
+      "name": "Icon",
+      "group": "基础",
+      "summary": "沿用 C.5 的 24 单位图标。为独立操作提供可读名称。"
+    },
+    {
+      "name": "Button",
+      "group": "基础",
+      "summary": "一次排布只保留一个主操作。关闭、换位等图标按钮同时提供完整名称。"
+    },
+    {
+      "name": "Sequence",
+      "group": "基础",
+      "summary": "数字随队列顺序更新。黄粉色区分相邻槽位，三位数扩宽。"
+    },
+    {
+      "name": "Shortcut",
+      "group": "基础",
+      "summary": "组合键保留主键，父容器不足时整组另起一行。"
+    },
+    {
+      "name": "Segmented",
+      "group": "基础",
+      "summary": "用同一组选项切换屏幕、布局或主题。方向键切换，焦点和选中状态分别绘制。"
+    },
+    {
+      "name": "Switch",
+      "group": "基础",
+      "summary": "只用于立即生效的二值偏好。开关名称和相邻标签一致。"
+    },
+    {
+      "name": "Slider",
+      "group": "基础",
+      "summary": "0% 至 40% 逐点预览，松开保存，Esc 取消。"
+    },
+    {
+      "name": "SearchBox",
+      "group": "基础",
+      "summary": "保留用户原文和组合输入，使用原生单行输入框。"
+    },
+    {
+      "name": "Message",
+      "group": "基础",
+      "summary": "风险和恢复信息有文字与图标。空间不足时整句换行。"
+    },
+    {
+      "name": "SettingRow",
+      "group": "设置",
+      "summary": "20 与 18 单位的行框相距 4，整行至少 65。冲突说明不折叠。"
+    },
+    {
+      "name": "KeyEditor",
+      "group": "设置",
+      "summary": "至少一个修饰键和一个主键。先核对冲突，再保存。"
+    },
+    {
+      "name": "SideNavigation",
+      "group": "设置",
+      "summary": "保留常规、快捷键、窗口排布、活组、外观、关于与诊断六项。"
+    },
+    {
+      "name": "WindowTile",
+      "group": "窗口",
+      "summary": "只在缩略图右上角呈现可穿透的编号。聚焦时保留原始标题。"
+    },
+    {
+      "name": "DisplayPicker",
+      "group": "窗口",
+      "summary": "按屏幕相对位置选择。数字和显示器名称保留。"
+    },
+    {
+      "name": "LayoutPreview",
+      "group": "窗口",
+      "summary": "编号对应已选窗口的顺序。空间不足时改为总数和布局摘要，完整顺序保留在列表中。"
+    },
+    {
+      "name": "OrderList",
+      "group": "窗口",
+      "summary": "可用上下移动或移除。重排后焦点跟随原窗口。"
+    },
+    {
+      "name": "ThemePicker",
+      "group": "设置",
+      "summary": "用三张相同布局的缩略图比较跟随系统、浅色和深色。选中项显示轮廓。左右方向键切换，焦点保留在同一组内。"
+    },
+    {
+      "name": "EmptyState",
+      "group": "窗口",
+      "summary": "首次使用提示打开至少两个窗口。没有匹配结果或目标屏幕为空时，提供具体的返回操作。"
+    },
+    {
+      "name": "GroupToolbar",
+      "group": "活组与演示",
+      "summary": "可独立拖动。同步滚动不可用时保留原因，解散不关闭窗口。"
+    },
+    {
+      "name": "Divider",
+      "group": "活组与演示",
+      "summary": "支持拖动、方向键调整和 Esc 取消。比例同时显示数值。"
+    },
+    {
+      "name": "DropOverlay",
+      "group": "活组与演示",
+      "summary": "修饰键必须精确匹配。以轮廓和文字指明投放位置。"
+    },
+    {
+      "name": "StageBar",
+      "group": "活组与演示",
+      "summary": "分开显示演示输出、本机隐藏与未保护风险。提醒用户共享独立输出窗口。"
+    },
+    {
+      "name": "UndoToast",
+      "group": "反馈",
+      "summary": "动作绑定本次操作。缺少对应记录时只说明结果。"
+    },
+    {
+      "name": "TrayMenu",
+      "group": "反馈",
+      "summary": "保留当前会话历史。长键组整行放到动作下方。"
+    },
+    {
+      "name": "Overview",
+      "group": "界面",
+      "summary": "在一个键盘流程内完成选窗、换序、选屏、确认。"
+    },
+    {
+      "name": "Settings",
+      "group": "界面",
+      "summary": "按页面恢复默认值，保留主题、透明度、快捷键与拖动设置。"
+    }
+  ],
+  "assetGroups": [
+    {
+      "name": "Brand",
+      "tile": "l"
+    },
+    {
+      "name": "Icons",
+      "tile": "s"
+    },
+    {
+      "name": "Samples",
+      "tile": "l"
+    }
+  ],
+  "lastChange": {
+    "by": "Codex",
+    "via": "Codex",
+    "at": "2026-12-27T11:19:09.818Z",
+    "note": "统一 94 处组件尺寸关联。增加本屏选窗、可见窗口直选、连续搜索和拖动模板切换。"
+  }
+}

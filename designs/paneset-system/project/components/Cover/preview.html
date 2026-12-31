@@ -1,0 +1,28 @@
+<!-- @dsCard height=288 -->
+<div class="sheet">
+<svg width="960" height="288" viewBox="0 0 960 288" aria-hidden="true">
+<rect class="soft" x="480" width="240" height="288"/>
+<rect class="solid" x="720" width="240" height="288"/>
+<rect class="card light" x="504" y="40" width="204" height="208"/>
+<rect class="card dense" x="732" y="40" width="204" height="208"/>
+<path class="line" d="M504 84H708M732 84H936"/>
+<rect class="tab solid" x="524" y="58" width="72" height="8"/>
+<rect class="tab light" x="752" y="58" width="72" height="8"/>
+<rect class="a" x="664" y="50" width="24" height="24"/>
+<rect class="b" x="892" y="50" width="24" height="24"/>
+<rect class="slot soft" x="524" y="104" width="76" height="124"/>
+<rect class="slot soft" x="612" y="104" width="76" height="124"/>
+<rect class="slot solid" x="752" y="104" width="164" height="56"/>
+<rect class="slot solid" x="752" y="172" width="164" height="56"/>
+</svg>
+<div class="type"><strong>PaneSet</strong><span>选择已打开的窗口，按顺序排布。</span></div>
+</div>
+<style>
+.sheet{position:relative;width:var(--size-960);height:var(--size-288);background:var(--canvas);color:var(--ink);overflow:hidden}
+.sheet .soft{fill:var(--selection-fill)}.sheet .solid{fill:var(--ink)}.sheet .dense{fill:var(--selection-ink)}.sheet .light{fill:var(--surface)}
+.sheet .tab{rx:var(--radius-key)}.sheet .slot{rx:var(--radius-control)}
+.sheet .card{rx:var(--radius-tile)}.sheet .line{fill:none;stroke:var(--border);stroke-width:var(--stroke-hair)}
+.sheet .a{fill:var(--badge-a)}.sheet .b{fill:var(--badge-b)}.sheet .a,.sheet .b{rx:var(--radius-small)}
+.sheet .type{position:absolute;bottom:var(--space-64);left:var(--space-40);max-width:var(--size-420);display:grid;gap:var(--space-16)}
+.sheet strong{font:var(--text-cover);letter-spacing:-.06em}.sheet span{font:var(--text-detail);color:var(--ink-muted)}
+</style>

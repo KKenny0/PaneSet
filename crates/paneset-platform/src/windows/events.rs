@@ -10,9 +10,10 @@ use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, Unho
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
-    EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, MSG, OBJID_WINDOW,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_QUIT, WM_USER, WS_EX_TOOLWINDOW,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MOVESIZEEND, GWL_EXSTYLE,
+    GetMessageW, GetWindowLongPtrW, MSG, OBJID_WINDOW, PM_NOREMOVE, PeekMessageW,
+    PostThreadMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
+    WM_USER, WS_EX_TOOLWINDOW,
 };
 
 use crate::{EventStreamGuard, PlatformError, PlatformEvent};
@@ -29,10 +30,10 @@ pub fn start_event_stream(tx: Sender<PlatformEvent>) -> Result<EventStreamGuard,
         .spawn(move || {
             let tid = unsafe { GetCurrentThreadId() };
             let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-            let hook_fg = unsafe {
+            let hook = |first, last| unsafe {
                 SetWinEventHook(
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_FOREGROUND,
+                    first,
+                    last,
                     ptr::null_mut(),
                     Some(win_event_proc),
                     0,
@@ -40,24 +41,19 @@ pub fn start_event_stream(tx: Sender<PlatformEvent>) -> Result<EventStreamGuard,
                     flags,
                 )
             };
-            let hook_obj = unsafe {
-                SetWinEventHook(
-                    EVENT_OBJECT_CREATE,
-                    EVENT_OBJECT_NAMECHANGE,
-                    ptr::null_mut(),
-                    Some(win_event_proc),
-                    0,
-                    0,
-                    flags,
-                )
+            let foreground = hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
+            let objects = hook(EVENT_OBJECT_CREATE, EVENT_OBJECT_NAMECHANGE);
+            let moves = hook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND);
+            let restored = hook(EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND);
+            let unregister = || {
+                for handle in [foreground, objects, moves, restored] {
+                    if !handle.is_null() {
+                        unsafe { UnhookWinEvent(handle) };
+                    }
+                }
             };
-            if hook_fg.is_null() || hook_obj.is_null() {
-                if !hook_fg.is_null() {
-                    unsafe { UnhookWinEvent(hook_fg) };
-                }
-                if !hook_obj.is_null() {
-                    unsafe { UnhookWinEvent(hook_obj) };
-                }
+            if foreground.is_null() || objects.is_null() {
+                unregister();
                 let _ = tid_tx.send(Err("SetWinEventHook 注册失败".into()));
                 return;
             }
@@ -76,10 +72,7 @@ pub fn start_event_stream(tx: Sender<PlatformEvent>) -> Result<EventStreamGuard,
                 }
             }
 
-            unsafe {
-                UnhookWinEvent(hook_fg);
-                UnhookWinEvent(hook_obj);
-            }
+            unregister();
         })
         .map_err(|e| PlatformError::OsError(format!("无法启动 Windows 事件线程: {e}")))?;
 
@@ -116,9 +109,17 @@ unsafe extern "system" fn win_event_proc(
         }
     }
     let id = WindowId(hwnd as usize as u64);
+    match event {
+        EVENT_OBJECT_SHOW | EVENT_SYSTEM_MINIMIZEEND => super::stage::on_show(id),
+        EVENT_OBJECT_DESTROY => super::stage::forget(id),
+        _ => {}
+    }
     let mapped = match event {
         EVENT_SYSTEM_FOREGROUND => PlatformEvent::FocusChanged(id),
-        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW => PlatformEvent::WindowCreated(id),
+        EVENT_SYSTEM_MOVESIZEEND => PlatformEvent::MoveSizeEnded(id),
+        EVENT_OBJECT_CREATE | EVENT_OBJECT_SHOW | EVENT_SYSTEM_MINIMIZEEND => {
+            PlatformEvent::WindowCreated(id)
+        }
         EVENT_OBJECT_DESTROY => PlatformEvent::WindowDestroyed(id),
         EVENT_OBJECT_HIDE | EVENT_OBJECT_LOCATIONCHANGE | EVENT_OBJECT_NAMECHANGE => {
             PlatformEvent::WindowChanged(id)

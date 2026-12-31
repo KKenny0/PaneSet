@@ -1,0 +1,432 @@
+[
+  {
+    "name": "Brand",
+    "title": "标志与字标",
+    "group": "标志与基础控件",
+    "height": 126,
+    "desc": "宽度足够时使用横排组合。紧凑栏只用错位双窗图形，应用图标另用专用方形资源。",
+    "props": "kind?: 'lockup' | 'mark'",
+    "example": "Brand({}),Brand({kind:'mark'})",
+    "width": 0
+  },
+  {
+    "name": "Icon",
+    "title": "线性图标",
+    "group": "标志与基础控件",
+    "height": 100,
+    "desc": "工具图标使用统一线宽与端点。只显示图形的操作要提供可读名称。",
+    "props": "name: string; size?: 'sm' | 'md' | 'lg'",
+    "example": "...['screen','keyboard','link','unlink','pin','swap','undo','lock','phone'].map(x=>ic(x))",
+    "width": 0
+  },
+  {
+    "name": "Button",
+    "title": "操作按钮",
+    "group": "标志与基础控件",
+    "height": 104,
+    "desc": "同一任务只突出一个确认动作。危险操作显示文字，颜色用于辅助判断。",
+    "props": "text: string; variant?: 'plain' | 'subtle' | 'primary' | 'danger' | 'text'; icon?: string; keys?: string; disabled?: boolean; onPress?: (e: MouseEvent) => void",
+    "example": "btn('取消',null,'subtle'),btn('确认排布',null,'primary',null,'Enter'),btn('停止输出',null,'danger')",
+    "width": 0
+  },
+  {
+    "name": "IconButton",
+    "title": "图标按钮",
+    "group": "标志与基础控件",
+    "height": 96,
+    "desc": "用于工具条的可逆操作。保留键盘焦点和可读名称。",
+    "props": "name: string; title: string; onPress?: (e: MouseEvent) => void",
+    "example": "ib('undo','撤销'),ib('swap','交换位置'),ib('link','联动')",
+    "width": 0
+  },
+  {
+    "name": "Keycap",
+    "title": "键帽",
+    "group": "标志与基础控件",
+    "height": 98,
+    "desc": "左上角字母用于选窗。在录入输入法文字时暂停字母选窗。",
+    "props": "text: string",
+    "example": "...'QWEASD'.split('').map(text=>Keycap({text}))",
+    "width": 0
+  },
+  {
+    "name": "Shortcut",
+    "title": "组合键",
+    "group": "标志与基础控件",
+    "height": 98,
+    "desc": "从设置读取实际组合。Ctrl + Shift + 2 为本次个人示例。",
+    "props": "keys: string | string[]",
+    "example": "key('Ctrl+Shift+2'),key('Alt+G'),key('Esc')",
+    "width": 0
+  },
+  {
+    "name": "Segmented",
+    "title": "互斥选项",
+    "group": "标志与基础控件",
+    "height": 100,
+    "desc": "同一维度只选择一项。多个互不影响的修饰键使用独立开关。",
+    "props": "items: Array<string | [string,string]>; active?: number; title?: string; onChange?: (index:number)=>void",
+    "example": "seg(['全部','本屏'],1),seg(['独立','已选','联动'],2)",
+    "width": 0
+  },
+  {
+    "name": "Switch",
+    "title": "开关",
+    "group": "标志与基础控件",
+    "height": 100,
+    "desc": "状态以位置和选中属性共同表达。切换联动不会改变选窗顺序。",
+    "props": "text: string; checked: boolean; onChange?: (checked:boolean)=>void",
+    "example": "span('ps-line','排布后联动',Switch({text:'排布后联动',checked:true}))",
+    "width": 0
+  },
+  {
+    "name": "SearchBox",
+    "title": "窗口搜索",
+    "group": "标志与基础控件",
+    "height": 112,
+    "desc": "输入只筛选候选项。清空文本后恢复列表，不改变选中顺序。",
+    "props": "value?: string; hint?: string; onChange?: (value:string)=>void",
+    "example": "SearchBox({hint:'按名称搜索窗口'})",
+    "width": 0
+  },
+  {
+    "name": "Slider",
+    "title": "数值调整",
+    "group": "标志与基础控件",
+    "height": 100,
+    "desc": "用于透明度和窗口比例。数值常驻，减弱动画不影响滑动。",
+    "props": "label: string; value: number; min?: number; max?: number; step?: number; onChange?: (value:number)=>void",
+    "example": "Slider({label:'背景透明度',value:18,min:0,max:40})",
+    "width": 0
+  },
+  {
+    "name": "KeyEditor",
+    "title": "录制组合键",
+    "group": "标志与基础控件",
+    "height": 108,
+    "desc": "更改当前动作的按键。先检查冲突，Esc 退出且保留原值。",
+    "props": "label: string; keys: string; occupied?: string[]; onSave?: (candidate:string)=>boolean | void",
+    "example": "KeyEditor({label:'本屏选窗',keys:'Ctrl+Shift+2',occupied:['Ctrl+Shift+1']})",
+    "width": 0
+  },
+  {
+    "name": "SettingRow",
+    "title": "设置项",
+    "group": "标志与基础控件",
+    "height": 128,
+    "desc": "说明和开关共享一条阅读轴。只有从属内容才进入下一段。",
+    "props": "title: string; description?: string; control: HTMLElement",
+    "example": "SettingRow({title:'排布后联动',description:'可以一起移动和调整窗口。',control:Switch({text:'排布后联动',checked:true})})",
+    "width": 0
+  },
+  {
+    "name": "Surface",
+    "title": "独立底面",
+    "group": "轮廓与关系",
+    "height": 145,
+    "desc": "一个独立对象只有一层实色底。内部文字靠间距分层，避免叠加同类容器。",
+    "props": "content: Node | string | (Node | string)[]; compact?: boolean",
+    "example": "Surface({content:[h('strong','','年度预算.xlsx'),label('采购明细 · 第 2 季度')]})",
+    "width": 0
+  },
+  {
+    "name": "Joint",
+    "title": "连接处",
+    "group": "轮廓与关系",
+    "height": 226,
+    "desc": "两侧使用切线连续的凹弧。开口随拖动从圆弧变为半椭圆，达到断开阈值后露出背景。",
+    "props": "kind?: 'child'|'tight'|'pair'; axis?: 'x'|'y'; progress?: number",
+    "example": "...['child','pair','apart'].map(k=>joinedSample(k))",
+    "width": 0
+  },
+  {
+    "name": "JoinedSurface",
+    "title": "连续底面",
+    "group": "轮廓与关系",
+    "height": 224,
+    "desc": "按关系逐段组合。主项与说明使用浅开口。独立对象需要完整空隙。",
+    "props": "parts: Array<Node | string | (Node | string)[]>; axis?: 'x'|'y'; joins?: Array<'child'|'pair'|'tight'|'apart'>; compact?: boolean; title?: string",
+    "example": "JoinedSurface({parts:['年度预算.xlsx','乙方报价.pdf','切换报价，保留预算表。'],joins:['pair','child'],compact:true})",
+    "width": 0
+  },
+  {
+    "name": "PullHandle",
+    "title": "拆分与连接",
+    "group": "轮廓与关系",
+    "height": 214,
+    "desc": "视觉开口与可操作范围分开设定。按下中缝或使用 Enter 均可切换。",
+    "props": "joint: HTMLElement & {setProgress(v:number): void; animateTo(v:number): void}; linked: boolean; axis?: 'x'|'y'; label?: string; onChange?: (active:boolean)=>void",
+    "example": "handleSample()",
+    "width": 0
+  },
+  {
+    "name": "RelationPair",
+    "title": "双窗关系",
+    "group": "轮廓与关系",
+    "height": 160,
+    "desc": "独立保留两条边，已选加序号，联动后通过连续轮廓表示共同移动。",
+    "props": "state?: 'apart'|'selected'|'linked'; axis?: 'x'|'y'; names?: [string,string]; onChange?: (state:string)=>void",
+    "example": "RelationPair({state:'linked'})",
+    "width": 0
+  },
+  {
+    "name": "ReferencePanel",
+    "title": "固定参考与替换",
+    "group": "轮廓与关系",
+    "height": 664,
+    "desc": "保留主项位置。只更新替换目标和结果说明，允许解除联动和重新连接。",
+    "props": "linked?: boolean; onChange?: (linked:boolean,alternate:boolean,swap:boolean)=>void",
+    "example": "ReferencePanel({})",
+    "width": 0
+  },
+  {
+    "name": "Sequence",
+    "title": "排布序号",
+    "group": "窗口与排布",
+    "height": 104,
+    "desc": "窗口右上角的数字表示最终排布次序。数字和选窗键分开显示。",
+    "props": "index: number",
+    "example": "...[1,2,3,4].map(index=>Sequence({index}))",
+    "width": 0
+  },
+  {
+    "name": "ContentPreview",
+    "title": "示例窗口内容",
+    "group": "窗口与排布",
+    "height": 196,
+    "desc": "独立演示使用六个合成文档。接入客户端时，实时缩略图的内容与主题保持独立。",
+    "props": "id?: number",
+    "example": "wrapThumb(ContentPreview({id:1}))",
+    "width": 0
+  },
+  {
+    "name": "WindowTile",
+    "title": "候选窗口",
+    "group": "窗口与排布",
+    "height": 220,
+    "desc": "窗口内容保留原始对比。焦点、已选和序号各有独立标记。",
+    "props": "id: number; index?: number; hotkey?: string; focused?: boolean; onPress?: (e:MouseEvent)=>void",
+    "example": "wrapThumb(WindowTile({id:0,index:1})),wrapThumb(WindowTile({id:1}))",
+    "width": 0
+  },
+  {
+    "name": "Frame",
+    "title": "排布窗口",
+    "group": "窗口与排布",
+    "height": 240,
+    "desc": "标题与缩略内容同一窗口，右侧仅放与该窗口直接相关的操作。",
+    "props": "id?: number; index?: number; active?: boolean; control?: HTMLElement",
+    "example": "wrapThumb(Frame({id:3,index:2}))",
+    "width": 0
+  },
+  {
+    "name": "LayoutPreview",
+    "title": "落点分区",
+    "group": "窗口与排布",
+    "height": 170,
+    "desc": "只表达目标位置与比例，突出当前投放区。未联动的分区保持间隔。",
+    "props": "layout?: 'main'|'aux'|'grid'|'split'|'rows'|'columns'; count?: number; ratio?: number; showOrder?: boolean; selected?: number; labels?: string[]",
+    "example": "wrapThumb(LayoutPreview({count:3,selected:2})),wrapThumb(LayoutPreview({layout:'grid',count:4,selected:4}))",
+    "width": 0
+  },
+  {
+    "name": "Miniature",
+    "title": "成组预览",
+    "group": "窗口与排布",
+    "height": 176,
+    "desc": "将同一个连接规则压缩到布局缩略图中。单窗不生成连接。",
+    "props": "count?: number; layout?: 'main'|'grid'|'split'; linked?: boolean; ratio?: number",
+    "example": "wrapThumb(Miniature({count:3,linked:true})),wrapThumb(Miniature({count:3,linked:false}))",
+    "width": 0
+  },
+  {
+    "name": "DisplayPicker",
+    "title": "目标屏幕",
+    "group": "窗口与排布",
+    "height": 104,
+    "desc": "目标屏幕决定落点，窗口范围决定候选列表。两者各有控件。",
+    "props": "active?: number; onChange?: (index:number)=>void",
+    "example": "DisplayPicker({})",
+    "width": 0
+  },
+  {
+    "name": "LayoutSelector",
+    "title": "布局选择",
+    "group": "窗口与排布",
+    "height": 110,
+    "desc": "常用四项使用 Alt 加数字。布局顺序在键盘和指针操作时一致。",
+    "props": "value?: number; onChange?: (index:number)=>void",
+    "example": "LayoutSelector({value:2})",
+    "width": 0
+  },
+  {
+    "name": "OrderList",
+    "title": "已选顺序",
+    "group": "窗口与排布",
+    "height": 172,
+    "desc": "上下调整顺序时窗口身份保持不变。取消选择只移除此窗口。",
+    "props": "ids: number[]; onMove?: (index:number,direction:number)=>void; onRemove?: (id:number)=>void",
+    "example": "orderSample()",
+    "width": 0
+  },
+  {
+    "name": "Divider",
+    "title": "中缝比例",
+    "group": "窗口与排布",
+    "height": 104,
+    "desc": "调整主窗比例。显示实际比例，键盘方向键可微调。",
+    "props": "ratio?: number; onChange?: (ratio:number)=>void",
+    "example": "divideSample()",
+    "width": 0
+  },
+  {
+    "name": "GroupToolbar",
+    "title": "活组工具条",
+    "group": "窗口与排布",
+    "height": 104,
+    "desc": "工具条把联动和比例放在一侧，交换和撤销放在另一侧。鼠标操作保留紧凑高度。",
+    "props": "linked?: boolean; ratio?: number; onLink?: (value:boolean)=>void; onSwap?: ()=>void; onUndo?: ()=>void; swapLabel?: string; undoDisabled?: boolean",
+    "example": "toolbarSample()",
+    "width": 0
+  },
+  {
+    "name": "Status",
+    "title": "文字状态",
+    "group": "状态与权限",
+    "height": 92,
+    "desc": "圆点与状态文字一起使用。权限不能只靠颜色表达。",
+    "props": "text: string; tone?: 'normal'|'ok'|'warning'|'alert'",
+    "example": "Status({text:'仅查看'}),Status({text:'已授权',tone:'ok'}),Status({text:'已暂停',tone:'warning'})",
+    "width": 0
+  },
+  {
+    "name": "Message",
+    "title": "提示与警告",
+    "group": "状态与权限",
+    "height": 120,
+    "desc": "在动作附近说明后果。整屏共享风险在演示页持续可见。",
+    "props": "text: string; tone?: 'normal'|'ok'|'warning'|'alert'",
+    "example": "Message({text:'请只共享 PaneSet 演示输出窗口。',tone:'warning'})",
+    "width": 0
+  },
+  {
+    "name": "UndoToast",
+    "title": "撤销提示",
+    "group": "状态与权限",
+    "height": 110,
+    "desc": "显示结果和立即撤销入口。操作后焦点返回之前的任务。",
+    "props": "text: string; onUndo?: ()=>void",
+    "example": "UndoToast({text:'已排布 3 个窗口'})",
+    "width": 0
+  },
+  {
+    "name": "EmptyState",
+    "title": "空状态",
+    "group": "状态与权限",
+    "height": 150,
+    "desc": "说明为什么没有候选项，并给出恢复路径。",
+    "props": "title: string; detail: string",
+    "example": "EmptyState({title:'未找到窗口',detail:'换个关键词，或按 Esc 清空搜索。'})",
+    "width": 0
+  },
+  {
+    "name": "TrayMenu",
+    "title": "托盘菜单",
+    "group": "状态与权限",
+    "height": 280,
+    "desc": "展示当前键位。例图沿用个人快捷键，不写入本机设置。",
+    "props": "onSelect?: (name:string)=>void",
+    "example": "traySample()",
+    "width": 0
+  },
+  {
+    "name": "StageBar",
+    "title": "演示控制条",
+    "group": "状态与权限",
+    "height": 116,
+    "desc": "输出状态、来源数量和停止操作持续可见。更换来源时立即清黑。",
+    "props": "state?: 'off'|'clear'|'live'|'paused'; count?: number; onAction?: (state:string)=>void",
+    "example": "stageSample()",
+    "width": 0
+  },
+  {
+    "name": "OutputView",
+    "title": "独立输出",
+    "group": "状态与权限",
+    "height": 168,
+    "desc": "只排入已授权的窗口内容。停止、暂停、未授权状态为纯黑画面。",
+    "props": "ids: number[]; state: 'off'|'clear'|'live'|'paused'",
+    "example": "wrapThumb(OutputView({ids:[0,1],state:'live'})),wrapThumb(OutputView({ids:[],state:'paused'}))",
+    "width": 0
+  },
+  {
+    "name": "ReferenceStrip",
+    "title": "固定参考",
+    "group": "状态与权限",
+    "height": 142,
+    "desc": "展示来源、金额和固定时间。参考值是快照，取消固定后立即移除。",
+    "props": "text?: string; price?: string; time?: string; onClear?: ()=>void",
+    "example": "stripSample()",
+    "width": 0
+  },
+  {
+    "name": "Overview",
+    "title": "键盘选窗",
+    "group": "场景",
+    "height": 658,
+    "desc": "W、E 继续选择，Alt + 2 切换主辅，Enter 排布，Ctrl + Z 撤销。示例先选中预算表。",
+    "props": "initial?: number[]; group?: boolean; shortcuts?: [string,string,string]; onApply?: (state:object)=>void",
+    "example": "Overview({})",
+    "width": 1260
+  },
+  {
+    "name": "Arrangement",
+    "title": "排布结果",
+    "group": "场景",
+    "height": 588,
+    "desc": "确认后用实际窗口内容核对位置。选择交换或撤销，保留其他窗口。",
+    "props": "ids: number[]; mode?: 'main'|'grid'|'split'; ratio?: number; linked?: boolean; onChange?: (event:string)=>void",
+    "example": "Arrangement({ids:[0,1,2],linked:true})",
+    "width": 1100
+  },
+  {
+    "name": "DropOverlay",
+    "title": "原位换窗",
+    "group": "场景",
+    "height": 660,
+    "desc": "按住 Ctrl + Shift 拖入报价，松开即替换。键盘可按 Enter，Ctrl + Z 撤销。",
+    "props": "modifiers?: Array<\"Ctrl\"|\"Alt\"|\"Shift\"|\"Win\">; onDrop?: (id:number)=>void",
+    "example": "DropOverlay({})",
+    "width": 1180
+  },
+  {
+    "name": "Settings",
+    "title": "快捷键设置",
+    "group": "场景",
+    "height": 564,
+    "desc": "快捷键和拖动修饰键共用一组底面。修改只保留在内存中。",
+    "props": "initial?: {keys:string[],mods:string[]}; onChange?: (values:{keys:string[];mods:string[]})=>void",
+    "example": "Settings({})",
+    "width": 960
+  },
+  {
+    "name": "Presentation",
+    "title": "演示输出",
+    "group": "场景",
+    "height": 666,
+    "desc": "切换来源时先清黑，随后重新组合。仅演示本地画面状态。",
+    "props": "initialState?: 'live'|'paused'|'off'",
+    "example": "Presentation({})",
+    "width": 1100
+  },
+  {
+    "name": "Remote",
+    "title": "手机查看",
+    "group": "场景",
+    "height": 698,
+    "desc": "固定预算作为参考，逐个查看报价。输入需单独授权，切换或断线后回到只读。",
+    "props": "",
+    "example": "Remote({})",
+    "width": 958
+  }
+]

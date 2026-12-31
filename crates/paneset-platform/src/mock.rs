@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 
-use paneset_core::{WindowOp, WindowOpResult};
+use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{
     DisplayArea, DisplayId, HiddenWindowRecord, HideMethod, PlatformCapabilities, Rect, WindowId,
     WindowIdentity, WindowInfo,
@@ -174,6 +174,45 @@ impl PlatformDriver for MockPlatformDriver {
             }
         }
         results
+    }
+
+    fn raise_behind(&self, _leader: WindowId, followers: &[WindowId]) -> Vec<WindowOpResult> {
+        let guard = self.state.lock().unwrap();
+        followers
+            .iter()
+            .map(|&id| {
+                if guard.windows.iter().any(|w| w.identity.id == id) {
+                    WindowOpResult {
+                        window_id: id,
+                        success: true,
+                        elevated: false,
+                        message: "已同组同浮".into(),
+                    }
+                } else {
+                    WindowOpResult {
+                        window_id: id,
+                        success: false,
+                        elevated: false,
+                        message: "窗口不存在".into(),
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn send_unfocused_wheel(
+        &self,
+        target: WindowId,
+        _delta: i16,
+        _horizontal: bool,
+        _strategy: SyncScrollStrategy,
+    ) -> Result<(), PlatformError> {
+        let guard = self.state.lock().unwrap();
+        match guard.windows.iter().find(|w| w.identity.id == target) {
+            Some(win) if win.elevated => Err(PlatformError::PermissionDenied("elevated".into())),
+            Some(_) => Ok(()),
+            None => Err(PlatformError::OsError("窗口不存在".into())),
+        }
     }
 
     fn hide_windows(&self, windows: &[WindowId]) -> Vec<HideResult> {

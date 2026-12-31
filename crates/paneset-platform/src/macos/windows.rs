@@ -186,6 +186,43 @@ pub fn apply_batch(ops: &[WindowOp]) -> Vec<WindowOpResult> {
     results
 }
 
+pub fn raise_behind(
+    cache: &ProcessCache,
+    displays: &[DisplayArea],
+    leader: WindowId,
+    followers: &[WindowId],
+) -> Vec<WindowOpResult> {
+    if !ffi::is_accessibility_trusted() || followers.is_empty() {
+        return Vec::new();
+    }
+    let live = list_windows(cache, displays).unwrap_or_default();
+    let mut results = Vec::with_capacity(followers.len());
+    for &id in followers {
+        let Some(win) = live.iter().find(|w| w.identity.id == id) else {
+            continue;
+        };
+        if let Some(ax_win) = find_ax_window(win.identity.pid, id.0 as u32) {
+            let err = ffi::ax_perform_action(ax_win.as_mut_ptr(), "AXRaise");
+            results.push(WindowOpResult {
+                window_id: id,
+                success: err == ffi::kAXErrorSuccess,
+                elevated: false,
+                message: if err == ffi::kAXErrorSuccess {
+                    "已同组同浮".into()
+                } else {
+                    format!("AXRaise 失败 ({err})")
+                },
+            });
+        }
+    }
+    if let Some(leader_win) = live.iter().find(|w| w.identity.id == leader)
+        && let Some(ax_leader) = find_ax_window(leader_win.identity.pid, leader.0 as u32)
+    {
+        let _ = ffi::ax_perform_action(ax_leader.as_mut_ptr(), "AXRaise");
+    }
+    results
+}
+
 /// Parks non-active windows at the bottom-right 1px corner of the primary display (AeroSpace
 /// no-SIP model) and records exact restore bounds for crash-safe recovery.
 pub fn hide_windows(

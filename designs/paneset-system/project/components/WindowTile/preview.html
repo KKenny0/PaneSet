@@ -1,0 +1,9 @@
+<!-- @dsCard group="窗口" height=249 width=864 subtitle="窗口卡片" -->
+<div class="ps-demo" data-part="WindowTile"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.WindowTile({order:1}),P.WindowTile({order:2,item:P.sampleItems()[1]}),P.WindowTile({item:P.sampleItems()[2]})];
+  document.querySelector('[data-part="WindowTile"]').append(...items);
+}
+</script>

@@ -1,12 +1,13 @@
 use std::sync::mpsc::Sender;
 
-use paneset_core::{WindowOp, WindowOpResult};
+use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{
     DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowInfo,
 };
 use thiserror::Error;
 
 pub mod mock;
+pub mod watchdog;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -30,6 +31,7 @@ pub enum PlatformEvent {
     WindowCreated(WindowId),
     WindowDestroyed(WindowId),
     WindowChanged(WindowId),
+    MoveSizeEnded(WindowId),
     DisplaysChanged,
 }
 
@@ -71,8 +73,25 @@ pub trait PlatformDriver: Send + Sync {
     fn capabilities(&self) -> PlatformCapabilities;
     fn list_displays(&self) -> Result<Vec<DisplayArea>, PlatformError>;
     fn list_windows(&self) -> Result<Vec<WindowInfo>, PlatformError>;
+    fn stage_candidates(&self) -> Result<Vec<WindowInfo>, PlatformError> {
+        self.list_windows()
+    }
+    fn hud_candidates(&self) -> Result<Vec<WindowInfo>, PlatformError> {
+        self.list_windows()
+    }
     fn foreground_window(&self) -> Option<WindowId>;
     fn apply_batch(&self, ops: &[WindowOp]) -> Vec<WindowOpResult>;
+    fn apply_batch_fast(&self, ops: &[WindowOp]) -> Vec<WindowOpResult> {
+        self.apply_batch(ops)
+    }
+    fn raise_behind(&self, leader: WindowId, followers: &[WindowId]) -> Vec<WindowOpResult>;
+    fn send_unfocused_wheel(
+        &self,
+        target: WindowId,
+        delta: i16,
+        horizontal: bool,
+        strategy: SyncScrollStrategy,
+    ) -> Result<(), PlatformError>;
     fn hide_windows(&self, windows: &[WindowId]) -> Vec<HideResult>;
     fn unhide_windows(&self, records: &[HiddenWindowRecord]) -> Vec<WindowOpResult>;
     fn start_event_stream(

@@ -1,0 +1,9 @@
+<!-- @dsCard group="活组与演示" height=514 width=636 subtitle="演示控制栏" -->
+<div class="ps-demo" data-part="StageBar"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.StageBar(),P.StageBar({active:true,blocked:1}),P.StageBar({pending:true})];
+  document.querySelector('[data-part="StageBar"]').append(...items);
+}
+</script>

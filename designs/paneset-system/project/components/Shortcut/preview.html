@@ -1,0 +1,9 @@
+<!-- @dsCard group="基础" height=96 width=660 subtitle="快捷键" -->
+<div class="ps-demo" data-part="Shortcut"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = ['Ctrl+F','Alt+S','Ctrl+Alt+Space','Ctrl+Alt+Shift+Win+PageDown'].map(keys=>P.Shortcut({keys,grouped:true}));
+  document.querySelector('[data-part="Shortcut"]').append(...items);
+}
+</script>

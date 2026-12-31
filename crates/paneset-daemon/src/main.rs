@@ -1,8 +1,11 @@
 mod ipc;
+mod review;
+mod stage;
 
+use paneset_platform::watchdog::{RecoveryJournal, default_state_dir, spawn_watchdog};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as ProcessCommand};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -10,12 +13,12 @@ use std::time::Instant;
 
 use clap::Parser;
 use paneset_core::snapshots::DEFAULT_MAX_SNAPSHOTS;
-use paneset_core::{IndexEvent, PaneSetEngine, SnapshotStack, WindowIndex};
+use paneset_core::{CoActivateDecision, IndexEvent, PaneSetEngine, SnapshotStack, WindowIndex};
 use paneset_platform::mock::MockPlatformDriver;
 use paneset_platform::{PlatformDriver, PlatformEvent};
 use paneset_protocol::{
-    Command, DaemonStatus, ErrorPayload, HiddenWindowRecord, Request, Response, ResponsePayload,
-    WatchdogState,
+    Command, DaemonStatus, ErrorPayload, Request, Response, ResponsePayload, WatchdogState,
+    WindowId,
 };
 
 #[derive(Debug, Parser)]
@@ -33,6 +36,9 @@ struct Args {
     /// Do not spawn the paneset-watchdog helper process.
     #[arg(long)]
     no_watchdog: bool,
+    /// Windows 实验功能，在显示后隐藏未放行的普通窗口和带标题栏的弹窗。
+    #[arg(long)]
+    enable_stage: bool,
     /// Run with deterministic in-memory mock platform driver (for CI and E2E tests).
     #[arg(long)]
     mock: bool,
@@ -41,12 +47,47 @@ struct Args {
 struct DaemonState {
     engine: PaneSetEngine,
     driver: Box<dyn PlatformDriver>,
-    hidden: Vec<HiddenWindowRecord>,
-    watchdog_path: PathBuf,
+    stage: stage::Session,
+    stage_monitor: Option<mpsc::Sender<()>>,
+    journal: Option<RecoveryJournal>,
+    watchdog: Option<Child>,
+    #[cfg(windows)]
+    inherited_watchdog: bool,
+    #[cfg(windows)]
+    attached: bool,
     started_at: Instant,
 }
 
 impl DaemonState {
+    fn watchdog_ready(&mut self) -> bool {
+        if self.journal.is_none() {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use paneset_platform::watchdog::handshake;
+            if self.inherited_watchdog {
+                return handshake(&std::io::stdin(), &mut self.attached).unwrap_or(false);
+            }
+            let Some(child) = &mut self.watchdog else {
+                return false;
+            };
+            child
+                .stdout
+                .as_ref()
+                .is_some_and(|pipe| handshake(pipe, &mut self.attached).unwrap_or(false))
+                && matches!(child.try_wait(), Ok(None))
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
     fn refresh_displays(&mut self) {
         if let Ok(displays) = self.driver.list_displays() {
             self.engine.index.sync_displays(displays);
@@ -54,29 +95,33 @@ impl DaemonState {
     }
 
     fn refresh_full(&mut self) {
+        let start = std::time::Instant::now();
         self.refresh_displays();
+        let displays = start.elapsed();
         if let Ok(windows) = self.driver.list_windows() {
+            tracing::debug!(
+                displays_us = displays.as_micros(),
+                windows_us = (start.elapsed() - displays).as_micros(),
+                "overview_refresh"
+            );
             let fg = self.driver.foreground_window();
             self.engine.index.sync_windows(windows, fg);
         }
     }
 
-    fn write_watchdog_state(&self, clean_shutdown: bool) {
-        let state = WatchdogState {
-            daemon_pid: std::process::id(),
-            clean_shutdown,
-            hidden_windows: self.hidden.clone(),
-        };
-        if let Some(parent) = self.watchdog_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(bytes) = serde_json::to_vec(&state) {
-            let tmp = self.watchdog_path.with_extension("json.tmp");
-            if fs::write(&tmp, bytes).is_ok() && fs::rename(&tmp, &self.watchdog_path).is_err() {
-                let _ = fs::remove_file(&self.watchdog_path);
-                let _ = fs::rename(&tmp, &self.watchdog_path);
-            }
-        }
+    fn refresh_checked(&mut self) -> Result<Option<WindowId>, ErrorPayload> {
+        let displays = self
+            .driver
+            .list_displays()
+            .map_err(|e| err("display-enumeration", e.to_string()))?;
+        let windows = self
+            .driver
+            .list_windows()
+            .map_err(|e| err("window-enumeration", e.to_string()))?;
+        self.engine.index.sync_displays(displays);
+        let foreground = self.driver.foreground_window();
+        self.engine.index.sync_windows(windows, foreground);
+        Ok(foreground)
     }
 
     fn handle_command(
@@ -85,7 +130,36 @@ impl DaemonState {
         running: &AtomicBool,
         socket_path: &Path,
     ) -> Result<ResponsePayload, ErrorPayload> {
+        if !running.load(Ordering::SeqCst) {
+            return Err(err("stopping", "守护进程正在退出".into()));
+        }
+        if !matches!(self.stage, stage::Session::Idle)
+            && !matches!(
+                command,
+                Command::Ping
+                    | Command::Status
+                    | Command::StageStatus
+                    | Command::StageRelease { .. }
+                    | Command::StageExit
+                    | Command::Shutdown
+                    | Command::ListDisplays
+                    | Command::ListWindows { .. }
+                    | Command::ListSnapshots
+                    | Command::LiveGroupGet
+                    | Command::HudOverview
+                    | Command::Overview
+            )
+        {
+            return Err(err("stage-busy", "请先退出演示".into()));
+        }
         match command {
+            #[cfg(windows)]
+            Command::StageEnter { allow } => self.enter_stage(allow),
+            #[cfg(not(windows))]
+            Command::StageEnter { .. } => Err(err("unsupported", "仅支持 Windows 演示态".into())),
+            Command::StageExit => self.exit_stage(),
+            Command::StageRelease { window_id } => self.release_stage(window_id),
+            Command::StageStatus => Ok(self.stage.status()),
             Command::Ping => Ok(ResponsePayload::Pong),
             Command::Status => {
                 self.refresh_full();
@@ -96,8 +170,71 @@ impl DaemonState {
                     display_count: self.engine.index.displays().len(),
                     window_count: self.engine.index.window_count(),
                     snapshot_count: self.engine.snapshots.len(),
-                    hidden_count: self.hidden.len(),
+                    hidden_count: self.stage.hidden().len(),
+                    watchdog_ready: self.watchdog_ready(),
                     capabilities: self.driver.capabilities(),
+                }))
+            }
+            Command::StageCheck { allow } => {
+                if !cfg!(windows) {
+                    return Err(err("unsupported", "Stage check requires Windows".into()));
+                }
+                let mut pending: std::collections::BTreeSet<_> = allow.iter().copied().collect();
+                if pending.is_empty() || pending.len() != allow.len() {
+                    return Err(err(
+                        "invalid-request",
+                        "请提供至少一个窗口，且窗口编号不能重复。".into(),
+                    ));
+                }
+                let windows = self
+                    .driver
+                    .stage_candidates()
+                    .map_err(|e| err("window-enumeration", e.to_string()))?;
+                let mut allowed = Vec::new();
+                let mut elevated = Vec::new();
+                let mut hide_candidates = Vec::new();
+                for window in windows {
+                    let id = window.identity.id;
+                    if window.elevated {
+                        pending.remove(&id);
+                        elevated.push(id);
+                    } else if !window.minimized && !window.hidden_by_paneset {
+                        if pending.remove(&id) {
+                            allowed.push(id);
+                        } else {
+                            hide_candidates.push(id);
+                        }
+                    }
+                }
+                Ok(ResponsePayload::StageCheck(paneset_protocol::StageCheck {
+                    allowed,
+                    hide_candidates,
+                    elevated,
+                    unavailable: pending.into_iter().collect(),
+                    watchdog_ready: self.watchdog_ready(),
+                }))
+            }
+            Command::HudOverview => {
+                let windows = self
+                    .driver
+                    .hud_candidates()
+                    .map_err(|e| err("window-enumeration", e.to_string()))?;
+                // HUD ordering rectangles must never feed placement or recovery.
+                let mut candidates = WindowIndex::new();
+                candidates.sync_windows(windows, self.driver.foreground_window());
+                self.refresh_displays();
+                Ok(ResponsePayload::Overview(paneset_protocol::Overview {
+                    displays: self.engine.index.displays().to_vec(),
+                    windows: candidates.list_windows(None, true),
+                    snapshots: self.engine.snapshots.summaries(),
+                }))
+            }
+            Command::Overview => {
+                self.refresh_full();
+                Ok(ResponsePayload::Overview(paneset_protocol::Overview {
+                    displays: self.engine.index.displays().to_vec(),
+                    windows: self.engine.index.list_windows(None, true),
+                    snapshots: self.engine.snapshots.summaries(),
                 }))
             }
             Command::ListDisplays => {
@@ -117,6 +254,13 @@ impl DaemonState {
                         .list_windows(display_id, include_minimized),
                 ))
             }
+            Command::PrepareReview {
+                window_ids,
+                display_id,
+                layout,
+                gap,
+            } => self.prepare_review(&window_ids, display_id, layout, gap),
+            Command::RestoreReview { bundle } => self.restore_review(bundle),
             Command::Arrange {
                 window_ids,
                 display_id,
@@ -137,22 +281,31 @@ impl DaemonState {
                 count,
                 display_id,
                 kind,
+                gap,
             } => {
                 self.refresh_full();
                 let plan = self
                     .engine
-                    .plan_mru(count, display_id, kind)
+                    .plan_mru(count, display_id, kind, gap)
                     .map_err(|e| err("mru-failed", e.to_string()))?;
                 let results = self.driver.apply_batch(&plan.ops);
                 let report = self.engine.commit_operation(plan, &results);
                 self.refresh_full();
                 Ok(ResponsePayload::Operation(report))
             }
-            Command::ArrangeScreen { display_id, kind } => {
-                self.refresh_full();
+            Command::ArrangeScreen {
+                display_id,
+                kind,
+                gap,
+                fallback_display,
+            } => {
+                let foreground = self.refresh_checked()?;
+                let display_id = display_id.or_else(|| {
+                    fallback_display.map(|id| self.engine.current_screen(foreground, id))
+                });
                 let plan = self
                     .engine
-                    .plan_screen(display_id, kind)
+                    .plan_screen(display_id, kind, gap)
                     .map_err(|e| err("screen-failed", e.to_string()))?;
                 let results = self.driver.apply_batch(&plan.ops);
                 let report = self.engine.commit_operation(plan, &results);
@@ -225,6 +378,137 @@ impl DaemonState {
             Command::ListSnapshots => Ok(ResponsePayload::Snapshots(
                 self.engine.snapshots.summaries(),
             )),
+            Command::LiveGroupCreate {
+                window_ids,
+                display_id,
+                kind,
+                gap,
+            } => {
+                self.refresh_full();
+                let (plan, display, resolved_gap) = self
+                    .engine
+                    .plan_live_group_create(&window_ids, display_id, kind, gap)
+                    .map_err(|e| err("live-group-create-failed", e.to_string()))?;
+                let results = self.driver.apply_batch(&plan.ops);
+                let now = self.now_ms();
+                let (report, _) = self.engine.commit_live_group_create(
+                    plan,
+                    &results,
+                    &display,
+                    kind,
+                    resolved_gap,
+                    now,
+                );
+                self.refresh_full();
+                self.engine.reconcile_live_group_bounds();
+                let group = self.engine.live_group_info();
+                Ok(ResponsePayload::LiveGroupOperation { report, group })
+            }
+            Command::LiveGroupGet => Ok(ResponsePayload::LiveGroup(self.engine.live_group_info())),
+            Command::LiveGroupResize {
+                seam_index,
+                ratio_bps,
+                commit,
+            } => {
+                let now = self.now_ms();
+                let ops = self
+                    .engine
+                    .plan_live_group_resize(seam_index, ratio_bps, now)
+                    .map_err(|e| err("live-group-resize-failed", e.to_string()))?;
+                let results = if commit {
+                    self.driver.apply_batch(&ops)
+                } else {
+                    self.driver.apply_batch_fast(&ops)
+                };
+                if commit {
+                    self.refresh_full();
+                    self.engine.reconcile_live_group_bounds();
+                }
+                let outcomes = results
+                    .into_iter()
+                    .map(|r| paneset_protocol::WindowOutcome {
+                        window_id: r.window_id,
+                        title: self
+                            .engine
+                            .index
+                            .window(r.window_id)
+                            .map(|w| w.title.clone())
+                            .unwrap_or_default(),
+                        success: r.success,
+                        message: r.message,
+                    })
+                    .collect();
+                let report = paneset_protocol::OperationReport {
+                    outcomes,
+                    snapshot_id: None,
+                    notice: "已调整活组中缝比例。".into(),
+                };
+                let group = self.engine.live_group_info();
+                Ok(ResponsePayload::LiveGroupOperation { report, group })
+            }
+            Command::LiveGroupSwap => {
+                self.refresh_full();
+                let now = self.now_ms();
+                let ops = self
+                    .engine
+                    .plan_live_group_swap(now)
+                    .map_err(|e| err("live-group-swap-failed", e.to_string()))?;
+                let results = self.driver.apply_batch(&ops);
+                self.refresh_full();
+                self.engine.reconcile_live_group_bounds();
+                let outcomes = results
+                    .into_iter()
+                    .map(|r| paneset_protocol::WindowOutcome {
+                        window_id: r.window_id,
+                        title: self
+                            .engine
+                            .index
+                            .window(r.window_id)
+                            .map(|w| w.title.clone())
+                            .unwrap_or_default(),
+                        success: r.success,
+                        message: r.message,
+                    })
+                    .collect();
+                let report = paneset_protocol::OperationReport {
+                    outcomes,
+                    snapshot_id: None,
+                    notice: "已互换活组成员位置。".into(),
+                };
+                let group = self.engine.live_group_info();
+                Ok(ResponsePayload::LiveGroupOperation { report, group })
+            }
+            Command::LiveGroupDissolve { restore } => {
+                self.refresh_full();
+                let planned_undo = self
+                    .engine
+                    .plan_live_group_dissolve(restore)
+                    .map_err(|e| err("live-group-dissolve-failed", e.to_string()))?;
+                let report = if let Some(undo) = planned_undo {
+                    let results = self.driver.apply_batch(&undo.ops);
+                    let mut rep = self.engine.commit_undo(undo, &results);
+                    self.refresh_full();
+                    rep.notice = format!("已解散活组 · {}", rep.notice);
+                    rep
+                } else {
+                    paneset_protocol::OperationReport {
+                        outcomes: Vec::new(),
+                        snapshot_id: None,
+                        notice: "已解散活组。".into(),
+                    }
+                };
+                Ok(ResponsePayload::LiveGroupOperation {
+                    report,
+                    group: None,
+                })
+            }
+            Command::LiveGroupSyncScroll { enabled } => {
+                let info = self
+                    .engine
+                    .set_live_group_sync_scroll(enabled)
+                    .map_err(|e| err("live-group-sync-scroll-failed", e.to_string()))?;
+                Ok(ResponsePayload::LiveGroup(Some(info)))
+            }
             Command::Shutdown => {
                 running.store(false, Ordering::SeqCst);
                 ipc::wake_shutdown(socket_path);
@@ -234,12 +518,27 @@ impl DaemonState {
     }
 
     fn shutdown_cleanup(&mut self) {
-        if !self.hidden.is_empty() {
-            let _ = self.driver.unhide_windows(&self.hidden);
-            self.hidden.clear();
-        }
+        let restored = self.exit_stage();
         let _ = self.engine.snapshots.persist();
-        self.write_watchdog_state(true);
+        if let Err(error) = restored {
+            tracing::warn!("退出恢复未完成: {}", error.message);
+            return;
+        }
+        let Some(journal) = &self.journal else { return };
+        let owner = std::process::id();
+        if !matches!(journal.read(), Ok(Some(current)) if current.daemon_pid == owner && current.hidden_windows.is_empty())
+        {
+            tracing::warn!("恢复记录已变化，保留原文件");
+            return;
+        }
+        let state = WatchdogState {
+            daemon_pid: owner,
+            clean_shutdown: true,
+            hidden_windows: Vec::new(),
+        };
+        if let Err(error) = journal.save(&state) {
+            tracing::error!("无法保存退出恢复记录: {error}");
+        }
     }
 }
 
@@ -248,46 +547,6 @@ fn err(code: &str, message: String) -> ErrorPayload {
         code: code.into(),
         message,
     }
-}
-
-fn default_state_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Ok(base) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(base).join("PaneSet").join("v2");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("paneset-v2");
-    }
-    std::env::temp_dir().join("paneset-v2")
-}
-
-fn spawn_watchdog(state_path: &Path) -> Option<Child> {
-    let exe = std::env::current_exe().ok()?;
-    let sibling = exe.with_file_name(if cfg!(windows) {
-        "paneset-watchdog.exe"
-    } else {
-        "paneset-watchdog"
-    });
-    if !sibling.exists() {
-        return None;
-    }
-    let mut cmd = ProcessCommand::new(sibling);
-    cmd.arg("--pid")
-        .arg(std::process::id().to_string())
-        .arg("--state")
-        .arg(state_path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd.spawn().ok()
 }
 
 #[cfg(unix)]
@@ -437,24 +696,95 @@ fn main() {
         }
     };
 
+    let stage_enabled = cfg!(windows) && args.enable_stage && !args.mock && !args.no_watchdog;
+    let journal = RecoveryJournal::claim_with_recovery(
+        &watchdog_path,
+        stage_enabled.then_some(driver.as_ref()),
+    );
     let mut initial = DaemonState {
         engine: PaneSetEngine::new(WindowIndex::new(), snapshots),
         driver,
-        hidden: Vec::new(),
-        watchdog_path: watchdog_path.clone(),
+        stage: stage::Session::Idle,
+        stage_monitor: None,
+        journal: match journal {
+            Ok(journal) => Some(journal),
+            Err(error) => {
+                tracing::warn!("恢复记录不可用，暂停演示保护: {error}");
+                None
+            }
+        },
+        watchdog: None,
+        #[cfg(windows)]
+        inherited_watchdog: false,
+        #[cfg(windows)]
+        attached: false,
         started_at: Instant::now(),
     };
+    if !args.no_watchdog {
+        #[cfg(windows)]
+        let inherited = {
+            let connected = std::env::var_os("PANESET_WATCHDOG_STDIN").is_some()
+                && paneset_platform::watchdog::handshake(&std::io::stdin(), &mut initial.attached)
+                    .is_ok();
+            initial.inherited_watchdog = connected;
+            connected
+        };
+        #[cfg(not(windows))]
+        let inherited = false;
+        if !inherited {
+            initial.watchdog = spawn_watchdog(
+                std::process::id(),
+                &watchdog_path,
+                std::process::Stdio::piped(),
+            );
+        }
+    }
+    // Keep the MTA alive across short-lived IPC threads.
+    #[cfg(windows)]
+    let _apartment = paneset_platform::windows::ComApartment::enter_mta();
     initial.refresh_full();
-    initial.write_watchdog_state(false);
-
-    let _watchdog = if args.no_watchdog {
-        None
-    } else {
-        spawn_watchdog(&watchdog_path)
-    };
 
     let state = Arc::new(Mutex::new(initial));
     let running = Arc::new(AtomicBool::new(true));
+    if stage_enabled && event_guard.is_some() {
+        let (tx, rx) = mpsc::channel();
+        let weak = Arc::downgrade(&state);
+        thread::Builder::new()
+            .name("stage-monitor".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    let mut sweep = Instant::now();
+                    loop {
+                        thread::sleep(std::time::Duration::from_millis(100));
+                        let Some(state) = weak.upgrade() else { return };
+                        let Ok(mut guard) = state.lock() else { return };
+                        if !matches!(guard.stage, stage::Session::Active { .. }) {
+                            break;
+                        }
+                        if !guard.watchdog_ready() {
+                            if let Err(error) = guard.exit_stage() {
+                                tracing::error!("监控中断，恢复未完成: {}", error.message);
+                            }
+                            break;
+                        }
+                        if sweep.elapsed() >= std::time::Duration::from_secs(1)
+                            || matches!(
+                                guard.stage,
+                                stage::Session::Active {
+                                    retry_journal: true,
+                                    ..
+                                }
+                            )
+                        {
+                            guard.protect_stage(&[]);
+                            sweep = Instant::now();
+                        }
+                    }
+                }
+            })
+            .expect("启动演示监控线程");
+        state.lock().unwrap().stage_monitor = Some(tx);
+    }
 
     #[cfg(unix)]
     let _signal_guard = signals::SignalGuard::install(Arc::clone(&running), socket_path.clone());
@@ -468,32 +798,69 @@ fn main() {
             while let Ok(more) = event_rx.try_recv() {
                 batch.push(more);
             }
+            let mut window_shown = false;
             let mut needs_refresh = false;
+            let mut displays_changed = false;
             let mut destroyed = Vec::new();
+            let mut move_size_ended = Vec::new();
             let mut last_focus = None;
             for evt in batch {
                 match evt {
                     PlatformEvent::FocusChanged(id) => last_focus = Some(id),
                     PlatformEvent::WindowDestroyed(id) => destroyed.push(id),
-                    PlatformEvent::WindowCreated(_)
-                    | PlatformEvent::WindowChanged(_)
-                    | PlatformEvent::DisplaysChanged => needs_refresh = true,
+                    PlatformEvent::MoveSizeEnded(id) => {
+                        move_size_ended.push(id);
+                        needs_refresh = true;
+                    }
+                    PlatformEvent::DisplaysChanged => {
+                        displays_changed = true;
+                        needs_refresh = true;
+                    }
+                    PlatformEvent::WindowCreated(_) => {
+                        window_shown = true;
+                        needs_refresh = true;
+                    }
+                    PlatformEvent::WindowChanged(_) => needs_refresh = true,
                 }
             }
             if let Ok(mut guard) = event_state.lock() {
+                if window_shown || !destroyed.is_empty() || last_focus.is_some() || displays_changed
+                {
+                    guard.protect_stage(&destroyed);
+                }
                 for id in destroyed {
                     guard
                         .engine
                         .index
                         .apply_event(IndexEvent::WindowDestroyed(id));
+                    guard.engine.on_window_destroyed(id);
+                }
+                if displays_changed {
+                    guard.engine.on_displays_changed();
                 }
                 if needs_refresh
                     || last_focus.is_some_and(|id| guard.engine.index.window(id).is_none())
                 {
                     guard.refresh_full();
                 }
+                if !move_size_ended.is_empty()
+                    && guard
+                        .engine
+                        .live_group
+                        .as_ref()
+                        .is_some_and(|g| move_size_ended.iter().any(|&id| g.contains(id)))
+                {
+                    let now = guard.now_ms();
+                    guard.engine.check_live_group_drift(now);
+                }
                 if let Some(id) = last_focus {
                     guard.engine.index.apply_event(IndexEvent::FocusChanged(id));
+                    let now = guard.now_ms();
+                    if let CoActivateDecision::RaiseFollowers { leader, followers } =
+                        guard.engine.evaluate_live_group_coactivate(id, now)
+                    {
+                        let _ = guard.driver.raise_behind(leader, &followers);
+                    }
                 }
             }
         }
@@ -526,6 +893,8 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         socket_path.display()
     );
+    #[cfg(windows)]
+    paneset_platform::windows::release_startup_memory();
     if let Err(err) = server.serve(Arc::clone(&running), handler) {
         tracing::error!("IPC server exited with error: {err}");
         std::process::exit(1);

@@ -191,6 +191,7 @@ version = "0.4.0-alpha.1"
 dependencies = [
  "clap",
  "libc",
+ "paneset-platform",
  "paneset-protocol",
  "serde_json",
  "windows-sys 0.59.0",
@@ -228,6 +229,7 @@ dependencies = [
  "libc",
  "paneset-core",
  "paneset-protocol",
+ "serde_json",
  "thiserror",
  "windows-sys 0.59.0",
 ]
@@ -258,6 +260,7 @@ version = "0.4.0-alpha.1"
 dependencies = [
  "libc",
  "paneset-core",
+ "paneset-platform",
  "paneset-protocol",
  "serde",
  "serde_json",

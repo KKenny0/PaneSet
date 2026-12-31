@@ -1,0 +1,7 @@
+/_agent/
+/history/
+/.artifact*
+/.sharing.json
+*.log
+*.tmp
+.DS_Store

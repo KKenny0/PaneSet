@@ -1,36 +1,52 @@
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::time::{Duration, Instant};
 
-use paneset_core::drag::{DragPlacementCommit, DragPlacementStateMachine, DragZoneView};
+use paneset_core::drag::{
+    DragPlacementCommit, DragPlacementStateMachine, DragZoneView, ZoneTemplateCatalog,
+};
 use paneset_core::layout::zones;
-use paneset_protocol::{DisplayId, Point, PreDragSnapshot, Rect, WindowId};
+use paneset_protocol::{DisplayId, Point, PreDragSnapshot, Rect, WindowId, ZoneTemplate};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-    MonitorFromWindow,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::Ime::{ImmGetDefaultIMEWnd, ImmIsIME};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyboardLayout, HKL, VK_1, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU,
+    VK_NUMPAD1, VK_PROCESSKEY, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_EXSTYLE, GWL_STYLE,
-    GetCursorPos, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HHOOK, IsWindow, IsZoomed, KBDLLHOOKSTRUCT, KillTimer,
-    LLKHF_INJECTED, OBJID_WINDOW, PostMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_KEYDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_SYSKEYDOWN, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    CallNextHookEx, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GA_ROOT, GUI_INMOVESIZE,
+    GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowLongPtrW, GetWindowPlacement,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, HHOOK, HTCAPTION, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, KBDLLHOOKSTRUCT, KillTimer, LLKHF_EXTENDED, LLKHF_INJECTED,
+    LLMHF_INJECTED, MSLLHOOKSTRUCT, OBJID_WINDOW, PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    SendMessageTimeoutW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WHEEL_DELTA, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_IME_CONTROL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WS_EX_TOOLWINDOW, WS_THICKFRAME,
 };
 
 use crate::d2d::{GraphicsContext, rect_to_protocol};
-use crate::drag_overlay::{DragOverlay, DragOverlayFrame};
-use crate::hotkeys::logical_primary_button_down;
-use crate::layout_box::{DpiScale, compute_drag_thumb_slots};
+use crate::drag_overlay::{DragOverlay, DragOverlayFrame, TemplateShortcuts};
+use crate::hotkeys::{
+    LogicalMouseButton, PhysicalMouseButton, logical_primary_button_down, map_physical_button,
+    mouse_buttons_swapped,
+};
+use crate::layout_box::{DpiScale, compute_drag_toolbar};
 use crate::settings::DragModifier;
 use crate::theme::ThemeMode;
 
@@ -39,8 +55,207 @@ pub const WM_APP_DRAG_END: u32 = 0x8000 + 0x57;
 pub const TIMER_DRAG_TICK: usize = 72;
 
 static DRAG_HOST_HWND: AtomicIsize = AtomicIsize::new(0);
-static ESCAPE_SEEN: AtomicBool = AtomicBool::new(false);
-static PRIMARY_RELEASE_SEEN: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateAction {
+    Pass,
+    Consume,
+    Select(ZoneTemplate),
+}
+
+#[derive(Default)]
+pub struct DragTemplateInput {
+    captured: u16,
+    passed: u16,
+    wheel: i32,
+}
+
+impl DragTemplateInput {
+    pub fn matches_modifier(
+        expected: DragModifier,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        win: bool,
+        right_alt: bool,
+    ) -> bool {
+        !(ctrl && right_alt) && expected.matches_exact(ctrl, alt, shift, win)
+    }
+
+    pub fn shortcuts(modifier: DragModifier, ime_active: bool) -> TemplateShortcuts {
+        if ime_active {
+            TemplateShortcuts::Hover
+        } else if modifier.contains(DragModifier::Win) {
+            TemplateShortcuts::Wheel
+        } else {
+            TemplateShortcuts::DigitsAndWheel
+        }
+    }
+
+    pub fn key(
+        &mut self,
+        kb: &KBDLLHOOKSTRUCT,
+        down: bool,
+        was_down: bool,
+        shortcuts: TemplateShortcuts,
+    ) -> TemplateAction {
+        if kb.flags.contains(LLKHF_INJECTED) {
+            return TemplateAction::Pass;
+        }
+        let Some((index, bit)) = digit(kb.vkCode).or_else(|| {
+            // 更改 Shift 或 NumLock 后，同一小键盘键的松开可能变为导航键。
+            if kb.flags.contains(LLKHF_EXTENDED) {
+                return None;
+            }
+            let offset = match kb.scanCode {
+                0x4f..=0x51 => kb.scanCode - 0x4f,
+                0x4b..=0x4d => kb.scanCode - 0x4b + 3,
+                _ => return None,
+            };
+            digit(VK_NUMPAD1.0 as u32 + offset)
+                .filter(|(_, bit)| (self.captured | self.passed) & bit != 0)
+        }) else {
+            return TemplateAction::Pass;
+        };
+        let owned = self.captured & bit != 0;
+        if !down {
+            self.passed &= !bit;
+            self.captured &= !bit;
+            return if owned {
+                TemplateAction::Consume
+            } else {
+                TemplateAction::Pass
+            };
+        }
+        if owned {
+            return TemplateAction::Consume;
+        }
+        if was_down || self.passed & bit != 0 || shortcuts != TemplateShortcuts::DigitsAndWheel {
+            self.passed |= bit;
+            return TemplateAction::Pass;
+        }
+        self.captured |= bit;
+        self.wheel = 0;
+        TemplateAction::Select(ZoneTemplateCatalog::ORDER[index])
+    }
+
+    pub fn scroll(
+        &mut self,
+        delta: i32,
+        current: ZoneTemplate,
+        shortcuts: TemplateShortcuts,
+    ) -> TemplateAction {
+        if shortcuts == TemplateShortcuts::Hover || delta == 0 {
+            self.wheel = 0;
+            return TemplateAction::Pass;
+        }
+        if self.wheel.signum() != delta.signum() {
+            self.wheel = 0;
+        }
+        self.wheel = self.wheel.saturating_add(delta);
+        let steps = self.wheel / WHEEL_DELTA as i32;
+        self.wheel %= WHEEL_DELTA as i32;
+        if steps == 0 {
+            return TemplateAction::Consume;
+        }
+        TemplateAction::Select(ZoneTemplateCatalog::step(current, steps))
+    }
+}
+
+fn digit(vk: u32) -> Option<(usize, u16)> {
+    let count = ZoneTemplateCatalog::ORDER.len();
+    for (offset, first) in [(0, VK_1), (count, VK_NUMPAD1)] {
+        let index = vk.wrapping_sub(first.0 as u32) as usize;
+        if index < count {
+            return Some((index, 1 << (index + offset)));
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+struct HookTarget {
+    hwnd: HWND,
+    overlay: HWND,
+    work_area: Rect,
+    modifier: DragModifier,
+    template: ZoneTemplate,
+    shortcuts: TemplateShortcuts,
+    focus: HWND,
+    layout: HKL,
+}
+
+impl HookTarget {
+    fn accepts(self, pt: POINT) -> bool {
+        self.work_area.contains(Point::new(pt.x, pt.y))
+            && unsafe {
+                IsWindowVisible(self.overlay).as_bool() && GetForegroundWindow() == self.hwnd
+            }
+            && is_modifier_held(self.modifier)
+    }
+
+    fn shortcuts_at(self, pt: POINT) -> TemplateShortcuts {
+        if self.accepts(pt)
+            && logical_primary_button_down()
+            && moving_focus(self.hwnd) == Some(self.focus)
+            && keyboard_layout(self.hwnd) == self.layout
+        {
+            self.shortcuts
+        } else {
+            TemplateShortcuts::Hover
+        }
+    }
+}
+
+#[derive(Default)]
+struct HookState {
+    target: Option<HookTarget>,
+    pending: Option<ZoneTemplate>,
+    release: Option<(Point, Instant)>,
+    cancelled: bool,
+    input: DragTemplateInput,
+}
+
+impl HookState {
+    fn suspend(&mut self) {
+        self.target = None;
+        self.pending = None;
+        self.input.wheel = 0;
+    }
+
+    fn cancel(&mut self) {
+        self.cancelled = true;
+        self.suspend();
+        wake_drag();
+    }
+
+    fn route(&mut self, action: TemplateAction) -> bool {
+        if let TemplateAction::Select(template) = action {
+            self.pending = Some(template);
+            wake_drag();
+        }
+        action != TemplateAction::Pass
+    }
+}
+
+// WH_KEYBOARD_LL 和 WH_MOUSE_LL 在安装钩子的消息线程回调。
+thread_local! {
+    static HOOKS: RefCell<HookState> = RefCell::default();
+}
+
+fn wake_drag() {
+    let host = DRAG_HOST_HWND.load(Ordering::Acquire);
+    if host != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(host as *mut c_void)),
+                WM_TIMER,
+                WPARAM(TIMER_DRAG_TICK),
+                LPARAM(0),
+            );
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DragDropRequest {
@@ -71,6 +286,8 @@ pub struct DragMonitor {
     session_title: String,
     view: DragZoneView,
     current_dpi: u32,
+    monitor: HMONITOR,
+    source_dpi: u32,
 }
 
 impl DragMonitor {
@@ -114,9 +331,11 @@ impl DragMonitor {
             view: DragZoneView {
                 work_area: Rect::default(),
                 zones: Vec::new(),
-                slots: Vec::new(),
+                toolbar: Default::default(),
             },
             current_dpi: 96,
+            monitor: HMONITOR::default(),
+            source_dpi: 0,
         })
     }
 
@@ -129,122 +348,177 @@ impl DragMonitor {
     }
 
     pub fn update_config(&mut self, enabled: bool, modifier: DragModifier, gap_px: i32) {
+        if (self.enabled, self.modifier, self.gap_px) != (enabled, modifier, gap_px) {
+            self.finish();
+        }
         self.enabled = enabled;
         self.modifier = modifier;
         self.gap_px = gap_px;
-        if !enabled && self.session_hwnd.is_some() {
-            let _ = self.on_move_size_end(HWND::default());
-        }
+    }
+
+    pub fn has_session(&self) -> bool {
+        self.session_hwnd.is_some()
     }
 
     pub fn on_move_size_start(&mut self, hwnd: HWND) {
-        if !self.enabled || self.session_hwnd.is_some() || hwnd.0.is_null() {
+        if !self.enabled
+            || hwnd.0.is_null()
+            || !logical_primary_button_down()
+            || !is_eligible_drag_window(hwnd)
+            || moving_focus(hwnd).is_none()
+            || !on_caption(hwnd)
+        {
             return;
         }
-        if !is_eligible_drag_window(hwnd) {
+        if self.session_hwnd == Some(hwnd) {
             return;
+        }
+        if self.session_hwnd.is_some() {
+            self.finish();
         }
         let Some(bounds) = window_visible_bounds(hwnd) else {
             return;
         };
-        let primary_down = logical_primary_button_down();
+        let title = read_window_title(hwnd);
+        if title.trim().is_empty() {
+            return;
+        }
         let maximized = unsafe { IsZoomed(hwnd).as_bool() };
         let start_mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-
         self.session_hwnd = Some(hwnd);
+        self.source_dpi = unsafe { GetDpiForWindow(hwnd) };
         self.session_pre_drag = Some(PreDragSnapshot {
             bounds,
             normal_bounds: window_normal_bounds(hwnd),
             display_id: DisplayId(start_mon.0 as usize as u64),
             maximized,
         });
-        self.session_title = read_window_title(hwnd);
-        ESCAPE_SEEN.store(false, Ordering::Release);
-        PRIMARY_RELEASE_SEEN.store(false, Ordering::Release);
-        self.machine.start(primary_down, maximized, bounds);
-        self.view = DragZoneView {
-            work_area: Rect::default(),
-            zones: Vec::new(),
-            slots: Vec::new(),
-        };
-
-        if primary_down {
-            self.install_ll_hooks();
-        }
-        unsafe {
-            let _ = SetTimer(Some(self.host_hwnd), TIMER_DRAG_TICK, 16, None);
+        self.session_title = title;
+        HOOKS.with_borrow_mut(|h| {
+            h.cancelled = false;
+            h.input.passed = 0;
+        });
+        self.machine.start(true, maximized, bounds);
+        self.install_ll_hooks();
+        if self.keyboard_hook.is_none()
+            || self.mouse_hook.is_none()
+            || unsafe { SetTimer(Some(self.host_hwnd), TIMER_DRAG_TICK, 16, None) } == 0
+        {
+            self.finish();
         }
     }
 
     pub fn on_tick(&mut self) {
         let Some(hwnd) = self.session_hwnd else {
-            self.stop_timer();
+            self.release_idle_hooks(false);
             return;
         };
-        if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
-            let _ = self.on_move_size_end(HWND::default());
+        if HOOKS.with_borrow(|h| h.cancelled || (h.target.is_some() && !self.overlay.is_visible()))
+            || !is_eligible_drag_window(hwnd)
+        {
+            self.finish();
             return;
         }
-
-        if ESCAPE_SEEN.load(Ordering::Acquire) {
-            self.machine.observe_cancel(true, false);
+        if let Some((_, time)) = HOOKS.with_borrow(|h| h.release) {
+            if time.elapsed() > Duration::from_secs(1) {
+                self.finish();
+            }
+            return;
         }
-
-        let Some(bounds) = window_visible_bounds(hwnd) else {
+        if !logical_primary_button_down() {
+            self.finish();
+            return;
+        }
+        let (Some(bounds), Some(focus)) = (window_visible_bounds(hwnd), moving_focus(hwnd)) else {
+            self.finish();
             return;
         };
+        let source_dpi = unsafe { GetDpiForWindow(hwnd) };
+        if source_dpi != 0 && source_dpi != self.source_dpi {
+            self.machine
+                .rebase_for_dpi_change(bounds, self.source_dpi, source_dpi);
+            self.source_dpi = source_dpi;
+        }
         let mut pt = POINT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            self.hide();
             return;
         }
         let pointer = Point::new(pt.x, pt.y);
-        let (work_area, dpi) = monitor_work_and_dpi(pt);
-        self.current_dpi = dpi;
-        let scale = DpiScale::from_dpi(dpi);
-
-        if work_area != self.view.work_area {
-            let z =
-                zones(work_area, self.machine.active_template(), self.gap_px).unwrap_or_default();
-            let slots = compute_drag_thumb_slots(work_area, scale);
+        let Some((monitor, work_area, dpi)) = monitor_work_and_dpi(pt) else {
+            self.hide();
+            return;
+        };
+        let requested = HOOKS.with_borrow_mut(|h| h.pending.take());
+        if self.monitor != monitor || self.current_dpi != dpi || work_area != self.view.work_area {
+            self.hide();
+            self.monitor = monitor;
+            self.current_dpi = dpi;
             self.view = DragZoneView {
                 work_area,
-                zones: z,
-                slots,
+                zones: zones(work_area, self.machine.active_template(), self.gap_px)
+                    .unwrap_or_default(),
+                toolbar: compute_drag_toolbar(work_area, DpiScale::from_dpi(dpi)),
             };
         }
 
-        if self.machine.session_engaged()
-            && self
-                .machine
-                .hover_template(pointer, &self.view.slots)
-                .is_some()
-        {
-            self.view.zones = zones(
-                self.view.work_area,
-                self.machine.active_template(),
-                self.gap_px,
-            )
-            .unwrap_or_default();
+        self.machine.sample(
+            is_modifier_held(self.modifier),
+            true,
+            pointer,
+            bounds,
+            &self.view,
+        );
+        if !self.machine.session_engaged() {
+            self.hide();
+            return;
         }
 
-        let primary_down = logical_primary_button_down();
-        let modifier_held = is_modifier_held(self.modifier);
+        let layout = keyboard_layout(hwnd);
+        let shortcuts = if cfg!(feature = "paper-ui") {
+            DragTemplateInput::shortcuts(self.modifier, ime_active(focus, layout))
+        } else {
+            TemplateShortcuts::Hover
+        };
         self.machine
-            .sample(modifier_held, primary_down, pointer, bounds, &self.view);
-
-        if self.machine.session_engaged() {
-            self.overlay.show_or_update(DragOverlayFrame {
-                work_area: self.view.work_area,
+            .update_template(requested, pointer, &mut self.view, self.gap_px);
+        let template = self.machine.active_template();
+        self.overlay.show_with_shortcuts(
+            DragOverlayFrame {
+                work_area,
                 dpi,
                 view: self.view.clone(),
-                active_template: self.machine.active_template(),
+                active_template: template,
                 hit_zone: self.machine.hit_zone_index(),
                 source_title: self.session_title.clone(),
                 modifier_label: self.modifier.label().into(),
-            });
-        } else if self.overlay.is_visible() {
-            self.overlay.hide();
+            },
+            shortcuts,
+        );
+        if !self.overlay.is_visible() {
+            self.hide();
+            return;
         }
+        HOOKS.with_borrow_mut(|h| {
+            if h.cancelled || h.release.is_some() {
+                return;
+            }
+            if h.target.is_none_or(|t| {
+                t.shortcuts != shortcuts || t.template != template && requested.is_none()
+            }) {
+                h.input.wheel = 0;
+            }
+            h.target = Some(HookTarget {
+                hwnd,
+                overlay: self.overlay.hwnd(),
+                work_area,
+                modifier: self.modifier,
+                template,
+                shortcuts,
+                focus,
+                layout,
+            });
+        });
     }
 
     pub fn on_move_size_end(&mut self, hwnd: HWND) -> Option<DragDropRequest> {
@@ -252,51 +526,75 @@ impl DragMonitor {
         if !hwnd.0.is_null() && hwnd != session_hwnd {
             return None;
         }
-        self.stop_timer();
-        self.remove_ll_hooks();
-        self.overlay.hide();
+        let request = self.drop_request(hwnd);
+        self.finish();
+        request
+    }
 
-        if ESCAPE_SEEN.load(Ordering::Acquire) {
-            self.machine.observe_cancel(true, false);
+    fn drop_request(&mut self, hwnd: HWND) -> Option<DragDropRequest> {
+        let (release, pending, cancelled) =
+            HOOKS.with_borrow(|h| (h.release, h.pending, h.cancelled));
+        let (pointer, _) = release?;
+        if cancelled
+            || hwnd.0.is_null()
+            || !self.overlay.is_visible()
+            || !is_eligible_drag_window(hwnd)
+        {
+            return None;
         }
-        let primary_down_now = logical_primary_button_down();
-        let release_seen = PRIMARY_RELEASE_SEEN.load(Ordering::Acquire) || !primary_down_now;
+        let (monitor, work_area, dpi) = monitor_work_and_dpi(POINT {
+            x: pointer.x,
+            y: pointer.y,
+        })?;
+        if monitor != self.monitor || work_area != self.view.work_area || dpi != self.current_dpi {
+            return None;
+        }
+        self.machine
+            .update_template(pending, pointer, &mut self.view, self.gap_px);
         let commit = self
             .machine
-            .should_commit(&self.view, release_seen, primary_down_now);
-
-        let title = std::mem::take(&mut self.session_title);
-        let pre_drag = self.session_pre_drag.take();
-        let gap_px = self.gap_px;
-        let dpi = self.current_dpi;
-        self.machine.end();
-        self.session_hwnd = None;
-
-        commit.map(|c| {
-            let center = POINT {
-                x: c.work_area.x + c.work_area.width / 2,
-                y: c.work_area.y + c.work_area.height / 2,
-            };
-            let hmon = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) };
-            DragDropRequest {
-                window_id: WindowId(session_hwnd.0 as usize as u64),
-                display_id: DisplayId(hmon.0 as usize as u64),
-                work_area: c.work_area,
-                commit: c,
-                pre_drag,
-                gap_px,
-                dpi,
-                window_title: title,
-            }
+            .should_commit(&self.view, true, logical_primary_button_down())?;
+        Some(DragDropRequest {
+            window_id: WindowId(hwnd.0 as usize as u64),
+            display_id: DisplayId(monitor.0 as usize as u64),
+            commit,
+            pre_drag: self.session_pre_drag.take(),
+            gap_px: self.gap_px,
+            work_area,
+            dpi,
+            window_title: std::mem::take(&mut self.session_title),
         })
     }
 
+    fn hide(&mut self) {
+        self.machine.suspend();
+        HOOKS.with_borrow_mut(HookState::suspend);
+        self.overlay.hide();
+    }
+
+    fn finish(&mut self) {
+        self.stop_timer();
+        self.hide();
+        HOOKS.with_borrow_mut(|h| {
+            h.release = None;
+            h.cancelled = false;
+            h.input.passed = 0;
+        });
+        self.release_idle_hooks(false);
+        self.machine.end();
+        self.session_hwnd = None;
+        self.session_title.clear();
+        self.session_pre_drag = None;
+        self.monitor = HMONITOR::default();
+    }
+
     fn install_ll_hooks(&mut self) {
-        self.remove_ll_hooks();
         let hmod = unsafe { GetModuleHandleW(None).ok() }.map(Into::into);
-        match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0) } {
-            Ok(h) => self.keyboard_hook = Some(h),
-            Err(err) => tracing::warn!("WH_KEYBOARD_LL hook failed: {err}"),
+        if self.keyboard_hook.is_none() {
+            match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod, 0) } {
+                Ok(h) => self.keyboard_hook = Some(h),
+                Err(err) => tracing::warn!("WH_KEYBOARD_LL hook failed: {err}"),
+            }
         }
         match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), hmod, 0) } {
             Ok(h) => self.mouse_hook = Some(h),
@@ -304,8 +602,10 @@ impl DragMonitor {
         }
     }
 
-    fn remove_ll_hooks(&mut self) {
-        if let Some(h) = self.keyboard_hook.take() {
+    fn release_idle_hooks(&mut self, shutdown: bool) {
+        if (shutdown || HOOKS.with_borrow(|h| h.input.captured == 0))
+            && let Some(h) = self.keyboard_hook.take()
+        {
             unsafe {
                 let _ = UnhookWindowsHookEx(h);
             }
@@ -327,7 +627,8 @@ impl DragMonitor {
 impl Drop for DragMonitor {
     fn drop(&mut self) {
         self.stop_timer();
-        self.remove_ll_hooks();
+        self.release_idle_hooks(true);
+        HOOKS.set(HookState::default());
         self.overlay.hide();
         DRAG_HOST_HWND.store(0, Ordering::Release);
         if !self.event_hook.0.is_null() {
@@ -338,17 +639,89 @@ impl Drop for DragMonitor {
     }
 }
 
+fn key_down(vk: i32) -> bool {
+    unsafe { GetAsyncKeyState(vk) < 0 }
+}
+
 fn is_modifier_held(expected: DragModifier) -> bool {
-    let down = |vk: i32| (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0;
-    let ctrl = down(VK_CONTROL.0 as i32);
-    let alt = down(VK_MENU.0 as i32);
-    let shift = down(VK_SHIFT.0 as i32);
-    let win = down(VK_LWIN.0 as i32) || down(VK_RWIN.0 as i32);
-    expected.matches_exact(ctrl, alt, shift, win)
+    let ctrl = key_down(VK_CONTROL.0 as i32);
+    let alt = key_down(VK_MENU.0 as i32);
+    let shift = key_down(VK_SHIFT.0 as i32);
+    let win = key_down(VK_LWIN.0 as i32) || key_down(VK_RWIN.0 as i32);
+    DragTemplateInput::matches_modifier(
+        expected,
+        ctrl,
+        alt,
+        shift,
+        win,
+        key_down(VK_RMENU.0 as i32),
+    )
+}
+
+fn moving_focus(hwnd: HWND) -> Option<HWND> {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(0, &mut info).ok()? };
+    (info.flags.contains(GUI_INMOVESIZE) && info.hwndMoveSize == hwnd && info.hwndActive == hwnd)
+        .then_some(info.hwndFocus)
+}
+
+fn query_window(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<usize> {
+    let mut result = 0;
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            message,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK,
+            10,
+            Some(&mut result),
+        )
+    };
+    (sent.0 != 0).then_some(result)
+}
+
+fn on_caption(hwnd: HWND) -> bool {
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return false;
+    }
+    let coords = ((pt.y as u16 as u32) << 16) | pt.x as u16 as u32;
+    query_window(hwnd, WM_NCHITTEST, WPARAM(0), LPARAM(coords as isize)) == Some(HTCAPTION as usize)
+}
+
+fn keyboard_layout(hwnd: HWND) -> HKL {
+    unsafe { GetKeyboardLayout(GetWindowThreadProcessId(hwnd, None)) }
+}
+
+fn ime_active(focus: HWND, layout: HKL) -> bool {
+    if layout.0.is_null() || key_down(VK_PROCESSKEY.0 as i32) {
+        return true;
+    }
+    // TSF 输入法的键盘布局也可能是普通的中、日、韩语言标识。
+    let language = layout.0 as usize & 0x3ff;
+    if !matches!(language, 0x04 | 0x11 | 0x12) && !unsafe { ImmIsIME(layout).as_bool() } {
+        return false;
+    }
+    if focus.0.is_null() {
+        return true;
+    }
+    let ime = unsafe { ImmGetDefaultIMEWnd(focus) };
+    const IMC_GETOPENSTATUS: usize = 5;
+    ime.0.is_null()
+        || query_window(ime, WM_IME_CONTROL, WPARAM(IMC_GETOPENSTATUS), LPARAM(0)) != Some(0)
 }
 
 fn is_eligible_drag_window(hwnd: HWND) -> bool {
-    if !unsafe { IsWindow(Some(hwnd)).as_bool() } {
+    if !unsafe {
+        IsWindow(Some(hwnd)).as_bool()
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetAncestor(hwnd, GA_ROOT) == hwnd
+    } {
         return false;
     }
     let mut pid: u32 = 0;
@@ -360,7 +733,23 @@ fn is_eligible_drag_window(hwnd: HWND) -> bool {
     }
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-    (style & WS_THICKFRAME.0) != 0 && (ex_style & WS_EX_TOOLWINDOW.0) == 0
+    if (style & WS_THICKFRAME.0) == 0
+        || (ex_style & WS_EX_TOOLWINDOW.0) != 0
+        || unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok()
+    {
+        return false;
+    }
+    let mut cloaked = 0u32;
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked == 0
+    }
 }
 
 fn window_visible_bounds(hwnd: HWND) -> Option<Rect> {
@@ -405,17 +794,22 @@ fn read_window_title(hwnd: HWND) -> String {
     }
 }
 
-fn monitor_work_and_dpi(pt: POINT) -> (Rect, u32) {
-    let hmon: HMONITOR = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+fn monitor_work_and_dpi(pt: POINT) -> Option<(HMONITOR, Rect, u32)> {
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) };
+    if hmon.0.is_null() {
+        return None;
+    }
     let mut mi = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    let work = if unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
-        rect_to_protocol(mi.rcWork)
-    } else {
-        Rect::new(0, 0, 1920, 1040)
-    };
+    if !unsafe { GetMonitorInfoW(hmon, &mut mi).as_bool() } {
+        return None;
+    }
+    let work = rect_to_protocol(mi.rcWork);
+    if !work.contains(Point::new(pt.x, pt.y)) {
+        return None;
+    }
     let mut dpi_x: u32 = 96;
     let mut dpi_y: u32 = 96;
     let dpi = if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
@@ -426,7 +820,7 @@ fn monitor_work_and_dpi(pt: POINT) -> (Rect, u32) {
     } else {
         96
     };
-    (work, dpi)
+    Some((hmon, work, dpi))
 }
 
 unsafe extern "system" fn drag_win_event_proc(
@@ -457,21 +851,96 @@ unsafe extern "system" fn drag_win_event_proc(
 }
 
 unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
+    let msg = wparam.0 as u32;
+    let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+    if code >= 0 && (down || matches!(msg, WM_KEYUP | WM_SYSKEYUP)) {
         let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        if (kb.flags.0 & LLKHF_INJECTED.0) == 0 && kb.vkCode == VK_ESCAPE.0 as u32 {
-            ESCAPE_SEEN.store(true, Ordering::Release);
+        if !kb.flags.contains(LLKHF_INJECTED) && route_keyboard(kb, down) {
+            return LRESULT(1);
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+fn route_keyboard(kb: &KBDLLHOOKSTRUCT, down: bool) -> bool {
+    let vk = kb.vkCode;
+    if down && vk == VK_ESCAPE.0 as u32 {
+        HOOKS.with_borrow_mut(HookState::cancel);
+        return false;
+    }
+    if down && vk == VK_PROCESSKEY.0 as u32 {
+        HOOKS.with_borrow_mut(HookState::suspend);
+        return false;
+    }
+    if digit(vk).is_none() && !matches!(kb.scanCode, 0x4b..=0x4d | 0x4f..=0x51) {
+        return false;
+    }
+    let mut pt = POINT::default();
+    let shortcuts = HOOKS
+        .with_borrow(|h| h.target)
+        .filter(|_| down && unsafe { GetCursorPos(&mut pt) }.is_ok())
+        .map_or(TemplateShortcuts::Hover, |t| t.shortcuts_at(pt));
+    let was_down = down && key_down(vk as i32);
+    HOOKS.with_borrow_mut(|h| {
+        let action = h.input.key(kb, down, was_down, shortcuts);
+        if !down && action == TemplateAction::Consume && h.input.captured == 0 {
+            wake_drag();
+        }
+        h.route(action)
+    })
+}
+
 unsafe extern "system" fn ll_mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 {
-        let msg = wparam.0 as u32;
-        if msg == WM_LBUTTONUP || msg == WM_RBUTTONUP {
-            PRIMARY_RELEASE_SEEN.store(true, Ordering::Release);
+    let msg = wparam.0 as u32;
+    if code >= 0
+        && matches!(
+            msg,
+            WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+        )
+    {
+        let mouse = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if mouse.flags & LLMHF_INJECTED == 0 && route_mouse(msg, mouse) {
+            return LRESULT(1);
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+fn route_mouse(msg: u32, mouse: &MSLLHOOKSTRUCT) -> bool {
+    let target = HOOKS.with_borrow(|h| h.target);
+    if matches!(msg, WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+        let Some(target) = target else { return false };
+        let shortcuts = target.shortcuts_at(mouse.pt);
+        let delta = (mouse.mouseData >> 16) as i16 as i32;
+        let delta = if msg == WM_MOUSEWHEEL { -delta } else { delta };
+        return HOOKS.with_borrow_mut(|h| {
+            let current = h.pending.unwrap_or(target.template);
+            let action = h.input.scroll(delta, current, shortcuts);
+            h.route(action)
+        });
+    }
+    let physical = if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) {
+        PhysicalMouseButton::Left
+    } else {
+        PhysicalMouseButton::Right
+    };
+    let primary =
+        map_physical_button(physical, mouse_buttons_swapped()) == LogicalMouseButton::Primary;
+    let release = primary
+        && matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP)
+        && target.is_some_and(|t| t.accepts(mouse.pt));
+    HOOKS.with_borrow_mut(|h| {
+        if release {
+            h.release = Some((Point::new(mouse.pt.x, mouse.pt.y), Instant::now()));
+            h.target = None;
+        } else {
+            h.cancel();
+        }
+    });
+    false
 }

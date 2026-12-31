@@ -1,11 +1,12 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::mem::size_of;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
-use paneset_protocol::{DisplayId, WindowId};
+use paneset_protocol::{Command, DisplayId, StagePhase, StageStatus, WindowId};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -41,9 +42,16 @@ use crate::hotkeys::HotkeyManager;
 use crate::hud_overview::{HudAction, OverviewHud, WM_APP_HUD_ACTION};
 use crate::ipc_client::IpcError;
 use crate::layout_box::drag_zone_label;
+use crate::live_group_chrome::{
+    LiveGroupAction, LiveGroupChrome, TIMER_LIVEGROUP_LIVENESS, TIMER_LIVEGROUP_PULSE,
+    WM_APP_LIVEGROUP_ACTION, WM_APP_LIVEGROUP_SYNC,
+};
 use crate::settings::{AppSettings, HotkeySlot, default_settings_path, startup};
 use crate::settings_window::{SettingsWindow, WM_APP_SETTINGS_CHANGED};
-use crate::state::{HudNotice, NoticeSeverity, Surface1State, TrayPopoverState};
+use crate::state::{HudNotice, NoticeSeverity, Surface1State, TrayPopoverState, WindowScope};
+use crate::sync_scroll::{
+    SyncScrollHook, TIMER_SYNC_SCROLL_FLUSH, WM_APP_SYNC_SCROLL, unpack_wheel_event,
+};
 use crate::theme::ThemeMode;
 use crate::tray_popover::{PopoverCommand, TrayPopover, WM_APP_POPOVER_ACTION, rect_center};
 use crate::undo_toast::{UndoToast, WM_APP_TOAST_UNDO};
@@ -57,12 +65,33 @@ pub const WM_APP_OPEN_SETTINGS: u32 = 0x8000 + 0x54;
 
 const TRAY_ICON_ID: u32 = 1;
 
+const MENU_SELECT_SCREEN: usize = 1006;
 const MENU_OPEN_HUD: usize = 1001;
 const MENU_MRU_2: usize = 1002;
 const MENU_SCREEN_ALL: usize = 1003;
 const MENU_UNDO: usize = 1004;
 const MENU_SETTINGS: usize = 1005;
 const MENU_QUIT: usize = 1009;
+
+fn append_shortcuts(
+    menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    config: &crate::settings::HotkeyConfig,
+    conflicts: &[crate::state::HotkeyConflict],
+) {
+    for (id, title, slot) in [
+        (MENU_OPEN_HUD, "打开窗口总览", HotkeySlot::ToggleHud),
+        (MENU_SELECT_SCREEN, "本屏选窗", HotkeySlot::SelectScreen),
+        (MENU_MRU_2, "最近两窗并排", HotkeySlot::ArrangeMru2),
+        (MENU_SCREEN_ALL, "排布当前屏幕", HotkeySlot::ArrangeScreen),
+        (MENU_UNDO, "撤销上次排布", HotkeySlot::Undo),
+    ] {
+        let shortcut = crate::hotkeys::shortcut_label(config, conflicts, slot);
+        let text = windows::core::HSTRING::from(format!("{title}\t{shortcut}"));
+        unsafe {
+            let _ = AppendMenuW(menu, MF_STRING, id, &text);
+        }
+    }
+}
 
 pub struct AppOptions {
     pub socket_path: Option<PathBuf>,
@@ -74,8 +103,18 @@ pub struct AppOptions {
 impl Default for AppOptions {
     fn default() -> Self {
         Self {
-            socket_path: std::env::var_os("PANESET_IPC_SOCKET").map(PathBuf::from),
-            state_dir: std::env::var_os("PANESET_STATE_DIR").map(PathBuf::from),
+            socket_path: std::env::var_os("PANESET_IPC_SOCKET")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    cfg!(feature = "paper-preview")
+                        .then(|| PathBuf::from(r"\\.\pipe\paneset-paper-preview-v1"))
+                }),
+            state_dir: std::env::var_os("PANESET_STATE_DIR")
+                .map(PathBuf::from)
+                .or_else(|| {
+                    cfg!(feature = "paper-preview")
+                        .then(|| crate::settings::preview_directory().join("v2"))
+                }),
             mutex_name: std::env::var("PANESET_SINGLE_INSTANCE_MUTEX").ok(),
             settings_path: None,
         }
@@ -94,6 +133,22 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     let _single_instance = match SingleInstanceGuard::acquire(mutex_name) {
         Ok(guard) => guard,
         Err(DaemonHostError::AlreadyRunning) => {
+            if cfg!(feature = "paper-preview") {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    MB_ICONINFORMATION, MB_OK, MessageBoxW,
+                };
+                unsafe {
+                    MessageBoxW(
+                        None,
+                        w!(
+                            "PaneSet 正在运行。要试用完整预览版，请先从托盘退出当前客户端。也可以直接打开示例预览。"
+                        ),
+                        w!("PaneSet · 独立预览版"),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+                return Ok(());
+            }
             if let Ok(existing) = unsafe { FindWindowW(HOST_WINDOW_CLASS, None) }
                 && !existing.0.is_null()
             {
@@ -108,10 +163,11 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
 
     let settings_path = options.settings_path.unwrap_or_else(default_settings_path);
     let (mut settings, settings_warn) = AppSettings::load_or_default(&settings_path);
-    if let Some(msg) = settings_warn {
+    if let Some(msg) = &settings_warn {
         tracing::warn!("{msg}");
     }
-    settings.launch_at_startup = startup::is_enabled(startup::DEFAULT_RUN_VALUE);
+    settings.launch_at_startup =
+        !cfg!(feature = "paper-preview") && startup::is_enabled(startup::DEFAULT_RUN_VALUE);
 
     let daemon = DaemonHost::connect_or_spawn(options.socket_path, options.state_dir)
         .map_err(|e| e.to_string())?;
@@ -155,6 +211,7 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     let tray_added = register_tray_icon(hwnd, tray_icon, NIM_ADD);
     let hotkeys = HotkeyManager::register_from_config(hwnd, &settings.hotkeys);
     let hud_actions = Rc::new(RefCell::new(VecDeque::new()));
+    graphics.set_transparency(settings.transparency);
     let hud = OverviewHud::create(hwnd, Rc::clone(&graphics), Rc::clone(&hud_actions), theme)
         .map_err(|e| format!("OverviewHud init failed: {e}"))?;
     let popover = TrayPopover::create(hwnd, Rc::clone(&graphics), theme)
@@ -173,6 +230,18 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     .map_err(|e| format!("DragMonitor init failed: {e}"))?;
     let undo_toast = UndoToast::create(hwnd, Rc::clone(&graphics), theme)
         .map_err(|e| format!("UndoToast init failed: {e}"))?;
+    let live_group_actions = Rc::new(RefCell::new(VecDeque::new()));
+    let live_group_chrome = LiveGroupChrome::create(
+        hwnd,
+        Rc::clone(&graphics),
+        Rc::clone(&live_group_actions),
+        theme,
+    )
+    .map_err(|e| format!("LiveGroupChrome init failed: {e}"))?;
+    let sync_scroll = SyncScrollHook::new(hwnd);
+    if let Err(err) = hud.warm_up() {
+        tracing::debug!("HUD warm-up skipped: {err}");
+    }
     graphics.trim();
 
     tracing::info!(
@@ -183,6 +252,7 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     );
 
     let app_state = Box::new(RefCell::new(HostApp {
+        graphics,
         hwnd,
         taskbar_created_msg,
         daemon,
@@ -193,18 +263,27 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
         settings_window,
         drag_monitor,
         undo_toast,
+        live_group_chrome,
+        live_group_actions,
+        sync_scroll,
         settings,
         settings_path,
         tray_icon,
         tray_added,
         theme,
-        last_notice: None,
+        last_notice: settings_warn.map(|text| HudNotice {
+            severity: NoticeSeverity::Warning,
+            text,
+        }),
+        output: None,
     }));
     let state_ptr = (&*app_state as *const RefCell<HostApp>) as isize;
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr);
     }
 
+    let _ = app_state.borrow_mut().route_stage();
+    paneset_platform::windows::release_startup_memory();
     let mut msg = MSG::default();
     unsafe {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -225,6 +304,7 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
 }
 
 struct HostApp {
+    graphics: Rc<GraphicsContext>,
     hwnd: HWND,
     taskbar_created_msg: u32,
     daemon: DaemonHost,
@@ -235,12 +315,16 @@ struct HostApp {
     settings_window: SettingsWindow,
     drag_monitor: DragMonitor,
     undo_toast: UndoToast,
+    live_group_chrome: LiveGroupChrome,
+    live_group_actions: Rc<RefCell<VecDeque<LiveGroupAction>>>,
+    sync_scroll: SyncScrollHook,
     settings: AppSettings,
     settings_path: PathBuf,
     tray_icon: HICON,
     tray_added: bool,
     theme: ThemeMode,
     last_notice: Option<HudNotice>,
+    output: Option<crate::stage_output::Output>,
 }
 
 impl HostApp {
@@ -274,12 +358,14 @@ impl HostApp {
         }
     }
 
-    fn toggle_hud(&mut self) {
+    fn toggle_hud(&mut self, scope: WindowScope) {
         if self.hud.is_visible() {
-            self.hud.hide();
+            if !self.hud.switch_scope(scope) {
+                self.hud.hide();
+            }
             return;
         }
-        self.summon_hud();
+        self.summon_hud(scope);
     }
 
     fn show_or_focus_hud(&mut self) {
@@ -287,26 +373,191 @@ impl HostApp {
             self.hud.focus();
             return;
         }
-        self.summon_hud();
+        self.summon_hud(WindowScope::AllScreens);
     }
 
-    fn summon_hud(&mut self) {
+    fn stage_status(&mut self) -> Result<StageStatus, IpcError> {
+        self.call_daemon(|client| crate::stage::request(client, Command::StageStatus))
+    }
+
+    fn route_stage(&mut self) -> ControlFlow<(), Option<StageStatus>> {
+        if !crate::daemon_host::stage_enabled() {
+            return ControlFlow::Continue(None);
+        }
+        match self.stage_status() {
+            Ok(status) if status.phase == StagePhase::Idle => ControlFlow::Continue(Some(status)),
+            Ok(status) => {
+                self.show_stage(status, None);
+                ControlFlow::Break(())
+            }
+            Err(error) => {
+                tracing::warn!("无法确认演示状态，暂停打开普通面板: {error}");
+                if self.hud.stage_controls() {
+                    self.hud.update_stage(
+                        None,
+                        Some(HudNotice {
+                            severity: NoticeSeverity::Warning,
+                            text: "无法确认演示状态，请暂停共享".into(),
+                        }),
+                    );
+                }
+                ControlFlow::Break(())
+            }
+        }
+    }
+
+    fn show_stage(&mut self, status: StageStatus, notice: Option<HudNotice>) {
+        if self.settings_window.is_visible() {
+            self.settings_window.hide();
+        }
+        if self.hud.stage_controls() {
+            self.hud.update_stage(Some(status), notice);
+            self.hud.focus();
+            return;
+        }
+        self.hud.hide();
+        self.popover.hide();
+        self.undo_toast.hide();
+        let _ = self.drag_monitor.on_move_size_end(HWND::default());
+        let started = Instant::now();
+        let displays = self.daemon.client().list_displays().unwrap_or_default();
+        let mut state = Surface1State::new(
+            displays,
+            vec![],
+            None,
+            cursor_display_id(),
+            vec![],
+            self.settings.default_layout,
+        );
+        state.stage_output_active = self.output.is_some();
+        state.stage = Some(status);
+        state.notice = notice;
+        self.hud.show(state, started);
+    }
+
+    fn output_notice(&self, error: Option<&str>) {
+        if self.hud.stage_controls() {
+            self.hud.set_output_active(
+                self.output.is_some(),
+                error.map(|text| HudNotice {
+                    severity: NoticeSeverity::Warning,
+                    text: text.into(),
+                }),
+            );
+        }
+    }
+
+    fn toggle_output(&mut self) {
+        if self.output.take().is_some() {
+            self.output_notice(None);
+            return;
+        }
+        let Ok(status) = self.stage_status() else {
+            self.output_notice(Some("无法确认放行列表"));
+            return;
+        };
+        match crate::stage_output::Output::new(self.hwnd, &status) {
+            Ok(output) => {
+                self.output = Some(output);
+                self.output_notice(None);
+            }
+            Err(e) => {
+                tracing::warn!("输出创建失败 {e:?}");
+                self.output_notice(Some("无法创建演示输出，请勿共享桌面"));
+            }
+        }
+    }
+
+    fn render_output(&mut self) {
+        let Some(mut output) = self.output.take() else {
+            return;
+        };
+        if !output.visible() {
+            self.output_notice(None);
+            return;
+        }
+        if output.checked.elapsed() >= std::time::Duration::from_millis(250)
+            && !self.stage_status().is_ok_and(|s| output.sync(&s).is_ok())
+        {
+            self.output_notice(Some("演示输出已停止，请检查放行列表"));
+            return;
+        }
+        if let Err(e) = output.draw() {
+            tracing::warn!("演示输出停止 {e:?}");
+            self.output_notice(Some("捕获失败，演示输出已关闭"));
+            return;
+        }
+        self.output = Some(output);
+    }
+
+    fn handle_stage(&mut self, command: Command) {
+        if command == Command::StageExit && self.output.take().is_some() {
+            self.output_notice(None);
+        }
+        let refresh = command == Command::StageStatus;
+        if refresh && !self.hud.stage_controls() {
+            return;
+        }
+        let result = if refresh {
+            self.stage_status()
+        } else {
+            crate::stage::request(self.daemon.client(), command)
+        };
+        match result {
+            Ok(status) if status.phase == StagePhase::Idle => self.hud.hide(),
+            Ok(status) if refresh => self.hud.refresh_stage(status),
+            Ok(status) if self.hud.stage_controls() => self.hud.update_stage(Some(status), None),
+            Ok(status) => self.show_stage(status, None),
+            Err(err) => {
+                let notice = Some(HudNotice {
+                    severity: if refresh {
+                        NoticeSeverity::Warning
+                    } else {
+                        NoticeSeverity::Error
+                    },
+                    text: err.to_string(),
+                });
+                if !refresh && let Ok(status) = self.stage_status() {
+                    if status.phase != StagePhase::Idle {
+                        self.show_stage(status, notice);
+                        return;
+                    }
+                    if self.hud.stage_controls() {
+                        self.hud.hide();
+                        return;
+                    }
+                }
+                self.hud.update_stage(None, notice);
+            }
+        }
+    }
+
+    fn summon_hud(&mut self, scope: WindowScope) {
         let started = Instant::now();
         self.popover.hide();
 
+        let ControlFlow::Continue(stage) = self.route_stage() else {
+            return;
+        };
         let fg_hwnd = unsafe { GetForegroundWindow() };
+        let lg_hwnds = self.live_group_chrome.owned_hwnds();
         let fg_id = (!fg_hwnd.0.is_null()
             && fg_hwnd != self.hwnd
             && fg_hwnd != self.hud.hwnd()
             && fg_hwnd != self.popover.hwnd()
             && fg_hwnd != self.settings_window.hwnd()
             && fg_hwnd != self.drag_monitor.overlay().hwnd()
-            && fg_hwnd != self.undo_toast.hwnd())
+            && fg_hwnd != self.undo_toast.hwnd()
+            && !lg_hwnds.contains(&fg_hwnd))
         .then_some(WindowId(fg_hwnd.0 as usize as u64));
 
         let fallback_display = cursor_display_id();
-        let displays = match self.call_daemon(|c| c.list_displays()) {
-            Ok(d) => d,
+        let paneset_protocol::Overview {
+            displays,
+            windows,
+            snapshots,
+        } = match self.call_daemon(|c| c.overview()) {
+            Ok(view) => view,
             Err(err) => {
                 self.last_notice = Some(HudNotice {
                     severity: NoticeSeverity::Error,
@@ -318,20 +569,6 @@ impl HostApp {
                 return;
             }
         };
-        let windows = match self.call_daemon(|c| c.list_windows(None, true)) {
-            Ok(w) => w,
-            Err(err) => {
-                self.last_notice = Some(HudNotice {
-                    severity: NoticeSeverity::Error,
-                    text: err.to_string(),
-                });
-                let anchor = tray_icon_anchor(self.hwnd);
-                let state = self.build_popover_state();
-                self.popover.show(state, anchor);
-                return;
-            }
-        };
-        let snapshots = self.call_daemon(|c| c.list_snapshots()).unwrap_or_default();
 
         let mut state = Surface1State::new(
             displays,
@@ -341,15 +578,22 @@ impl HostApp {
             snapshots,
             self.settings.default_layout,
         );
+        state.set_scope(scope);
+        state.stage = stage;
         state.gap_px = self.settings.gap_px;
-        state.undo_shortcut = self.settings.hotkeys.undo.display_label();
+        state.create_live_group = self.settings.default_live_group;
+        state.undo_shortcut = self.undo_shortcut();
         self.hud.show(state, started);
     }
 
     fn open_settings(&mut self) {
+        if self.route_stage().is_break() {
+            return;
+        }
         self.hud.hide();
         self.popover.hide();
-        self.settings.launch_at_startup = startup::is_enabled(startup::DEFAULT_RUN_VALUE);
+        self.settings.launch_at_startup =
+            !cfg!(feature = "paper-preview") && startup::is_enabled(startup::DEFAULT_RUN_VALUE);
         let status = self.call_daemon(|c| c.status()).ok();
         self.settings_window.show(
             self.settings.clone(),
@@ -361,11 +605,13 @@ impl HostApp {
     fn apply_settings_from_window(&mut self) {
         let prev = self.settings.clone();
         let mut next = self.settings_window.current_settings();
-        next.sanitize();
+        let mut feedback = next.sanitize();
 
-        let mut feedback: Option<String> = None;
-
-        if next.launch_at_startup != prev.launch_at_startup
+        if cfg!(feature = "paper-preview") {
+            next.launch_at_startup = false;
+        }
+        if !cfg!(feature = "paper-preview")
+            && next.launch_at_startup != prev.launch_at_startup
             && let Ok(exe) = std::env::current_exe()
         {
             match startup::set_enabled(startup::DEFAULT_RUN_VALUE, &exe, next.launch_at_startup) {
@@ -391,13 +637,9 @@ impl HostApp {
             .update_config(next.drag_enabled, next.drag_modifier, next.gap_px);
 
         let resolved_theme = next.theme.resolve(query_system_theme());
-        if resolved_theme != self.theme {
-            self.theme = resolved_theme;
-            self.popover.set_theme(resolved_theme);
-            self.hud.set_theme(resolved_theme);
-            self.settings_window.set_theme(resolved_theme);
-            self.drag_monitor.set_theme(resolved_theme);
-            self.undo_toast.set_theme(resolved_theme);
+        if resolved_theme != self.theme || next.transparency != prev.transparency {
+            self.graphics.set_transparency(next.transparency);
+            self.refresh_appearance(resolved_theme);
         }
 
         if let Err(err) = next.save_atomic(&self.settings_path) {
@@ -415,6 +657,9 @@ impl HostApp {
     }
 
     fn toggle_popover(&mut self) {
+        if self.route_stage().is_break() {
+            return;
+        }
         if self.popover.is_visible() {
             self.popover.hide();
             return;
@@ -426,48 +671,87 @@ impl HostApp {
     }
 
     fn refresh_popover(&mut self) {
+        if self.route_stage().is_break() {
+            return;
+        }
         let anchor = tray_icon_anchor(self.hwnd);
         let state = self.build_popover_state();
         self.popover.show(state, anchor);
     }
 
-    fn drain_hud_actions(&mut self) {
-        let actions: Vec<HudAction> = self.hud_actions.borrow_mut().drain(..).collect();
+    fn sync_scroll_with_group(&mut self, group: Option<&paneset_protocol::LiveGroupInfo>) {
+        if let Some(g) = group.filter(|g| g.sync_scroll && g.sync_scroll_eligible) {
+            let wins = self
+                .call_daemon(|c| c.list_windows(None, false))
+                .unwrap_or_default();
+            self.sync_scroll.sync(Some(g), &wins);
+        } else {
+            self.sync_scroll.deactivate();
+        }
+    }
+
+    fn sync_live_group_from_daemon(&mut self) {
+        match self.call_daemon(|c| c.live_group_get()) {
+            Ok(group) => {
+                self.sync_scroll_with_group(group.as_ref());
+                self.live_group_chrome.sync(group);
+                self.live_group_chrome.anchor_above_leader();
+            }
+            Err(_) => {
+                self.sync_scroll.deactivate();
+                self.live_group_chrome.hide();
+            }
+        }
+    }
+
+    fn drain_live_group_actions(&mut self) {
+        let raw_actions: Vec<LiveGroupAction> =
+            self.live_group_actions.borrow_mut().drain(..).collect();
+        let mut actions: Vec<LiveGroupAction> = Vec::with_capacity(raw_actions.len());
+        for act in raw_actions {
+            if let LiveGroupAction::Resize {
+                seam_index,
+                ratio_bps,
+                commit: false,
+            } = act
+                && let Some(LiveGroupAction::Resize {
+                    seam_index: prev_seam,
+                    ratio_bps: prev_bps,
+                    commit: false,
+                }) = actions.last_mut()
+                && *prev_seam == seam_index
+            {
+                *prev_bps = ratio_bps;
+                continue;
+            }
+            actions.push(act);
+        }
+
         for action in actions {
             match action {
-                HudAction::CommitArrange {
-                    window_ids,
-                    display_id,
-                    kind,
-                    gap,
-                } => {
-                    match self
-                        .call_daemon(|c| c.arrange(window_ids.clone(), Some(display_id), kind, gap))
-                    {
-                        Ok(op) => {
-                            self.last_notice = Some(HudNotice {
-                                severity: if op.all_succeeded() {
-                                    NoticeSeverity::Info
-                                } else {
-                                    NoticeSeverity::Warning
-                                },
-                                text: op.notice,
-                            });
-                        }
-                        Err(err) => {
-                            self.last_notice = Some(HudNotice {
-                                severity: NoticeSeverity::Error,
-                                text: err.to_string(),
-                            });
+                LiveGroupAction::Resize {
+                    seam_index,
+                    ratio_bps,
+                    commit,
+                } => match self.call_daemon(|c| c.live_group_resize(seam_index, ratio_bps, commit))
+                {
+                    Ok((_, group)) => {
+                        if !commit && let Some(info) = group {
+                            self.live_group_chrome.sync_fast_resize(info);
+                        } else {
+                            self.live_group_chrome.sync(group);
                         }
                     }
-                }
-                HudAction::QuickMru {
-                    count,
-                    display_id,
-                    kind,
-                } => match self.call_daemon(|c| c.arrange_mru(count, display_id, kind)) {
-                    Ok(op) => {
+                    Err(err) => {
+                        self.last_notice = Some(HudNotice {
+                            severity: NoticeSeverity::Warning,
+                            text: err.to_string(),
+                        });
+                        self.sync_live_group_from_daemon();
+                    }
+                },
+                LiveGroupAction::Swap => match self.call_daemon(|c| c.live_group_swap()) {
+                    Ok((op, group)) => {
                         self.last_notice = Some(HudNotice {
                             severity: if op.all_succeeded() {
                                 NoticeSeverity::Info
@@ -476,23 +760,199 @@ impl HostApp {
                             },
                             text: op.notice,
                         });
+                        self.sync_scroll_with_group(group.as_ref());
+                        self.live_group_chrome.sync(group);
                     }
                     Err(err) => {
                         self.last_notice = Some(HudNotice {
                             severity: NoticeSeverity::Error,
                             text: err.to_string(),
                         });
+                        self.sync_live_group_from_daemon();
                     }
                 },
+                LiveGroupAction::Dissolve { restore } => {
+                    match self.call_daemon(|c| c.live_group_dissolve(restore)) {
+                        Ok((op, group)) => {
+                            self.last_notice = Some(HudNotice {
+                                severity: if op.all_succeeded() || op.outcomes.is_empty() {
+                                    NoticeSeverity::Info
+                                } else {
+                                    NoticeSeverity::Warning
+                                },
+                                text: op.notice,
+                            });
+                            self.sync_scroll.deactivate();
+                            self.live_group_chrome.sync(group);
+                        }
+                        Err(err) => {
+                            self.last_notice = Some(HudNotice {
+                                severity: NoticeSeverity::Error,
+                                text: err.to_string(),
+                            });
+                            self.sync_scroll.deactivate();
+                            self.live_group_chrome.hide();
+                        }
+                    }
+                }
+                LiveGroupAction::ToggleSyncScroll => {
+                    let current = self
+                        .live_group_chrome
+                        .active_group()
+                        .map(|g| g.sync_scroll)
+                        .unwrap_or(false);
+                    match self.call_daemon(|c| c.live_group_sync_scroll(!current)) {
+                        Ok(group) => {
+                            self.sync_scroll_with_group(group.as_ref());
+                            self.live_group_chrome.sync(group);
+                        }
+                        Err(err) => {
+                            self.last_notice = Some(HudNotice {
+                                severity: NoticeSeverity::Warning,
+                                text: err.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn drain_hud_actions(&mut self) {
+        let actions: Vec<HudAction> = self.hud_actions.borrow_mut().drain(..).collect();
+        for action in actions {
+            match action {
+                HudAction::Stage(command) => self.handle_stage(command),
+                HudAction::ToggleOutput => self.toggle_output(),
+                HudAction::CommitArrange {
+                    window_ids,
+                    display_id,
+                    kind,
+                    gap,
+                    create_live_group,
+                } => {
+                    if create_live_group {
+                        match self.call_daemon(|c| {
+                            c.live_group_create(window_ids.clone(), Some(display_id), kind, gap)
+                        }) {
+                            Ok((op, group)) => {
+                                self.last_notice = Some(HudNotice {
+                                    severity: if op.all_succeeded() {
+                                        NoticeSeverity::Info
+                                    } else {
+                                        NoticeSeverity::Warning
+                                    },
+                                    text: op.notice,
+                                });
+                                self.sync_scroll_with_group(group.as_ref());
+                                self.live_group_chrome.sync(group);
+                            }
+                            Err(err) => {
+                                self.last_notice = Some(HudNotice {
+                                    severity: NoticeSeverity::Error,
+                                    text: err.to_string(),
+                                });
+                            }
+                        }
+                    } else {
+                        match self.call_daemon(|c| {
+                            c.arrange(window_ids.clone(), Some(display_id), kind, gap)
+                        }) {
+                            Ok(op) => {
+                                self.last_notice = Some(HudNotice {
+                                    severity: if op.all_succeeded() {
+                                        NoticeSeverity::Info
+                                    } else {
+                                        NoticeSeverity::Warning
+                                    },
+                                    text: op.notice,
+                                });
+                            }
+                            Err(err) => {
+                                self.last_notice = Some(HudNotice {
+                                    severity: NoticeSeverity::Error,
+                                    text: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+                HudAction::QuickMru {
+                    count,
+                    display_id,
+                    kind,
+                    create_live_group,
+                } => {
+                    if create_live_group {
+                        let windows = self
+                            .call_daemon(|c| c.list_windows(display_id, false))
+                            .unwrap_or_default();
+                        let ids: Vec<WindowId> = windows
+                            .into_iter()
+                            .filter(|w| !w.elevated)
+                            .take(count)
+                            .map(|w| w.identity.id)
+                            .collect();
+                        if ids.len() >= 2 {
+                            let gap_px = self.settings.gap_px;
+                            match self.call_daemon(|c| {
+                                c.live_group_create(ids.clone(), display_id, kind, Some(gap_px))
+                            }) {
+                                Ok((op, group)) => {
+                                    self.last_notice = Some(HudNotice {
+                                        severity: if op.all_succeeded() {
+                                            NoticeSeverity::Info
+                                        } else {
+                                            NoticeSeverity::Warning
+                                        },
+                                        text: op.notice,
+                                    });
+                                    self.sync_scroll_with_group(group.as_ref());
+                                    self.live_group_chrome.sync(group);
+                                }
+                                Err(err) => {
+                                    self.last_notice = Some(HudNotice {
+                                        severity: NoticeSeverity::Error,
+                                        text: err.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    } else {
+                        let gap = Some(self.settings.gap_px);
+                        match self.call_daemon(|c| c.arrange_mru(count, display_id, kind, gap)) {
+                            Ok(op) => {
+                                self.last_notice = Some(HudNotice {
+                                    severity: if op.all_succeeded() {
+                                        NoticeSeverity::Info
+                                    } else {
+                                        NoticeSeverity::Warning
+                                    },
+                                    text: op.notice,
+                                });
+                            }
+                            Err(err) => {
+                                self.last_notice = Some(HudNotice {
+                                    severity: NoticeSeverity::Error,
+                                    text: err.to_string(),
+                                });
+                            }
+                        }
+                    }
+                }
+                HudAction::SetDefaultLiveGroup(enabled) => {
+                    self.settings.default_live_group = enabled;
+                    let _ = self.settings.save_atomic(&self.settings_path);
+                }
                 HudAction::UndoLatest => {
                     self.run_undo(1);
-                    if self.hud.is_visible() {
-                        let displays = self.call_daemon(|c| c.list_displays()).unwrap_or_default();
-                        let windows = self
-                            .call_daemon(|c| c.list_windows(None, true))
-                            .unwrap_or_default();
-                        let snapshots =
-                            self.call_daemon(|c| c.list_snapshots()).unwrap_or_default();
+                    if self.hud.is_visible()
+                        && let Ok(paneset_protocol::Overview {
+                            displays,
+                            windows,
+                            snapshots,
+                        }) = self.call_daemon(|c| c.overview())
+                    {
                         let notice = self.last_notice.clone().unwrap_or(HudNotice {
                             severity: NoticeSeverity::Info,
                             text: "已恢复上一步".into(),
@@ -510,7 +970,8 @@ impl HostApp {
 
     fn run_mru2(&mut self) {
         let layout = self.settings.default_layout;
-        match self.call_daemon(|c| c.arrange_mru(2, None, layout)) {
+        let gap = Some(self.settings.gap_px);
+        match self.call_daemon(|c| c.arrange_mru(2, None, layout, gap)) {
             Ok(op) => {
                 self.last_notice = Some(HudNotice {
                     severity: if op.all_succeeded() {
@@ -528,11 +989,16 @@ impl HostApp {
                 });
             }
         }
+        if self.live_group_chrome.is_active() {
+            self.sync_live_group_from_daemon();
+        }
     }
 
     fn run_arrange_screen(&mut self) {
         let layout = self.settings.default_layout;
-        match self.call_daemon(|c| c.arrange_screen(None, layout)) {
+        let gap = Some(self.settings.gap_px);
+        let fallback_display = cursor_display_id();
+        match self.call_daemon(|c| c.arrange_screen(None, layout, gap, fallback_display)) {
             Ok(op) => {
                 self.last_notice = Some(HudNotice {
                     severity: if op.all_succeeded() {
@@ -549,6 +1015,9 @@ impl HostApp {
                     text: err.to_string(),
                 });
             }
+        }
+        if self.live_group_chrome.is_active() {
+            self.sync_live_group_from_daemon();
         }
     }
 
@@ -583,12 +1052,8 @@ impl HostApp {
                     text: msg.clone(),
                 });
                 if op.all_succeeded() {
-                    self.undo_toast.show(
-                        req.work_area,
-                        req.dpi,
-                        msg,
-                        self.settings.hotkeys.undo.display_label(),
-                    );
+                    self.undo_toast
+                        .show(req.work_area, req.dpi, msg, self.undo_shortcut());
                 }
             }
             Err(err) => {
@@ -597,6 +1062,9 @@ impl HostApp {
                     text: err.to_string(),
                 });
             }
+        }
+        if self.live_group_chrome.is_active() {
+            self.sync_live_group_from_daemon();
         }
     }
 
@@ -619,34 +1087,30 @@ impl HostApp {
                 });
             }
         }
+        if self.live_group_chrome.is_active() {
+            self.sync_live_group_from_daemon();
+        }
+    }
+
+    fn undo_shortcut(&self) -> String {
+        crate::hotkeys::shortcut_label(
+            &self.settings.hotkeys,
+            self.hotkeys.conflicts(),
+            HotkeySlot::Undo,
+        )
     }
 
     fn show_native_context_menu(&mut self) {
+        if self.route_stage().is_break() {
+            return;
+        }
         self.popover.hide();
         self.hud.hide();
         let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
             return;
         };
         unsafe {
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                MENU_OPEN_HUD,
-                w!("打开窗口总览 HUD\tCtrl+Alt+Space"),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                MENU_MRU_2,
-                w!("MRU 并排最近 2 窗\tCtrl+Alt+2"),
-            );
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                MENU_SCREEN_ALL,
-                w!("本屏全部排布\tCtrl+Alt+1"),
-            );
-            let _ = AppendMenuW(menu, MF_STRING, MENU_UNDO, w!("撤销最近一步\tCtrl+Alt+Z"));
+            append_shortcuts(menu, &self.settings.hotkeys, self.hotkeys.conflicts());
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             let _ = AppendMenuW(
                 menu,
@@ -682,16 +1146,18 @@ impl HostApp {
         }
     }
 
+    fn refresh_appearance(&mut self, next_theme: ThemeMode) {
+        self.theme = next_theme;
+        self.popover.set_theme(next_theme);
+        self.hud.set_theme(next_theme);
+        self.settings_window.set_theme(next_theme);
+        self.drag_monitor.set_theme(next_theme);
+        self.undo_toast.set_theme(next_theme);
+        self.live_group_chrome.set_theme(next_theme);
+    }
     fn on_theme_change(&mut self) {
         let next_theme = self.settings.theme.resolve(query_system_theme());
-        if next_theme != self.theme {
-            self.theme = next_theme;
-            self.popover.set_theme(next_theme);
-            self.hud.set_theme(next_theme);
-            self.settings_window.set_theme(next_theme);
-            self.drag_monitor.set_theme(next_theme);
-            self.undo_toast.set_theme(next_theme);
-        }
+        self.refresh_appearance(next_theme);
         let next_icon = build_tray_icon();
         if !next_icon.0.is_null() {
             if !self.tray_icon.0.is_null() {
@@ -716,17 +1182,22 @@ impl HostApp {
         self.settings_window.hide();
         self.undo_toast.hide();
         self.drag_monitor.overlay().hide();
+        self.sync_scroll.deactivate();
+        self.live_group_chrome.hide();
         unsafe {
             PostQuitMessage(0);
         }
     }
 
     fn cleanup(&mut self) {
+        self.output = None;
         self.hud.hide();
         self.popover.hide();
         self.settings_window.hide();
         self.undo_toast.hide();
         self.drag_monitor.overlay().hide();
+        self.sync_scroll.deactivate();
+        self.live_group_chrome.hide();
         self.hotkeys.unregister_all();
         if self.tray_added {
             let _ = remove_tray_icon(self.hwnd);
@@ -821,12 +1292,23 @@ unsafe extern "system" fn host_wnd_proc(
 
         match msg {
             WM_HOTKEY => {
-                match HotkeySlot::from_id(wparam.0 as i32) {
-                    Some(HotkeySlot::ToggleHud) => app.toggle_hud(),
-                    Some(HotkeySlot::ArrangeMru2) => app.run_mru2(),
-                    Some(HotkeySlot::ArrangeScreen) => app.run_arrange_screen(),
-                    Some(HotkeySlot::Undo) => app.run_undo(1),
-                    None => {}
+                let Some(slot) = app.hotkeys.resolve(wparam.0 as i32, lparam.0 as u32) else {
+                    return LRESULT(0);
+                };
+                let combo = app.settings.hotkeys.binding(slot).combo;
+                let quick = matches!(slot, HotkeySlot::ArrangeMru2 | HotkeySlot::ArrangeScreen);
+                if app.drag_monitor.has_session()
+                    || app.settings_window.capture_hotkey(combo)
+                    || app.hud.handle_hotkey(combo, quick)
+                {
+                    return LRESULT(0);
+                }
+                match slot {
+                    HotkeySlot::ToggleHud => app.toggle_hud(WindowScope::AllScreens),
+                    HotkeySlot::SelectScreen => app.toggle_hud(WindowScope::TargetScreen),
+                    HotkeySlot::ArrangeMru2 => app.run_mru2(),
+                    HotkeySlot::ArrangeScreen => app.run_arrange_screen(),
+                    HotkeySlot::Undo => app.run_undo(1),
                 }
                 return LRESULT(0);
             }
@@ -842,7 +1324,9 @@ unsafe extern "system" fn host_wnd_proc(
             WM_APP_POPOVER_ACTION => {
                 let cmd = wparam.0;
                 if cmd == PopoverCommand::SummonHud as usize {
-                    app.summon_hud();
+                    app.summon_hud(WindowScope::AllScreens);
+                } else if cmd == PopoverCommand::SelectScreen as usize {
+                    app.summon_hud(WindowScope::TargetScreen);
                 } else if cmd == PopoverCommand::Mru2 as usize {
                     app.run_mru2();
                 } else if cmd == PopoverCommand::ArrangeScreen as usize {
@@ -870,8 +1354,14 @@ unsafe extern "system" fn host_wnd_proc(
                 return LRESULT(0);
             }
             WM_APP_DRAG_START => {
-                app.drag_monitor
-                    .on_move_size_start(HWND(wparam.0 as *mut core::ffi::c_void));
+                if !crate::daemon_host::stage_enabled()
+                    || app
+                        .stage_status()
+                        .is_ok_and(|s| s.phase == StagePhase::Idle)
+                {
+                    app.drag_monitor
+                        .on_move_size_start(HWND(wparam.0 as *mut core::ffi::c_void));
+                }
                 return LRESULT(0);
             }
             WM_APP_DRAG_END => {
@@ -884,10 +1374,40 @@ unsafe extern "system" fn host_wnd_proc(
                 return LRESULT(0);
             }
             WM_TIMER => {
+                if wparam.0 == crate::stage_output::TIMER {
+                    app.render_output();
+                    return LRESULT(0);
+                }
                 if wparam.0 == TIMER_DRAG_TICK {
                     app.drag_monitor.on_tick();
                     return LRESULT(0);
                 }
+                if wparam.0 == TIMER_LIVEGROUP_LIVENESS {
+                    app.sync_live_group_from_daemon();
+                    return LRESULT(0);
+                }
+                if wparam.0 == TIMER_LIVEGROUP_PULSE {
+                    app.live_group_chrome.end_sync_pulse();
+                    return LRESULT(0);
+                }
+                if wparam.0 == TIMER_SYNC_SCROLL_FLUSH {
+                    if app.sync_scroll.flush() {
+                        app.live_group_chrome.trigger_sync_pulse();
+                    }
+                    return LRESULT(0);
+                }
+            }
+            WM_APP_SYNC_SCROLL => {
+                app.sync_scroll.enqueue(unpack_wheel_event(wparam, lparam));
+                return LRESULT(0);
+            }
+            WM_APP_LIVEGROUP_SYNC => {
+                app.sync_live_group_from_daemon();
+                return LRESULT(0);
+            }
+            WM_APP_LIVEGROUP_ACTION => {
+                app.drain_live_group_actions();
+                return LRESULT(0);
             }
             WM_APP_TOAST_UNDO => {
                 app.run_undo(1);
@@ -895,8 +1415,9 @@ unsafe extern "system" fn host_wnd_proc(
             }
             WM_COMMAND => {
                 match wparam.0 & 0xFFFF {
-                    MENU_OPEN_HUD => app.summon_hud(),
+                    MENU_OPEN_HUD => app.summon_hud(WindowScope::AllScreens),
                     MENU_MRU_2 => app.run_mru2(),
+                    MENU_SELECT_SCREEN => app.summon_hud(WindowScope::TargetScreen),
                     MENU_SCREEN_ALL => app.run_arrange_screen(),
                     MENU_UNDO => app.run_undo(1),
                     MENU_SETTINGS => app.open_settings(),
@@ -930,4 +1451,61 @@ unsafe extern "system" fn host_wnd_proc(
     }
 
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{HotkeyCombo, HotkeyConfig};
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuStringW, MF_BYCOMMAND};
+
+    #[test]
+    fn native_menu_reads_saved_shortcuts_on_each_open() {
+        let mut config = HotkeyConfig::default();
+        config.summon.combo = HotkeyCombo::ctrl_alt(b'O' as u32);
+        config.mru2.combo = HotkeyCombo::ctrl_shift(b'2' as u32);
+        config.screen_all.enabled = false;
+        config.undo.combo = HotkeyCombo::ctrl_shift(b'Z' as u32);
+        for (bindings, expected) in [
+            (
+                HotkeyConfig::default(),
+                [
+                    "Ctrl+Alt+Space",
+                    "已禁用",
+                    "Ctrl+Alt+2",
+                    "Ctrl+Alt+1",
+                    "Ctrl+Alt+Z",
+                ],
+            ),
+            (
+                config,
+                [
+                    "Ctrl+Alt+O",
+                    "已禁用",
+                    "Ctrl+Shift+2",
+                    "已禁用",
+                    "Ctrl+Shift+Z",
+                ],
+            ),
+        ] {
+            let menu = unsafe { CreatePopupMenu() }.unwrap();
+            append_shortcuts(menu, &bindings, &[]);
+            let actual = [
+                MENU_OPEN_HUD,
+                MENU_SELECT_SCREEN,
+                MENU_MRU_2,
+                MENU_SCREEN_ALL,
+                MENU_UNDO,
+            ]
+            .map(|id| {
+                let mut buffer = [0u16; 128];
+                let len =
+                    unsafe { GetMenuStringW(menu, id as u32, Some(&mut buffer), MF_BYCOMMAND) };
+                let title = String::from_utf16(&buffer[..len as usize]).unwrap();
+                title.split_once('\t').unwrap().1.to_owned()
+            });
+            unsafe { DestroyMenu(menu) }.unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
 }

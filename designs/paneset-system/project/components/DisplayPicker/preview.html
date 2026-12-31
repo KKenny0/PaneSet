@@ -1,0 +1,9 @@
+<!-- @dsCard group="窗口" height=112 width=660 subtitle="目标显示器" -->
+<div class="ps-demo" data-part="DisplayPicker"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.DisplayPicker()];
+  document.querySelector('[data-part="DisplayPicker"]').append(...items);
+}
+</script>

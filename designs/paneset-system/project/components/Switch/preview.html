@@ -1,0 +1,9 @@
+<!-- @dsCard group="基础" height=88 width=660 subtitle="开关" -->
+<div class="ps-demo" data-part="Switch"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.Switch({label:'创建活组'}),P.Switch({label:'启用拖动投放',value:false,id:'drag'}),P.Switch({label:'同步滚动不可用',disabled:true,value:false,id:'sync'})];
+  document.querySelector('[data-part="Switch"]').append(...items);
+}
+</script>

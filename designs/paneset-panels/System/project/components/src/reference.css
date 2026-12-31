@@ -1,0 +1,14 @@
+
+.ps .ps-reference{width:min(100%,var(--preview-width));container-type:inline-size;margin-bottom:var(--rest-offset,0px)}
+.ps .ps-reference>.ps-surface{padding:clamp(var(--space-16),var(--pad-ratio),var(--space-22));border-radius:clamp(var(--radius-tray),4.5cqw,var(--radius-panel));justify-content:space-between;flex:0 0 auto}
+.ps .ps-reference .ps-stack{justify-content:space-between;gap:var(--space-12)}
+.ps .ps-reference .ps-tight{gap:var(--space-1)}
+.ps .ps-doc{font:var(--text-bodyMedium);letter-spacing:-.012em}
+.ps .ps-reference .ps-pane-primary{min-height:clamp(var(--space-128),47cqw,var(--space-192))}
+.ps .ps-reference .ps-pane-aux{min-height:clamp(var(--space-96),37cqw,var(--space-144))}
+.ps .ps-reference .ps-pane-foot{min-height:var(--space-128);gap:var(--space-8)}
+.ps .ps-actions{display:flex;align-items:center;gap:var(--space-4);flex-wrap:wrap;margin-top:auto;justify-content:space-between}
+.ps .ps-actions .ps-btn{padding-inline:var(--space-6);gap:var(--space-6)}
+.ps .ps-actions>.ps-btn:first-child{padding-left:0}.ps .ps-actions>.ps-btn:last-child{padding-right:0}
+.ps .ps-reference .ps-pull{opacity:0}.ps .ps-reference .ps-pull:focus-visible,.ps .ps-reference .ps-pull:hover,.ps .ps-reference .ps-pull[data-drag=yes]{opacity:1}
+@container(max-width:260px){.ps .ps-actions .ps-btn{font:var(--text-caption)}.ps .ps-actions .ps-icon{display:none}.ps .ps-reference .ps-pane-primary{min-height:var(--space-112)}.ps .ps-reference .ps-pane-aux{min-height:var(--space-80)}}

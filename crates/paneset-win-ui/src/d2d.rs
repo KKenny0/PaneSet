@@ -1,6 +1,10 @@
+#[cfg(feature = "paper-ui")]
+pub mod titles;
+#[cfg(feature = "paper-ui")]
+pub mod typography;
+
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::ptr;
 
 use paneset_protocol::{ArrangementKind, ZoneTemplate};
 use windows::Win32::Foundation::{HMODULE, HWND, RECT};
@@ -9,14 +13,15 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DASH_STYLE_DASH, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LINE_JOIN_ROUND, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES1, D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext,
     ID2D1Factory1, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
-    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
@@ -26,8 +31,7 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
@@ -46,26 +50,22 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
     IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
 };
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteObject, GetDC, ReleaseDC,
-};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::HIGHCONTRASTW;
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, HICON, ICONINFO, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
-};
+use windows::Win32::UI::WindowsAndMessaging::{HICON, SPI_GETHIGHCONTRAST, SystemParametersInfoW};
 use windows::core::{BOOL, Interface, PCSTR, PCWSTR, Result as WinResult, w};
 use windows_numerics::Vector2;
 
 use crate::layout_box::{DipRect, DpiScale};
 use crate::theme::{BackdropKind, Palette, Rgba, ThemeMode, backdrop_for_os_build};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextStyle {
+    Heading,
     Brand,
+    Search,
     Body,
     BodyMedium,
     BodySemiBold,
@@ -77,7 +77,17 @@ pub enum TextStyle {
     Badge,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl TextStyle {
+    pub fn shortcut(label: &str) -> Self {
+        if cfg!(feature = "paper-ui") && !label.is_ascii() {
+            Self::Caption
+        } else {
+            Self::MonoSmall
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TextAlign {
     Left,
     Center,
@@ -85,16 +95,20 @@ pub enum TextAlign {
 }
 
 pub struct GraphicsContext {
+    pub(crate) transparency: std::cell::Cell<Option<u8>>,
     _d3d_device: ID3D11Device,
     dxgi_device: IDXGIDevice,
     dxgi_factory: IDXGIFactory2,
     _d2d_factory: ID2D1Factory1,
     d2d_device: ID2D1Device,
     dashed_stroke: ID2D1StrokeStyle,
+    round_stroke: ID2D1StrokeStyle,
     dcomp_device: IDCompositionDevice,
     dwrite_factory: IDWriteFactory,
     tabular_typography: IDWriteTypography,
+    fmt_heading: IDWriteTextFormat,
     fmt_brand: IDWriteTextFormat,
+    fmt_search: IDWriteTextFormat,
     fmt_body: IDWriteTextFormat,
     fmt_body_medium: IDWriteTextFormat,
     fmt_body_semibold: IDWriteTextFormat,
@@ -108,7 +122,19 @@ pub struct GraphicsContext {
 
 impl GraphicsContext {
     pub fn new() -> WinResult<Self> {
-        let d3d_device = create_d3d11_device()?;
+        Self::with_drivers(&[D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP])
+    }
+
+    pub fn hardware() -> WinResult<Self> {
+        Self::with_drivers(&[D3D_DRIVER_TYPE_HARDWARE])
+    }
+
+    pub fn warp() -> WinResult<Self> {
+        Self::with_drivers(&[D3D_DRIVER_TYPE_WARP])
+    }
+
+    fn with_drivers(drivers: &[D3D_DRIVER_TYPE]) -> WinResult<Self> {
+        let d3d_device = create_d3d11_device(drivers)?;
         let dxgi_device: IDXGIDevice = d3d_device.cast()?;
         let dxgi_factory: IDXGIFactory2 =
             unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }?;
@@ -121,6 +147,14 @@ impl GraphicsContext {
         };
         let dashed_stroke: ID2D1StrokeStyle =
             unsafe { d2d_factory.CreateStrokeStyle(&dash_props, None) }?.into();
+        let round_props = D2D1_STROKE_STYLE_PROPERTIES1 {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            ..Default::default()
+        };
+        let round_stroke: ID2D1StrokeStyle =
+            unsafe { d2d_factory.CreateStrokeStyle(&round_props, None) }?.into();
         let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device) }?;
         let dwrite_factory: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }?;
@@ -133,101 +167,155 @@ impl GraphicsContext {
             })?;
         }
 
-        let ui_font = w!("Microsoft YaHei UI");
-        let mono_font = w!("Consolas");
+        #[cfg(not(feature = "paper-ui"))]
+        let ui_font = w!("Segoe UI");
+        #[cfg(not(feature = "paper-ui"))]
+        let mono_font = w!("Cascadia Mono");
+        #[cfg(not(feature = "paper-ui"))]
+        let format = {
+            use windows::Win32::Graphics::DirectWrite::{
+                DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            };
 
-        let fmt_brand = create_text_format(
-            &dwrite_factory,
-            ui_font,
-            DWRITE_FONT_WEIGHT_BOLD,
-            13.5,
-            true,
-        )?;
-        let fmt_body = create_text_format(
-            &dwrite_factory,
-            ui_font,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            12.5,
-            true,
-        )?;
-        let fmt_body_medium = create_text_format(
-            &dwrite_factory,
-            ui_font,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            12.5,
-            true,
-        )?;
-        let fmt_body_semibold = create_text_format(
-            &dwrite_factory,
-            ui_font,
-            DWRITE_FONT_WEIGHT_BOLD,
-            12.5,
-            true,
-        )?;
-        let fmt_small = create_text_format(
-            &dwrite_factory,
-            ui_font,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            11.5,
-            true,
-        )?;
-        let fmt_small_medium = create_text_format(
-            &dwrite_factory,
-            ui_font,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            11.5,
-            true,
-        )?;
-        let fmt_caption = create_text_format(
-            &dwrite_factory,
-            ui_font,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            10.2,
-            true,
-        )?;
-        let fmt_mono = create_text_format(
-            &dwrite_factory,
-            mono_font,
-            DWRITE_FONT_WEIGHT_NORMAL,
-            11.0,
-            true,
-        )?;
-        let fmt_mono_small = create_text_format(
-            &dwrite_factory,
-            mono_font,
-            DWRITE_FONT_WEIGHT_MEDIUM,
-            10.0,
-            true,
-        )?;
-        let fmt_badge = create_text_format(
-            &dwrite_factory,
-            ui_font,
-            DWRITE_FONT_WEIGHT_BOLD,
-            10.5,
-            true,
-        )?;
+            |style| match style {
+                TextStyle::Heading => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    18.0,
+                    true,
+                ),
+                TextStyle::Brand => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    18.0,
+                    true,
+                ),
+                TextStyle::Search => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    14.0,
+                    true,
+                ),
+                TextStyle::Body => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    14.0,
+                    true,
+                ),
+                TextStyle::BodyMedium => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    14.0,
+                    true,
+                ),
+                TextStyle::BodySemiBold => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    14.0,
+                    true,
+                ),
+                TextStyle::Small => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    13.0,
+                    true,
+                ),
+                TextStyle::SmallMedium => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    13.0,
+                    true,
+                ),
+                TextStyle::Caption => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    12.0,
+                    true,
+                ),
+                TextStyle::Mono => create_text_format(
+                    &dwrite_factory,
+                    mono_font,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    12.0,
+                    true,
+                ),
+                TextStyle::MonoSmall => create_text_format(
+                    &dwrite_factory,
+                    mono_font,
+                    DWRITE_FONT_WEIGHT_MEDIUM,
+                    12.0,
+                    true,
+                ),
+                TextStyle::Badge => create_text_format(
+                    &dwrite_factory,
+                    ui_font,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    11.0,
+                    true,
+                ),
+            }
+        };
+        #[cfg(feature = "paper-ui")]
+        let format = {
+            use crate::paper::{tokens, windows::typography};
+            use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT;
+            |style: TextStyle| -> WinResult<IDWriteTextFormat> {
+                let (family, size, _, weight) = typography(style);
+                let name = match family {
+                    "serif" => tokens::FONT_SERIF[0],
+                    "mono" => tokens::FONT_MONO[0],
+                    _ => tokens::FONT_SANS[1],
+                };
+                let family_name = windows::core::HSTRING::from(name);
+                create_text_format(
+                    &dwrite_factory,
+                    PCWSTR(family_name.as_ptr()),
+                    DWRITE_FONT_WEIGHT(i32::from(weight)),
+                    size,
+                    true,
+                )
+            }
+        };
 
         Ok(Self {
+            transparency: Default::default(),
             _d3d_device: d3d_device,
             dxgi_device,
             dxgi_factory,
             _d2d_factory: d2d_factory,
             d2d_device,
             dashed_stroke,
+            round_stroke,
             dcomp_device,
+            fmt_heading: format(TextStyle::Heading)?,
+            fmt_brand: format(TextStyle::Brand)?,
+            fmt_search: format(TextStyle::Search)?,
+            fmt_body: format(TextStyle::Body)?,
+            fmt_body_medium: format(TextStyle::BodyMedium)?,
+            fmt_body_semibold: format(TextStyle::BodySemiBold)?,
+            fmt_small: format(TextStyle::Small)?,
+            fmt_small_medium: format(TextStyle::SmallMedium)?,
+            fmt_caption: format(TextStyle::Caption)?,
+            fmt_mono: format(TextStyle::Mono)?,
+            fmt_mono_small: format(TextStyle::MonoSmall)?,
+            fmt_badge: format(TextStyle::Badge)?,
             dwrite_factory,
             tabular_typography,
-            fmt_brand,
-            fmt_body,
-            fmt_body_medium,
-            fmt_body_semibold,
-            fmt_small,
-            fmt_small_medium,
-            fmt_caption,
-            fmt_mono,
-            fmt_mono_small,
-            fmt_badge,
         })
+    }
+
+    pub fn set_transparency(&self, percent: Option<u8>) {
+        self.transparency.set(percent);
     }
 
     pub fn trim(&self) {
@@ -240,7 +328,9 @@ impl GraphicsContext {
 
     pub fn text_format(&self, style: TextStyle) -> &IDWriteTextFormat {
         match style {
+            TextStyle::Heading => &self.fmt_heading,
             TextStyle::Brand => &self.fmt_brand,
+            TextStyle::Search => &self.fmt_search,
             TextStyle::Body => &self.fmt_body,
             TextStyle::BodyMedium => &self.fmt_body_medium,
             TextStyle::BodySemiBold => &self.fmt_body_semibold,
@@ -277,12 +367,30 @@ impl GraphicsContext {
     }
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct LayoutKey {
+    label: String,
+    width: u32,
+    height: u32,
+    style: TextStyle,
+    align: TextAlign,
+    center: bool,
+    tabular: bool,
+}
+type Layouts = std::cell::RefCell<
+    std::collections::HashMap<LayoutKey, windows::Win32::Graphics::DirectWrite::IDWriteTextLayout>,
+>;
 pub struct DCompSurface {
+    layouts: Layouts,
+    motion: crate::motion::Motion,
+    icons: crate::icons::Cache,
     dc: ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
     swap_chain: IDXGISwapChain1,
-    _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    composition: Option<(IDCompositionTarget, IDCompositionVisual)>,
+    #[cfg(feature = "dwm-profile")]
+    pub(crate) submission_us: (u128, u128),
+    first_frame: bool,
     width_px: u32,
     height_px: u32,
     dpi: u32,
@@ -290,6 +398,25 @@ pub struct DCompSurface {
 
 impl DCompSurface {
     pub fn new(
+        ctx: &GraphicsContext,
+        hwnd: HWND,
+        width_px: u32,
+        height_px: u32,
+        dpi: u32,
+    ) -> WinResult<Self> {
+        let mut surface = Self::detached(ctx, hwnd, width_px, height_px, dpi)?;
+        let target = unsafe { ctx.dcomp_device.CreateTargetForHwnd(hwnd, true) }?;
+        let visual = unsafe { ctx.dcomp_device.CreateVisual() }?;
+        unsafe {
+            visual.SetContent(&surface.swap_chain)?;
+            target.SetRoot(&visual)?;
+        }
+        surface.composition = Some((target, visual));
+        surface.first_frame = true;
+        Ok(surface)
+    }
+
+    pub(crate) fn detached(
         ctx: &GraphicsContext,
         hwnd: HWND,
         width_px: u32,
@@ -319,14 +446,6 @@ impl DCompSurface {
                 .CreateSwapChainForComposition(&ctx.dxgi_device, &desc, None)
         }?;
 
-        let target = unsafe { ctx.dcomp_device.CreateTargetForHwnd(hwnd, true) }?;
-        let visual = unsafe { ctx.dcomp_device.CreateVisual() }?;
-        unsafe {
-            visual.SetContent(&swap_chain)?;
-            target.SetRoot(&visual)?;
-            ctx.dcomp_device.Commit()?;
-        }
-
         let dc = unsafe {
             ctx.d2d_device
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
@@ -344,11 +463,16 @@ impl DCompSurface {
         }?;
 
         let mut surface = Self {
+            layouts: Default::default(),
+            motion: crate::motion::Motion::new(hwnd),
+            icons: Default::default(),
             dc,
             brush,
             swap_chain,
-            _target: target,
-            _visual: visual,
+            composition: None,
+            #[cfg(feature = "dwm-profile")]
+            submission_us: (0, 0),
+            first_frame: false,
             width_px: w,
             height_px: h,
             dpi: dpi.max(48),
@@ -362,6 +486,11 @@ impl DCompSurface {
         let h = height_px.max(1);
         let d = dpi.max(48);
         if w == self.width_px && h == self.height_px && d == self.dpi {
+            return Ok(());
+        }
+        if w == self.width_px && h == self.height_px {
+            unsafe { self.dc.SetDpi(d as f32, d as f32) };
+            self.dpi = d;
             return Ok(());
         }
         self.width_px = w;
@@ -400,6 +529,15 @@ impl DCompSurface {
         Ok(())
     }
 
+    pub fn last_present_count(&self) -> Option<u32> {
+        unsafe { self.swap_chain.GetLastPresentCount() }.ok()
+    }
+
+    pub fn display_counters(&self) -> Option<(u32, u32)> {
+        let mut stats = windows::Win32::Graphics::Dxgi::DXGI_FRAME_STATISTICS::default();
+        unsafe { self.swap_chain.GetFrameStatistics(&mut stats) }.ok()?;
+        Some((stats.PresentCount, stats.PresentRefreshCount))
+    }
     pub fn bounds_dip(&self) -> DipRect {
         let scale = DpiScale::from_dpi(self.dpi);
         DipRect::new(
@@ -410,6 +548,39 @@ impl DCompSurface {
         )
     }
 
+    fn reveal(&self, ctx: &GraphicsContext) -> WinResult<()> {
+        unsafe {
+            let animation = ctx.dcomp_device.CreateAnimation()?;
+            let effect = ctx.dcomp_device.CreateEffectGroup()?;
+            let duration = 0.11_f32;
+            animation.AddCubic(
+                0.,
+                0.65,
+                1.05 / duration,
+                -1.05 / duration.powi(2),
+                0.35 / duration.powi(3),
+            )?;
+            animation.End(duration as f64, 1.)?;
+            effect.SetOpacity(&animation)?;
+            if let Some((_, visual)) = &self.composition {
+                visual.SetEffect(&effect)?;
+            }
+            Ok(())
+        }
+    }
+    pub fn render_panel<F: FnOnce(&mut FramePainter<'_>)>(
+        &mut self,
+        ctx: &GraphicsContext,
+        draw: F,
+    ) -> WinResult<()> {
+        if self.first_frame {
+            self.motion.begin();
+            if self.motion.enabled() {
+                let _ = self.reveal(ctx);
+            }
+        }
+        self.render(ctx, draw)
+    }
     pub fn render<F>(&mut self, ctx: &GraphicsContext, draw_fn: F) -> WinResult<()>
     where
         F: FnOnce(&mut FramePainter<'_>),
@@ -432,7 +603,20 @@ impl DCompSurface {
             }));
         }
 
+        if self.composition.is_some() {
+            self.motion.begin();
+        }
+        let profile = (self.first_frame && tracing::enabled!(tracing::Level::DEBUG))
+            .then(std::time::Instant::now);
+        let first_frame = self.first_frame;
         let mut painter = FramePainter {
+            profile,
+            layout_time: Default::default(),
+            icon_time: Default::default(),
+            layouts: &self.layouts,
+            opacity: 1.,
+            motion: &mut self.motion,
+            icons: &mut self.icons,
             dc: &self.dc,
             brush: &self.brush,
             ctx,
@@ -440,20 +624,58 @@ impl DCompSurface {
             bounds_dip: size_dip,
         };
         draw_fn(&mut painter);
+        let layout_time = painter.layout_time.get();
+        let icon_time = painter.icon_time;
+        if self.composition.is_some() {
+            self.motion.end();
+        }
 
-        unsafe {
-            self.dc.EndDraw(None, None)?;
-            self.swap_chain.Present(0, Default::default()).ok()?;
-            ctx.dcomp_device.Commit()?;
+        let submission_start =
+            profile.or_else(|| cfg!(feature = "dwm-profile").then(std::time::Instant::now));
+        let elapsed = || {
+            submission_start
+                .map(|t| t.elapsed().as_micros())
+                .unwrap_or_default()
+        };
+        let draw = elapsed();
+        unsafe { self.dc.EndDraw(None, None)? };
+        let end = elapsed();
+        unsafe { self.swap_chain.Present(0, Default::default()).ok()? };
+        let present = elapsed();
+        #[cfg(feature = "dwm-profile")]
+        {
+            self.submission_us = (end - draw, present - end);
+        }
+        if first_frame {
+            unsafe { ctx.dcomp_device.Commit()? };
+            self.first_frame = false;
+        }
+        if profile.is_some() {
+            tracing::debug!(
+                draw_us = draw,
+                layout_us = layout_time.as_micros(),
+                icon_us = icon_time.as_micros(),
+                end_draw_us = end - draw,
+                present_us = present - end,
+                commit_us = elapsed() - present,
+                "panel first frame"
+            );
         }
         Ok(())
     }
 }
 
 pub struct FramePainter<'a> {
+    profile: Option<std::time::Instant>,
+    layout_time: std::cell::Cell<std::time::Duration>,
+    icon_time: std::time::Duration,
+    layouts: &'a Layouts,
+    pub opacity: f32,
+    pub motion: &'a mut crate::motion::Motion,
+    icons: &'a mut crate::icons::Cache,
     dc: &'a ID2D1DeviceContext,
     brush: &'a ID2D1SolidColorBrush,
-    ctx: &'a GraphicsContext,
+    pub(crate) ctx: &'a GraphicsContext,
     pub scale: DpiScale,
     pub bounds_dip: DipRect,
 }
@@ -465,7 +687,7 @@ impl<'a> FramePainter<'a> {
                 r: color.r,
                 g: color.g,
                 b: color.b,
-                a: color.a,
+                a: color.a * self.opacity,
             });
         }
     }
@@ -628,46 +850,70 @@ impl<'a> FramePainter<'a> {
         if text.is_empty() || rect.is_empty() || spec.color.a <= 0.0 {
             return;
         }
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let format = self.ctx.text_format(spec.style);
-        let Ok(layout) = (unsafe {
-            self.ctx.dwrite_factory.CreateTextLayout(
-                &wide,
-                format,
-                rect.w.max(1.0),
-                rect.h.max(1.0),
-            )
-        }) else {
-            return;
+        let key = LayoutKey {
+            label: text.to_owned(),
+            width: rect.w.to_bits(),
+            height: rect.h.to_bits(),
+            style: spec.style,
+            align: spec.align,
+            center: spec.v_center,
+            tabular: spec.tabular,
+        };
+        let mut cache = self.layouts.borrow_mut();
+        let layout = if let Some(layout) = cache.get(&key) {
+            layout
+        } else {
+            let started = self.profile.map(|_| std::time::Instant::now());
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let format = self.ctx.text_format(spec.style);
+            let Ok(layout) = (unsafe {
+                self.ctx.dwrite_factory.CreateTextLayout(
+                    &wide,
+                    format,
+                    rect.w.max(1.0),
+                    rect.h.max(1.0),
+                )
+            }) else {
+                return;
+            };
+            unsafe {
+                let _ = layout.SetTextAlignment(match spec.align {
+                    TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+                    TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+                    TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+                });
+                let _ = layout.SetParagraphAlignment(if spec.v_center {
+                    DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+                } else {
+                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+                });
+                let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                if spec.tabular {
+                    let _ = layout.SetTypography(
+                        &self.ctx.tabular_typography,
+                        DWRITE_TEXT_RANGE {
+                            startPosition: 0,
+                            length: wide.len() as u32,
+                        },
+                    );
+                }
+            }
+            if let Some(t) = started {
+                self.layout_time.set(self.layout_time.get() + t.elapsed());
+            }
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.entry(key).or_insert(layout)
         };
         unsafe {
-            let _ = layout.SetTextAlignment(match spec.align {
-                TextAlign::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
-                TextAlign::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
-                TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
-            });
-            let _ = layout.SetParagraphAlignment(if spec.v_center {
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER
-            } else {
-                DWRITE_PARAGRAPH_ALIGNMENT_NEAR
-            });
-            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            if spec.tabular {
-                let _ = layout.SetTypography(
-                    &self.ctx.tabular_typography,
-                    DWRITE_TEXT_RANGE {
-                        startPosition: 0,
-                        length: wide.len() as u32,
-                    },
-                );
-            }
             self.set_color(spec.color);
             self.dc.DrawTextLayout(
                 Vector2 {
                     x: rect.x,
                     y: rect.y,
                 },
-                &layout,
+                layout,
                 self.brush,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
@@ -678,8 +924,86 @@ impl<'a> FramePainter<'a> {
         self.ctx.measure_text_width(text, style, max_width)
     }
 
-    /// Draws the 1+2 optical geometric mark matching `designs/paneset-v2-ui/icons.jsx`.
-    pub fn draw_paneset_mark(&self, origin_x: f32, origin_y: f32, size: f32, color: Rgba) {
+    pub fn switch(&mut self, pal: &Palette, r: DipRect, on: bool, key: usize) {
+        use crate::layout_box::controls::SWITCH_INSET;
+        let diameter = r.h - 2. * SWITCH_INSET;
+        let knob = self.motion.rect(
+            crate::motion::Track::Toggle(key),
+            DipRect::new(
+                if on {
+                    r.right() - diameter - SWITCH_INSET
+                } else {
+                    r.x + SWITCH_INSET
+                },
+                r.y + SWITCH_INSET,
+                diameter,
+                diameter,
+            ),
+        );
+        let t = ((knob.x - r.x - SWITCH_INSET) / (r.w - r.h).max(1.)).clamp(0., 1.);
+        #[cfg(not(feature = "paper-ui"))]
+        let (track, thumb) = (
+            pal.ink_secondary.with_alpha(0.58).mix(pal.accent, t),
+            Rgba::from_hex(0xffffff, 1.),
+        );
+        #[cfg(feature = "paper-ui")]
+        let (track, thumb) = {
+            use crate::paper::{tokens, windows::rgba};
+            let color = |pair| rgba(pair, pal.mode);
+            (
+                color(tokens::BORDER).mix(color(tokens::SWITCH_TRACK), t),
+                color(tokens::SURFACE).mix(color(tokens::SWITCH_KNOB), t),
+            )
+        };
+        self.fill_rounded_rect(r, r.h / 2., track);
+        self.fill_rounded_rect(knob, diameter / 2., thumb);
+    }
+    fn bitmap_icon(&mut self, id: u64, rect: DipRect) -> bool {
+        let Some(bitmap) = self.icons.entry(id).or_insert_with(|| {
+            let started = self.profile.map(|_| std::time::Instant::now());
+            let bitmap = crate::icons::bitmap(self.dc, id);
+            if let Some(t) = started {
+                self.icon_time += t.elapsed();
+            }
+            bitmap
+        }) else {
+            return false;
+        };
+        unsafe {
+            self.dc.DrawBitmap(
+                &*bitmap,
+                Some(&to_d2d_rect(rect)),
+                self.opacity,
+                windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
+                None,
+                None,
+            );
+        }
+        true
+    }
+    pub fn app_icon(&mut self, id: u64, name: &str, r: DipRect, pal: &Palette) {
+        if self.bitmap_icon(id, r) {
+            return;
+        }
+        self.fill_rounded_rect(r, r.w * 0.28, pal.accent_soft);
+        self.draw_text(
+            &name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string(),
+            r,
+            TextStyle::SmallMedium,
+            pal.accent,
+            TextAlign::Center,
+            true,
+        );
+    }
+    pub fn draw_paneset_mark(&mut self, origin_x: f32, origin_y: f32, size: f32, color: Rgba) {
+        if self.bitmap_icon(0, DipRect::new(origin_x, origin_y, size, size)) {
+            return;
+        }
         let s = size / 24.0;
         let left = DipRect::new(
             origin_x + 2.25 * s,
@@ -813,16 +1137,221 @@ impl<'a> FramePainter<'a> {
         }
     }
 
+    pub fn draw_line_round(
+        &self,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        stroke_width: f32,
+        color: Rgba,
+    ) {
+        if color.a <= 0.0 {
+            return;
+        }
+        self.set_color(color);
+        unsafe {
+            self.dc.DrawLine(
+                Vector2 { x: x1, y: y1 },
+                Vector2 { x: x2, y: y2 },
+                self.brush,
+                stroke_width,
+                &self.ctx.round_stroke,
+            );
+        }
+    }
+
+    pub fn stroke_circle(&self, cx: f32, cy: f32, radius: f32, stroke_width: f32, color: Rgba) {
+        if color.a <= 0.0 || radius <= 0.0 {
+            return;
+        }
+        self.set_color(color);
+        let ellipse = D2D1_ELLIPSE {
+            point: Vector2 { x: cx, y: cy },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        unsafe {
+            self.dc
+                .DrawEllipse(&ellipse, self.brush, stroke_width, None);
+        }
+    }
+
+    pub fn fill_top_rounded_rect(&self, rect: DipRect, radius: f32, color: Rgba) {
+        if rect.is_empty() || color.a <= 0.0 {
+            return;
+        }
+        self.push_clip(rect);
+        let extended = DipRect::new(rect.x, rect.y, rect.w, rect.h + radius + 2.0);
+        self.fill_rounded_rect(extended, radius, color);
+        self.pop_clip();
+    }
+
+    pub fn panel_background(&self, rect: DipRect, radius: f32, color: Rgba) {
+        use windows::Win32::Graphics::Direct2D::D2D1_PRIMITIVE_BLEND_COPY;
+        let mode = unsafe { self.dc.GetPrimitiveBlend() };
+        if color.a < 1. {
+            unsafe {
+                self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            }
+        }
+        if radius > 0. {
+            self.fill_bottom_rounded_rect(rect, radius, color);
+        } else {
+            self.fill_rect(rect, color);
+        }
+        if color.a < 1. {
+            unsafe {
+                self.dc.SetPrimitiveBlend(mode);
+            }
+        }
+    }
+    pub fn fill_bottom_rounded_rect(&self, rect: DipRect, radius: f32, color: Rgba) {
+        if rect.is_empty() || color.a <= 0.0 {
+            return;
+        }
+        self.push_clip(rect);
+        let extended = DipRect::new(rect.x, rect.y - radius - 2.0, rect.w, rect.h + radius + 2.0);
+        self.fill_rounded_rect(extended, radius, color);
+        self.pop_clip();
+    }
+
+    pub fn draw_icon_search(&self, rect: DipRect, color: Rgba) {
+        let s = rect.w.min(rect.h);
+        let cx = rect.x + rect.w * 0.44;
+        let cy = rect.y + rect.h * 0.44;
+        let r = (s * 0.27).max(2.5);
+        let sw = (s * 0.11).max(self.one_px() * 1.4);
+        self.stroke_circle(cx, cy, r, sw, color);
+        let d = r * 0.72;
+        self.draw_line_round(
+            cx + d,
+            cy + d,
+            cx + r + s * 0.18,
+            cy + r + s * 0.18,
+            sw,
+            color,
+        );
+    }
+
+    pub fn draw_icon_settings(&self, rect: DipRect, color: Rgba) {
+        let s = rect.w.min(rect.h);
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let sw = (s * 0.095).max(self.one_px() * 1.3);
+        let r_inner = s * 0.16;
+        let r_outer = s * 0.34;
+        let r_tip = s * 0.43;
+        self.stroke_circle(cx, cy, r_inner, sw, color);
+        self.stroke_circle(cx, cy, r_outer, sw, color);
+        for i in 0..6 {
+            let ang = (i as f32) * (std::f32::consts::PI / 3.0);
+            let (sin_a, cos_a) = ang.sin_cos();
+            self.draw_line_round(
+                cx + cos_a * r_outer,
+                cy + sin_a * r_outer,
+                cx + cos_a * r_tip,
+                cy + sin_a * r_tip,
+                sw * 1.15,
+                color,
+            );
+        }
+    }
+
+    pub fn draw_icon_close(&self, rect: DipRect, color: Rgba) {
+        let s = rect.w.min(rect.h);
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let r = s * 0.28;
+        let sw = (s * 0.11).max(self.one_px() * 1.35);
+        self.draw_line_round(cx - r, cy - r, cx + r, cy + r, sw, color);
+        self.draw_line_round(cx + r, cy - r, cx - r, cy + r, sw, color);
+    }
+
+    pub fn draw_icon_chevron(&self, rect: DipRect, up: bool, color: Rgba) {
+        let s = rect.w.min(rect.h);
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let dx = s * 0.26;
+        let dy = s * 0.15;
+        let sw = (s * 0.11).max(self.one_px() * 1.3);
+        let (y_mid, y_edge) = if up {
+            (cy - dy, cy + dy)
+        } else {
+            (cy + dy, cy - dy)
+        };
+        self.draw_line_round(cx - dx, y_edge, cx, y_mid, sw, color);
+        self.draw_line_round(cx, y_mid, cx + dx, y_edge, sw, color);
+    }
+
+    pub fn draw_icon_swap(&self, rect: DipRect, color: Rgba) {
+        let s = rect.w.min(rect.h);
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let hx = s * 0.34;
+        let y_top = cy - s * 0.18;
+        let y_bot = cy + s * 0.18;
+        let ah = s * 0.16;
+        let sw = (s * 0.10).max(self.one_px() * 1.25);
+        self.draw_line_round(cx - hx, y_top, cx + hx, y_top, sw, color);
+        self.draw_line_round(cx + hx - ah, y_top - ah, cx + hx, y_top, sw, color);
+        self.draw_line_round(cx + hx - ah, y_top + ah, cx + hx, y_top, sw, color);
+        self.draw_line_round(cx + hx, y_bot, cx - hx, y_bot, sw, color);
+        self.draw_line_round(cx - hx + ah, y_bot - ah, cx - hx, y_bot, sw, color);
+        self.draw_line_round(cx - hx + ah, y_bot + ah, cx - hx, y_bot, sw, color);
+    }
+
+    pub fn draw_icon_undo(&self, rect: DipRect, color: Rgba) {
+        let s = rect.w.min(rect.h);
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let sw = (s * 0.105).max(self.one_px() * 1.3);
+        let x_l = cx - s * 0.30;
+        let x_r = cx + s * 0.28;
+        let y_top = cy - s * 0.16;
+        let y_bot = cy + s * 0.22;
+        let ah = s * 0.17;
+        self.draw_line_round(x_l, y_top, x_r, y_top, sw, color);
+        self.draw_line_round(x_r, y_top, x_r, y_bot, sw, color);
+        self.draw_line_round(x_r, y_bot, cx - s * 0.08, y_bot, sw, color);
+        self.draw_line_round(x_l + ah, y_top - ah, x_l, y_top, sw, color);
+        self.draw_line_round(x_l + ah, y_top + ah, x_l, y_top, sw, color);
+    }
+
+    pub fn draw_icon_link(&self, rect: DipRect, color: Rgba) {
+        let s = rect.w.min(rect.h);
+        let cy = rect.y + rect.h * 0.5;
+        let sw = (s * 0.10).max(self.one_px() * 1.2);
+        let box_w = s * 0.42;
+        let box_h = s * 0.30;
+        let r1 = DipRect::new(rect.x + s * 0.10, cy - box_h * 0.5, box_w, box_h);
+        let r2 = DipRect::new(
+            rect.right() - s * 0.10 - box_w,
+            cy - box_h * 0.5,
+            box_w,
+            box_h,
+        );
+        self.stroke_rounded_rect(r1, box_h * 0.5, sw, color);
+        self.stroke_rounded_rect(r2, box_h * 0.5, sw, color);
+        self.draw_line_round(
+            rect.x + rect.w * 0.38,
+            cy,
+            rect.x + rect.w * 0.62,
+            cy,
+            sw,
+            color,
+        );
+    }
+
     pub fn draw_window_shell(&self, palette: &Palette, backdrop: BackdropKind, radius: f32) {
         let fill = palette.hud_fill(backdrop);
-        self.fill_rounded_rect(self.bounds_dip, radius, fill);
-        self.stroke_rounded_rect(
-            self.bounds_dip,
-            radius,
-            self.one_px(),
-            palette.border_strong,
-        );
-        let inner_rim = self.bounds_dip.inset(self.one_px(), self.one_px());
+        self.stroke_rounded_rect(self.bounds_dip, radius, self.one_px(), palette.shell_shadow);
+        let shell = self
+            .bounds_dip
+            .inset(self.one_px() * 0.5, self.one_px() * 0.5);
+        self.fill_rounded_rect(shell, radius, fill);
+        self.stroke_rounded_rect(shell, radius, self.one_px(), palette.border_strong);
+        let inner_rim = shell.inset(self.one_px(), self.one_px());
         self.draw_line(
             inner_rim.x + radius,
             inner_rim.y + self.one_px() * 0.5,
@@ -851,16 +1380,14 @@ fn to_d2d_rect(r: DipRect) -> D2D_RECT_F {
     }
 }
 
-fn create_d3d11_device() -> WinResult<ID3D11Device> {
+fn create_d3d11_device(drivers: &[D3D_DRIVER_TYPE]) -> WinResult<ID3D11Device> {
     let levels = [
         D3D_FEATURE_LEVEL_11_1,
         D3D_FEATURE_LEVEL_11_0,
         D3D_FEATURE_LEVEL_10_1,
         D3D_FEATURE_LEVEL_10_0,
     ];
-    // Prefer WARP for flat 2D UI rendering: avoids loading 100+ MB GPU vendor user-mode
-    // drivers while keeping sub-3ms Direct2D frames and GPU zero-copy DWM thumbnails.
-    for driver in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
+    for &driver in drivers {
         let mut device: Option<ID3D11Device> = None;
         let res = unsafe {
             D3D11CreateDevice(
@@ -878,6 +1405,7 @@ fn create_d3d11_device() -> WinResult<ID3D11Device> {
         if res.is_ok()
             && let Some(dev) = device
         {
+            tracing::info!(?driver, "D3D11 device");
             return Ok(dev);
         }
     }
@@ -1026,7 +1554,6 @@ type SetWindowCompositionAttributeFn =
 
 const WCA_ACCENT_POLICY: u32 = 19;
 const ACCENT_DISABLED: u32 = 0;
-const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
 fn set_win10_accent(hwnd: HWND, state: u32, abgr_tint: u32) -> bool {
     let Ok(module) = (unsafe { GetModuleHandleW(w!("user32.dll")) }) else {
@@ -1043,11 +1570,7 @@ fn set_win10_accent(hwnd: HWND, state: u32, abgr_tint: u32) -> bool {
     let func: SetWindowCompositionAttributeFn = unsafe { std::mem::transmute(proc) };
     let mut policy = AccentPolicy {
         accent_state: state,
-        accent_flags: if state == ACCENT_ENABLE_ACRYLICBLURBEHIND {
-            2
-        } else {
-            0
-        },
+        accent_flags: 0,
         gradient_color: abgr_tint,
         animation_id: 0,
     };
@@ -1112,14 +1635,11 @@ pub fn apply_window_backdrop(hwnd: HWND, mode: ThemeMode, requested: BackdropKin
                 BackdropKind::SolidFallback
             }
         }
-        BackdropKind::Win10Acrylic => {
-            let palette = Palette::for_mode(mode);
-            let tint = palette.hud_bg_translucent.with_alpha(0.01).to_abgr_u32();
-            if set_win10_accent(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, tint) {
-                BackdropKind::Win10Acrylic
-            } else {
-                BackdropKind::SolidFallback
-            }
+        BackdropKind::Win10DComp => {
+            // Keep Win10 Accent disabled so DirectComposition renders anti-aliased rounded
+            // corners directly without DWM synchronous Acrylic drag lag.
+            let _ = set_win10_accent(hwnd, ACCENT_DISABLED, 0);
+            BackdropKind::Win10DComp
         }
         BackdropKind::SolidFallback => {
             let _ = set_win10_accent(hwnd, ACCENT_DISABLED, 0);
@@ -1131,6 +1651,9 @@ pub fn apply_window_backdrop(hwnd: HWND, mode: ThemeMode, requested: BackdropKin
 /// Renders the 1+2 optical geometric PaneSet mark into a 32-bit ARGB Win32 `HICON`
 /// sized for the notification area so no external `.ico` asset is needed.
 pub fn create_tray_icon(light_taskbar: bool, size_px: i32) -> Option<HICON> {
+    if let Some(icon) = crate::icons::logo(size_px.clamp(16, 64)) {
+        return Some(icon);
+    }
     let size = size_px.clamp(16, 64);
     let mut pixels = vec![0u32; (size * size) as usize];
 
@@ -1185,44 +1708,13 @@ pub fn create_tray_icon(light_taskbar: bool, size_px: i32) -> Option<HICON> {
     stroke_box(&mut pixels, 14.75, 3.25, 7.0, 7.75, stroke, premul(0.96));
     stroke_box(&mut pixels, 14.75, 13.0, 7.0, 7.75, stroke, premul(0.96));
 
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: size,
-            biHeight: -size,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-
-    unsafe {
-        let hdc = GetDC(None);
-        let mut bits: *mut c_void = ptr::null_mut();
-        let color_bmp =
-            CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
-        let _ = ReleaseDC(None, hdc);
-        if bits.is_null() {
-            let _ = DeleteObject(color_bmp.into());
-            return None;
-        }
-        ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u32>(), pixels.len());
-
-        let mask_bmp = CreateBitmap(size, size, 1, 1, None);
-        let icon_info = ICONINFO {
-            fIcon: BOOL(1),
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: mask_bmp,
-            hbmColor: color_bmp,
-        };
-        let icon = CreateIconIndirect(&icon_info).ok();
-        let _ = DeleteObject(color_bmp.into());
-        let _ = DeleteObject(mask_bmp.into());
-        icon
-    }
+    crate::icons::icon_from_pixels(
+        size,
+        &pixels
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
 }
 
 pub fn rect_to_protocol(r: RECT) -> paneset_protocol::Rect {
@@ -1241,7 +1733,7 @@ mod tests {
     #[test]
     fn graphics_context_os_build_and_tray_icon_initialize() {
         assert!(query_os_build() >= 10240);
-        let ctx = GraphicsContext::new().expect("Direct2D/DirectComposition WARP init");
+        let ctx = GraphicsContext::warp().expect("Direct2D/DirectComposition WARP init");
         assert!(ctx.measure_text_width("PaneSet", TextStyle::Brand, 200.0) > 10.0);
         ctx.trim();
 

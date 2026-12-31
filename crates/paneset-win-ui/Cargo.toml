@@ -8,6 +8,15 @@ license.workspace = true
 name = "paneset-app"
 path = "src/main.rs"
 
+[[example]]
+name = "paper_preview"
+required-features = ["paper-ui"]
+
+[features]
+paper-preview = ["paper-ui"]
+paper-ui = ["windows/Win32_Graphics_Imaging", "windows/Win32_System_Com"]
+dwm-profile = ["windows/Win32_System_WindowsProgramming"]
+
 [dependencies]
 paneset-core.workspace = true
 paneset-protocol.workspace = true
@@ -19,6 +28,7 @@ thiserror.workspace = true
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+paneset-platform.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 windows-numerics = "0.101"
@@ -36,6 +46,7 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
@@ -49,3 +60,9 @@ windows = { version = "0.101", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(windows)'.build-dependencies]
+windows = { version = "0.101", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(precompiled_logo)'] }

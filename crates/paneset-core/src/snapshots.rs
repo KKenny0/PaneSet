@@ -154,6 +154,20 @@ impl SnapshotStack {
         Ok(Some(popped))
     }
 
+    /// Removes a specific snapshot by ID (e.g. when dissolving a LiveGroup back to its origin),
+    /// preserving all other stack entries and rolling back if persistence fails.
+    pub fn take_by_id(&mut self, id: u64) -> Result<Option<SnapshotEntry>, SnapshotError> {
+        let Some(pos) = self.entries.iter().position(|e| e.id == id) else {
+            return Ok(None);
+        };
+        let removed = self.entries.remove(pos);
+        if let Err(err) = self.persist() {
+            self.entries.insert(pos, removed);
+            return Err(err);
+        }
+        Ok(Some(removed))
+    }
+
     /// Re-inserts remaining failed windows back onto the top of the stack so the user can retry.
     pub fn push_existing(&mut self, entry: SnapshotEntry) -> Result<(), SnapshotError> {
         self.entries.push(entry);
@@ -267,6 +281,39 @@ mod tests {
             assert!(warn.is_some());
             assert!(stack.is_empty());
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn take_by_id_removes_target_and_preserves_others() {
+        let dir =
+            std::env::temp_dir().join(format!("paneset-snap-take-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("snapshots.json");
+
+        let (mut stack, _) = SnapshotStack::load_or_create(path.clone(), 10);
+        let id1 = stack
+            .push("first", SnapshotKind::Arrange, vec![sample_snap(1)])
+            .unwrap();
+        let id2 = stack
+            .push("live-group", SnapshotKind::LiveGroup, vec![sample_snap(2)])
+            .unwrap();
+        let id3 = stack
+            .push("drop", SnapshotKind::SingleDrop, vec![sample_snap(3)])
+            .unwrap();
+
+        let taken = stack.take_by_id(id2).unwrap().expect("id2 exists");
+        assert_eq!(taken.id, id2);
+        assert_eq!(taken.kind, SnapshotKind::LiveGroup);
+        assert_eq!(stack.len(), 2);
+        assert!(stack.take_by_id(id2).unwrap().is_none());
+
+        let (reloaded, warn) = SnapshotStack::load_or_create(path, 10);
+        assert!(warn.is_none());
+        assert_eq!(reloaded.len(), 2);
+        let ids: Vec<u64> = reloaded.summaries().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![id3, id1]);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

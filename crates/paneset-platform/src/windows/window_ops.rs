@@ -5,25 +5,30 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use paneset_core::{WindowOp, WindowOpResult};
+use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{DisplayId, Rect, WindowId, WindowIdentity, WindowInfo};
-use windows_sys::Win32::Foundation::{BOOL, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{
+    BOOL, ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow,
+    ClientToScreen, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromRect, MonitorFromWindow,
+    ScreenToClient,
 };
 use windows_sys::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, EnumWindows, GW_OWNER, GWL_EXSTYLE,
-    GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, SW_MAXIMIZE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WS_CAPTION,
-    WS_EX_TOOLWINDOW, WS_THICKFRAME,
+    BeginDeferWindowPos, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT,
+    ChildWindowFromPointEx, DeferWindowPos, EndDeferWindowPos, EnumWindows, GW_HWNDNEXT, GW_OWNER,
+    GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_MAXIMIZE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPlacement, SetWindowPos,
+    ShowWindow, WINDOWPLACEMENT, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WS_CAPTION, WS_EX_TOOLWINDOW,
+    WS_THICKFRAME,
 };
 use windows_sys::core::{GUID, HRESULT};
 
@@ -60,8 +65,24 @@ struct IVirtualDesktopManagerRaw {
     vtbl: *const IVirtualDesktopManagerVtbl,
 }
 
+pub struct ComApartment(std::marker::PhantomData<*mut ()>);
+
+impl ComApartment {
+    pub fn enter_mta() -> Option<Self> {
+        let hr = unsafe { CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32) };
+        (hr >= 0).then(|| Self(std::marker::PhantomData))
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
 struct VirtualDesktopGuard {
     ptr: *mut IVirtualDesktopManagerRaw,
+    _apartment: Option<ComApartment>,
 }
 
 const REGDB_E_CLASSNOTREG: HRESULT = 0x8004_0154u32 as i32;
@@ -73,7 +94,7 @@ impl VirtualDesktopGuard {
             return None;
         }
         unsafe {
-            let _ = CoInitializeEx(ptr::null(), COINIT_MULTITHREADED as u32);
+            let apartment = ComApartment::enter_mta();
             let mut out: *mut c_void = ptr::null_mut();
             let hr = CoCreateInstance(
                 &CLSID_VIRTUAL_DESKTOP_MANAGER,
@@ -85,6 +106,7 @@ impl VirtualDesktopGuard {
             if hr == 0 && !out.is_null() {
                 Some(Self {
                     ptr: out.cast::<IVirtualDesktopManagerRaw>(),
+                    _apartment: apartment,
                 })
             } else {
                 if hr == REGDB_E_CLASSNOTREG {
@@ -120,15 +142,27 @@ impl Drop for VirtualDesktopGuard {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum BoundsMode {
+    Visible,
+    HudOrder,
+    Stage,
+}
+
 struct EnumCtx<'a> {
+    mode: BoundsMode,
     cache: &'a ProcessCache,
     vdm: Option<VirtualDesktopGuard>,
     own_pid: u32,
     out: Vec<WindowInfo>,
 }
 
-pub fn list_windows(cache: &ProcessCache) -> Result<Vec<WindowInfo>, PlatformError> {
+pub fn list_windows(
+    cache: &ProcessCache,
+    mode: BoundsMode,
+) -> Result<Vec<WindowInfo>, PlatformError> {
     let mut ctx = EnumCtx {
+        mode,
         cache,
         vdm: VirtualDesktopGuard::try_new(),
         own_pid: std::process::id(),
@@ -309,6 +343,268 @@ pub fn apply_batch(ops: &[WindowOp]) -> Vec<WindowOpResult> {
     results
 }
 
+/// Low-latency single-batch `DeferWindowPos` path for 60 fps interactive Vernier Gutter resize.
+/// Skips per-window readback retries unless the batch commit itself fails.
+pub fn apply_batch_fast(ops: &[WindowOp]) -> Vec<WindowOpResult> {
+    if ops.is_empty() {
+        return Vec::new();
+    }
+    let hdwp = unsafe { BeginDeferWindowPos(ops.len() as i32) };
+    if !hdwp.is_null() {
+        let mut current = hdwp;
+        for op in ops {
+            let hwnd = op.window_id.0 as usize as HWND;
+            if unsafe { IsWindow(hwnd) } == 0 {
+                continue;
+            }
+            let outer = compensate_frame(hwnd, op.target_bounds);
+            let next = unsafe {
+                DeferWindowPos(
+                    current,
+                    hwnd,
+                    ptr::null_mut(),
+                    outer.x,
+                    outer.y,
+                    outer.width,
+                    outer.height,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                )
+            };
+            if next.is_null() {
+                current = ptr::null_mut();
+                break;
+            }
+            current = next;
+        }
+        if !current.is_null() && unsafe { EndDeferWindowPos(current) } != 0 {
+            return ops
+                .iter()
+                .map(|op| WindowOpResult {
+                    window_id: op.window_id,
+                    success: true,
+                    elevated: false,
+                    message: "已联动缩放".into(),
+                })
+                .collect();
+        }
+    }
+    apply_batch(ops)
+}
+
+/// Raises `followers` directly behind `leader` in Z-order using `SWP_NOACTIVATE` without stealing
+/// keyboard focus. Skips Win32 calls if followers are already immediately behind `leader`.
+pub fn raise_behind(leader: WindowId, followers: &[WindowId]) -> Vec<WindowOpResult> {
+    let leader_hwnd = leader.0 as usize as HWND;
+    if followers.is_empty() || unsafe { IsWindow(leader_hwnd) == 0 || IsIconic(leader_hwnd) != 0 } {
+        return Vec::new();
+    }
+
+    let valid_followers: Vec<(WindowId, HWND)> = followers
+        .iter()
+        .filter_map(|&id| {
+            let hwnd = id.0 as usize as HWND;
+            if hwnd != leader_hwnd
+                && unsafe {
+                    IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
+                }
+            {
+                Some((id, hwnd))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if valid_followers.is_empty() {
+        return Vec::new();
+    }
+
+    // Fast pre-check: if every follower is already immediately behind the previous window in Z-order
+    // (ignoring invisible and tool windows), avoid issuing redundant SetWindowPos calls.
+    if is_z_chain_in_order(leader_hwnd, &valid_followers) {
+        return valid_followers
+            .iter()
+            .map(|&(id, _)| WindowOpResult {
+                window_id: id,
+                success: true,
+                elevated: false,
+                message: "已在同层".into(),
+            })
+            .collect();
+    }
+
+    let mut batch_ok = false;
+    let hdwp = unsafe { BeginDeferWindowPos(valid_followers.len() as i32) };
+    if !hdwp.is_null() {
+        let mut current = hdwp;
+        let mut insert_after = leader_hwnd;
+        for &(_, hwnd) in &valid_followers {
+            let next = unsafe {
+                DeferWindowPos(
+                    current,
+                    hwnd,
+                    insert_after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            };
+            if next.is_null() {
+                current = ptr::null_mut();
+                break;
+            }
+            current = next;
+            insert_after = hwnd;
+        }
+        if !current.is_null() && unsafe { EndDeferWindowPos(current) } != 0 {
+            batch_ok = true;
+        }
+    }
+
+    if batch_ok {
+        return valid_followers
+            .iter()
+            .map(|&(id, _)| WindowOpResult {
+                window_id: id,
+                success: true,
+                elevated: false,
+                message: "已同组同浮".into(),
+            })
+            .collect();
+    }
+
+    let mut results = Vec::with_capacity(valid_followers.len());
+    let mut insert_after = leader_hwnd;
+    for &(id, hwnd) in &valid_followers {
+        let ok = unsafe {
+            SetWindowPos(
+                hwnd,
+                insert_after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            ) != 0
+        };
+        if ok {
+            insert_after = hwnd;
+            results.push(WindowOpResult {
+                window_id: id,
+                success: true,
+                elevated: false,
+                message: "已同组同浮".into(),
+            });
+        } else {
+            let code = unsafe { GetLastError() };
+            results.push(WindowOpResult {
+                window_id: id,
+                success: false,
+                elevated: code == ERROR_ACCESS_DENIED,
+                message: format!("同组同浮失败 (Win32 error {code})"),
+            });
+        }
+    }
+    results
+}
+
+fn is_z_chain_in_order(leader: HWND, followers: &[(WindowId, HWND)]) -> bool {
+    let mut cursor = leader;
+    for &(_, expected) in followers {
+        let mut next = unsafe { GetWindow(cursor, GW_HWNDNEXT) };
+        while !next.is_null() {
+            if next == expected {
+                break;
+            }
+            let visible = unsafe { IsWindowVisible(next) != 0 };
+            let ex_style = unsafe { GetWindowLongPtrW(next, GWL_EXSTYLE) } as u32;
+            let is_tool = (ex_style & WS_EX_TOOLWINDOW) != 0;
+            if visible && !is_tool {
+                return false;
+            }
+            next = unsafe { GetWindow(next, GW_HWNDNEXT) };
+        }
+        if next != expected {
+            return false;
+        }
+        cursor = expected;
+    }
+    true
+}
+
+/// Delivers a non-activating mouse-wheel message to an unfocused window via `PostMessageW`.
+pub fn send_unfocused_wheel(
+    target: WindowId,
+    delta: i16,
+    horizontal: bool,
+    strategy: SyncScrollStrategy,
+) -> Result<(), PlatformError> {
+    let hwnd = target.0 as usize as HWND;
+    if unsafe { IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 } {
+        return Err(PlatformError::OsError("目标窗口不可见或已最小化".into()));
+    }
+    let mut client: RECT = unsafe { std::mem::zeroed() };
+    if unsafe { GetClientRect(hwnd, &mut client) } == 0 {
+        return Err(PlatformError::OsError("GetClientRect 失败".into()));
+    }
+    let mut center_screen = POINT {
+        x: (client.left + client.right) / 2,
+        y: (client.top + client.bottom) / 2,
+    };
+    if unsafe { ClientToScreen(hwnd, &mut center_screen) } == 0 {
+        return Err(PlatformError::OsError("ClientToScreen 失败".into()));
+    }
+
+    let dest = match strategy {
+        SyncScrollStrategy::TopLevel => hwnd,
+        SyncScrollStrategy::ChildAtCenter => deepest_child_at_screen_point(hwnd, center_screen),
+    };
+
+    let msg = if horizontal {
+        WM_MOUSEHWHEEL
+    } else {
+        WM_MOUSEWHEEL
+    };
+    let wparam: WPARAM = ((delta as u16) as usize) << 16;
+    let lparam: LPARAM = (((center_screen.y as i16 as u16) as isize) << 16)
+        | ((center_screen.x as i16 as u16) as isize);
+
+    let ok = unsafe { PostMessageW(dest, msg, wparam, lparam) };
+    if ok == 0 {
+        let code = unsafe { GetLastError() };
+        if code == ERROR_ACCESS_DENIED {
+            return Err(PlatformError::PermissionDenied(
+                "目标窗口受 UIPI 提权保护，拒绝接收滚动消息".into(),
+            ));
+        }
+        return Err(PlatformError::OsError(format!(
+            "PostMessageW 失败 (Win32 error {code})"
+        )));
+    }
+    Ok(())
+}
+
+/// Resolves the deepest visible child HWND under `screen_pt` (e.g. `Chrome_RenderWidgetHostHWND`
+/// inside Chromium/Edge, or `Edit`/`RichEditD2DPT` inside Notepad).
+pub fn deepest_child_at_screen_point(root: HWND, screen_pt: POINT) -> HWND {
+    let mut current = root;
+    let flags = CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT;
+    for _ in 0..8 {
+        let mut local = screen_pt;
+        if unsafe { ScreenToClient(current, &mut local) } == 0 {
+            break;
+        }
+        let child = unsafe { ChildWindowFromPointEx(current, local, flags) };
+        if child.is_null() || child == current {
+            break;
+        }
+        current = child;
+    }
+    current
+}
+
 fn compensate_frame(hwnd: HWND, target_visible: Rect) -> Rect {
     let Some(visible) = visible_bounds(hwnd) else {
         return target_visible;
@@ -342,6 +638,11 @@ fn visible_bounds(hwnd: HWND) -> Option<Rect> {
     if hr == 0 {
         return Some(displays::rect_from_win32(rect));
     }
+    outer_bounds(hwnd)
+}
+
+fn outer_bounds(hwnd: HWND) -> Option<Rect> {
+    let mut rect = unsafe { std::mem::zeroed() };
     if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
         Some(displays::rect_from_win32(rect))
     } else {
@@ -380,17 +681,20 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, data: LPARAM) -> BOOL {
         return 1;
     }
     let minimized = unsafe { IsIconic(hwnd) } != 0;
-    if !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null() {
+    let stage = matches!(ctx.mode, BoundsMode::Stage);
+    if !stage && !unsafe { GetWindow(hwnd, GW_OWNER) }.is_null() {
         return 1;
     }
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
     let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-    if (style & WS_THICKFRAME) == 0 || (ex_style & WS_EX_TOOLWINDOW) != 0 {
+    if (style & WS_THICKFRAME == 0 && !(stage && style & WS_CAPTION == WS_CAPTION))
+        || ex_style & WS_EX_TOOLWINDOW != 0
+    {
         return 1;
     }
     let title =
         read_utf16(|buf| unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) });
-    if title.trim().is_empty() {
+    if title.trim().is_empty() && !(stage && style & WS_CAPTION == WS_CAPTION) {
         return 1;
     }
     let mut cloaked: i32 = 0;
@@ -418,7 +722,11 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, data: LPARAM) -> BOOL {
             None => return 1,
         }
     } else {
-        let Some(b) = visible_bounds(hwnd) else {
+        let rect = match ctx.mode {
+            BoundsMode::HudOrder if style & WS_CAPTION != 0 => outer_bounds(hwnd),
+            _ => visible_bounds(hwnd),
+        };
+        let Some(b) = rect else {
             return 1;
         };
         b
@@ -454,8 +762,14 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, data: LPARAM) -> BOOL {
         }
     }
 
-    let Some(proc_info) = ctx.cache.identity(pid) else {
-        return 1;
+    let proc_info = match ctx.cache.identity(pid) {
+        Some(info) => info,
+        None if stage => super::process_cache::CachedProcess {
+            started_ticks: 0,
+            app_name: String::new(),
+            elevated: true,
+        },
+        None => return 1,
     };
     let class_name =
         read_utf16(|buf| unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) });

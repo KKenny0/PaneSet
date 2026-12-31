@@ -1,0 +1,9 @@
+<!-- @dsCard group="活组与演示" height=260 width=660 subtitle="拖动投放" -->
+<div class="ps-demo" data-part="DropOverlay"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.DropOverlay({required:['Ctrl','Shift'],held:['Ctrl','Shift']})];
+  document.querySelector('[data-part="DropOverlay"]').append(...items);
+}
+</script>

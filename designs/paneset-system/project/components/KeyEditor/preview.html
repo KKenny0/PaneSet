@@ -1,0 +1,9 @@
+<!-- @dsCard group="设置" height=135 width=660 subtitle="组合键录入" -->
+<div class="ps-demo" data-part="KeyEditor"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.KeyEditor({value:'Ctrl+Alt+Shift+Win+PageDown',validate:k=>k==='Ctrl+Alt+Space'?'这个组合键已在使用':''})];
+  document.querySelector('[data-part="KeyEditor"]').append(...items);
+}
+</script>

@@ -1,0 +1,9 @@
+<!-- @dsCard group="反馈" height=578 width=440 subtitle="托盘与历史" -->
+<div class="ps-demo" data-part="TrayMenu"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.TrayMenu({settings:{...P.defaults(),keys:['Ctrl+Alt+Shift+Win+PageDown','Ctrl+Alt+2','Ctrl+Alt+1','Ctrl+Alt+Z']}})];
+  document.querySelector('[data-part="TrayMenu"]').append(...items);
+}
+</script>

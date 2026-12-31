@@ -1,0 +1,610 @@
+[
+  {
+    "theme": "light",
+    "fg": "fg",
+    "bg": "canvas",
+    "ratio": 15.765,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg",
+    "bg": "workspace",
+    "ratio": 14.364,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg",
+    "bg": "surface",
+    "ratio": 17.068,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg",
+    "bg": "surface-raised",
+    "ratio": 17.727,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-soft",
+    "bg": "canvas",
+    "ratio": 6.378,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-soft",
+    "bg": "workspace",
+    "ratio": 5.811,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-soft",
+    "bg": "surface",
+    "ratio": 6.905,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-soft",
+    "bg": "surface-raised",
+    "ratio": 7.172,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-note",
+    "bg": "canvas",
+    "ratio": 5.067,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-note",
+    "bg": "workspace",
+    "ratio": 4.617,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-note",
+    "bg": "surface",
+    "ratio": 5.486,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-note",
+    "bg": "surface-raised",
+    "ratio": 5.698,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "panel-ink",
+    "bg": "panel-fill",
+    "ratio": 17.068,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "hint-fg",
+    "bg": "hint-bg",
+    "ratio": 17.727,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "accent",
+    "bg": "surface",
+    "ratio": 8.081,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "brand",
+    "bg": "canvas",
+    "ratio": 7.464,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "accent-fg",
+    "bg": "accent",
+    "ratio": 8.393,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "on-action",
+    "bg": "action",
+    "ratio": 17.068,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "index-fg",
+    "bg": "index-bg",
+    "ratio": 8.393,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "aim-fg",
+    "bg": "aim-bg",
+    "ratio": 9.227,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "selected-fg",
+    "bg": "selected",
+    "ratio": 9.227,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "ok",
+    "bg": "ok-soft",
+    "ratio": 6.251,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "warning",
+    "bg": "warning-soft",
+    "ratio": 7.027,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "alert",
+    "bg": "alert-soft",
+    "ratio": 6.236,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "stage-live",
+    "bg": "surface",
+    "ratio": 7.055,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "stage-stop",
+    "bg": "surface",
+    "ratio": 7.142,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "stage-idle",
+    "bg": "surface",
+    "ratio": 7.717,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "preview-title",
+    "bg": "preview-ui",
+    "ratio": 17.068,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "preview-title",
+    "bg": "preview-sand",
+    "ratio": 13.901,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "edge",
+    "bg": "surface",
+    "ratio": 4.118,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "edge",
+    "bg": "canvas",
+    "ratio": 3.803,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "edge",
+    "bg": "workspace",
+    "ratio": 3.466,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "focus",
+    "bg": "surface",
+    "ratio": 6.497,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "focus",
+    "bg": "canvas",
+    "ratio": 6.001,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "focus",
+    "bg": "workspace",
+    "ratio": 5.468,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "tile-ring",
+    "bg": "surface",
+    "ratio": 8.081,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "tile-ring",
+    "bg": "canvas",
+    "ratio": 7.464,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "tile-ring",
+    "bg": "workspace",
+    "ratio": 6.801,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg",
+    "bg": "canvas",
+    "ratio": 17.835,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg",
+    "bg": "workspace",
+    "ratio": 14.751,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg",
+    "bg": "surface",
+    "ratio": 12.375,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg",
+    "bg": "surface-raised",
+    "ratio": 10.156,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-soft",
+    "bg": "canvas",
+    "ratio": 11.135,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-soft",
+    "bg": "workspace",
+    "ratio": 9.21,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-soft",
+    "bg": "surface",
+    "ratio": 7.726,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-soft",
+    "bg": "surface-raised",
+    "ratio": 6.341,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-note",
+    "bg": "canvas",
+    "ratio": 8.845,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-note",
+    "bg": "workspace",
+    "ratio": 7.316,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-note",
+    "bg": "surface",
+    "ratio": 6.137,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-note",
+    "bg": "surface-raised",
+    "ratio": 5.037,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "panel-ink",
+    "bg": "panel-fill",
+    "ratio": 12.375,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "hint-fg",
+    "bg": "hint-bg",
+    "ratio": 10.156,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "accent",
+    "bg": "surface",
+    "ratio": 7.948,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "brand",
+    "bg": "canvas",
+    "ratio": 11.454,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "accent-fg",
+    "bg": "accent",
+    "ratio": 11.454,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "on-action",
+    "bg": "action",
+    "ratio": 17.068,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "index-fg",
+    "bg": "index-bg",
+    "ratio": 11.454,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "aim-fg",
+    "bg": "aim-bg",
+    "ratio": 9.396,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "selected-fg",
+    "bg": "selected",
+    "ratio": 9.396,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "ok",
+    "bg": "ok-soft",
+    "ratio": 7.494,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "warning",
+    "bg": "warning-soft",
+    "ratio": 7.88,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "alert",
+    "bg": "alert-soft",
+    "ratio": 7.257,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "stage-live",
+    "bg": "surface",
+    "ratio": 7.79,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "stage-stop",
+    "bg": "surface",
+    "ratio": 7.188,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "stage-idle",
+    "bg": "surface",
+    "ratio": 7.968,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "preview-title",
+    "bg": "preview-ui",
+    "ratio": 17.068,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "preview-title",
+    "bg": "preview-sand",
+    "ratio": 13.901,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "edge",
+    "bg": "surface",
+    "ratio": 4.892,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "edge",
+    "bg": "canvas",
+    "ratio": 7.05,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "edge",
+    "bg": "workspace",
+    "ratio": 5.831,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "focus",
+    "bg": "surface",
+    "ratio": 7.491,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "focus",
+    "bg": "canvas",
+    "ratio": 10.796,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "focus",
+    "bg": "workspace",
+    "ratio": 8.93,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "tile-ring",
+    "bg": "surface",
+    "ratio": 7.948,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "tile-ring",
+    "bg": "canvas",
+    "ratio": 11.454,
+    "minimum": 3,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "tile-ring",
+    "bg": "workspace",
+    "ratio": 9.474,
+    "minimum": 3,
+    "passed": true
+  }
+]

@@ -1,0 +1,9 @@
+<!-- @dsCard group="基础" height=102 width=660 subtitle="分段选择" -->
+<div class="ps-demo" data-part="Segmented"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.Segmented({icons:['wand-sparkles','columns-2','panel-left','layout-grid'],stack:true})];
+  document.querySelector('[data-part="Segmented"]').append(...items);
+}
+</script>

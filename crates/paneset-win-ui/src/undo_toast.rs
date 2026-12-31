@@ -11,8 +11,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
     GetWindowLongPtrW, HCURSOR, HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, PostMessageW,
     RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetTimer, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, WM_CLOSE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SetWindowPos, ShowWindow, WM_CLOSE, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
@@ -27,9 +27,9 @@ use crate::theme::{BackdropKind, Palette, ThemeMode};
 pub const UNDO_TOAST_CLASS: windows::core::PCWSTR = w!("PaneSetUndoToastWindow");
 pub const WM_APP_TOAST_UNDO: u32 = 0x8000 + 0x46;
 
-const TOAST_W_DIP: f32 = 424.0;
-const TOAST_H_DIP: f32 = 46.0;
-const TOAST_RADIUS_DIP: f32 = 10.0;
+const TOAST_W_DIP: f32 = 448.0;
+const TOAST_H_DIP: f32 = 52.0;
+const TOAST_RADIUS_DIP: f32 = 14.0;
 const TOAST_TIMER_ID: usize = 71;
 const TOAST_DURATION: Duration = Duration::from_secs(5);
 
@@ -135,7 +135,25 @@ impl UndoToast {
     pub fn show(&self, work_area: Rect, dpi: u32, message: String, undo_label: String) {
         let resolved_dpi = dpi.max(96);
         let scale = DpiScale::from_dpi(resolved_dpi);
-        let width_px = scale.to_px_i32(TOAST_W_DIP).min(work_area.width - 24);
+        let msg_w = {
+            let inner = self.inner.borrow();
+            let mw = inner
+                .graphics
+                .measure_text_width(&message, TextStyle::SmallMedium, 460.0)
+                .ceil();
+            let undo_text = format!("撤销  {undo_label}");
+            #[cfg(feature = "paper-ui")]
+            let uw = crate::d2d::typography::toast_width(&inner.graphics, &undo_text);
+            #[cfg(not(feature = "paper-ui"))]
+            let uw = (inner
+                .graphics
+                .measure_text_width(&undo_text, TextStyle::Caption, 160.0)
+                .ceil()
+                + 20.0)
+                .clamp(78.0, 158.0);
+            (mw + uw + 104.0).clamp(TOAST_W_DIP, 560.0)
+        };
+        let width_px = scale.to_px_i32(msg_w).min(work_area.width - 24);
         let height_px = scale.to_px_i32(TOAST_H_DIP);
         let x = work_area.x + (work_area.width - width_px) / 2;
         let y = work_area.y + work_area.height - height_px - scale.to_px_i32(18.0);
@@ -175,7 +193,7 @@ impl UndoToast {
                 height_px.max(1),
                 SWP_SHOWWINDOW | SWP_NOACTIVATE,
             );
-            let _ = SetTimer(Some(self.hwnd), TOAST_TIMER_ID, 60, None);
+            let _ = SetTimer(Some(self.hwnd), TOAST_TIMER_ID, 16, None);
         }
     }
 
@@ -222,7 +240,8 @@ fn render_toast(inner: &mut ToastInner) {
     let Some(surface) = inner.surface.as_mut() else {
         return;
     };
-    let palette = Palette::for_mode(inner.theme);
+    let palette = Palette::for_mode(inner.theme)
+        .with_transparency(inner.graphics.transparency.get(), inner.backdrop);
     let backdrop = inner.backdrop;
     let graphics = Rc::clone(&inner.graphics);
     let progress = inner.started_at.map_or(0.0, |t| {
@@ -238,8 +257,9 @@ fn render_toast(inner: &mut ToastInner) {
     let hit_map = &mut inner.hit_map;
     hit_map.clear();
 
-    let _ = surface.render(&graphics, |p| {
+    let _ = surface.render_panel(&graphics, |p| {
         paint_toast(p, &palette, backdrop, &view, hit_map);
+        hit_map.feedback(p, view.hovered, &palette);
     });
 }
 
@@ -254,53 +274,91 @@ fn paint_toast(
     let undo_label = view.undo_label;
     let remaining_frac = view.remaining_frac;
     let hovered = view.hovered;
-    p.draw_window_shell(pal, backdrop, TOAST_RADIUS_DIP);
-    let row = p.bounds_dip.inset(12.0, 9.0);
-
-    let dot = DipRect::new(row.x, row.y + (row.h - 8.0) * 0.5, 8.0, 8.0);
-    p.fill_rounded_rect(dot, 4.0, pal.jade);
-
-    let close_btn = DipRect::new(row.right() - 22.0, row.y + 2.0, 22.0, row.h - 4.0);
-    if hovered == Some(HitTarget::ToastDismiss) {
-        p.fill_rounded_rect(close_btn, 4.0, pal.elevated_hover);
+    let remaining = TOAST_DURATION.as_secs_f32() * remaining_frac;
+    let elapsed = TOAST_DURATION.as_secs_f32() - remaining;
+    let animate = p.motion.enabled();
+    if animate && remaining < 0.165 {
+        p.opacity = crate::motion::ease(remaining / 0.165);
     }
-    p.draw_text(
-        "×",
-        close_btn,
-        TextStyle::Body,
-        pal.ink_tertiary,
-        TextAlign::Center,
-        true,
+    p.draw_window_shell(pal, backdrop, TOAST_RADIUS_DIP);
+    let row = p.bounds_dip.inset(14.0, 9.0);
+
+    let dot = DipRect::new(row.x + 2., row.y + (row.h - 18.) / 2., 18., 18.);
+    let (cx, cy) = (dot.x + 9., dot.y + 9.);
+    p.stroke_circle(cx, cy, 8., 1.5, pal.accent);
+    let progress = if animate {
+        crate::motion::ease((elapsed / 0.165).clamp(0., 1.))
+    } else {
+        1.
+    };
+    let first = (progress / 0.35).min(1.);
+    p.draw_line(
+        cx - 4.,
+        cy,
+        cx - 4. + 3. * first,
+        cy + 3. * first,
+        1.6,
+        pal.accent,
+    );
+    if progress > 0.35 {
+        let second = (progress - 0.35) / 0.65;
+        p.draw_line(
+            cx - 1.,
+            cy + 3.,
+            cx - 1. + 5. * second,
+            cy + 3. - 6. * second,
+            1.6,
+            pal.accent,
+        );
+    }
+    let close_btn = DipRect::new(row.right() - 24.0, row.y + 1.0, 24.0, row.h - 2.0);
+    if hovered == Some(HitTarget::ToastDismiss) {
+        p.fill_rounded_rect(close_btn, (row.h - 2.0) * 0.5, pal.elevated_hover);
+    }
+    p.draw_icon_close(
+        close_btn.inset_all(7.0),
+        if hovered == Some(HitTarget::ToastDismiss) {
+            pal.ink_primary
+        } else {
+            pal.ink_tertiary
+        },
     );
     hit_map.push(close_btn, HitTarget::ToastDismiss);
 
     let undo_text = format!("撤销  {undo_label}");
+    #[cfg(feature = "paper-ui")]
+    let undo_w = crate::d2d::typography::toast_width(p.ctx, &undo_text);
+    #[cfg(not(feature = "paper-ui"))]
     let undo_w =
-        (p.measure_text_width(&undo_text, TextStyle::Caption, 148.0) + 18.0).clamp(76.0, 152.0);
+        (p.measure_text_width(&undo_text, TextStyle::Caption, 156.0) + 20.0).clamp(78.0, 158.0);
     let undo_btn = DipRect::new(close_btn.x - undo_w - 6.0, row.y + 1.0, undo_w, row.h - 2.0);
     let undo_hover = hovered == Some(HitTarget::ToastUndo);
     p.fill_rounded_rect(
         undo_btn,
-        5.0,
+        (row.h - 2.0) * 0.5,
         if undo_hover {
-            pal.jade_soft
+            pal.accent_soft
         } else {
-            pal.jade_softer
+            pal.accent_softer
         },
     );
-    p.stroke_rounded_rect(undo_btn, 5.0, p.one_px(), pal.jade_ring);
+    p.stroke_rounded_rect(undo_btn, (row.h - 2.0) * 0.5, p.one_px(), pal.accent_ring);
     p.draw_text(
         &undo_text,
         undo_btn,
-        TextStyle::Caption,
-        pal.jade,
+        if cfg!(feature = "paper-ui") {
+            TextStyle::Mono
+        } else {
+            TextStyle::Caption
+        },
+        pal.accent,
         TextAlign::Center,
         true,
     );
     hit_map.push(undo_btn, HitTarget::ToastUndo);
 
     let msg_x = dot.right() + 9.0;
-    let msg_w = (undo_btn.x - msg_x - 8.0).max(40.0);
+    let msg_w = (undo_btn.x - msg_x - 10.0).max(40.0);
     p.draw_text(
         message,
         DipRect::new(msg_x, row.y, msg_w, row.h),
@@ -310,12 +368,15 @@ fn paint_toast(
         true,
     );
 
-    let bar_w = (p.bounds_dip.w - 20.0) * remaining_frac;
+    if !p.motion.enabled() {
+        return;
+    }
+    let bar_w = (p.bounds_dip.w - 56.0) * remaining_frac;
     if bar_w > 1.0 {
         p.fill_rounded_rect(
-            DipRect::new(10.0, p.bounds_dip.h - 3.0, bar_w, 2.0),
+            DipRect::new(28.0, p.bounds_dip.h - 4.0, bar_w, 2.0),
             1.0,
-            pal.jade.with_alpha(0.72),
+            pal.accent.with_alpha(0.72),
         );
     }
 }
@@ -333,6 +394,7 @@ unsafe extern "system" fn toast_wnd_proc(
     let cell = unsafe { &*ptr };
 
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             if let Ok(mut inner) = cell.try_borrow_mut()
                 && inner.visible
@@ -349,7 +411,7 @@ unsafe extern "system" fn toast_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == TOAST_TIMER_ID
+            if (wparam.0 == TOAST_TIMER_ID || wparam.0 == crate::motion::TIMER)
                 && let Ok(mut inner) = cell.try_borrow_mut()
                 && inner.visible
             {
@@ -359,6 +421,20 @@ unsafe extern "system" fn toast_wnd_proc(
                 {
                     hide_toast_inner(hwnd, &mut inner);
                 } else {
+                    if wparam.0 == TOAST_TIMER_ID
+                        && let Some(start) = inner.started_at
+                    {
+                        let elapsed = start.elapsed().as_millis();
+                        let remaining = TOAST_DURATION.as_millis().saturating_sub(elapsed);
+                        let interval = if elapsed < 165 || remaining < 225 {
+                            16
+                        } else {
+                            60
+                        };
+                        unsafe {
+                            let _ = SetTimer(Some(hwnd), TOAST_TIMER_ID, interval, None);
+                        }
+                    }
                     render_toast(&mut inner);
                 }
             }
@@ -378,6 +454,12 @@ unsafe extern "system" fn toast_wnd_proc(
                     inner.hovered = hit;
                     render_toast(&mut inner);
                 }
+            }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
+            if let Ok(mut inner) = cell.try_borrow_mut() {
+                render_toast(&mut inner);
             }
             LRESULT(0)
         }

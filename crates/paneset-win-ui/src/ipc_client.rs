@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use paneset_protocol::{
-    ArrangementKind, Command, DaemonStatus, DisplayArea, DisplayId, OperationReport,
+    ArrangementKind, Command, DaemonStatus, DisplayArea, DisplayId, LiveGroupInfo, OperationReport,
     PreDragSnapshot, Request, Response, ResponsePayload, SnapshotSummary, WindowId, WindowInfo,
     ZoneTemplate,
 };
@@ -83,6 +83,31 @@ impl IpcClient {
         }
     }
 
+    pub fn overview(&self) -> Result<paneset_protocol::Overview, IpcError> {
+        let start = std::time::Instant::now();
+        let response = match self.send(Command::HudOverview) {
+            Err(IpcError::Daemon { code, .. }) if code == "invalid-request" => {
+                self.send(Command::Overview)
+            }
+            result => result,
+        };
+        tracing::debug!(roundtrip_us = start.elapsed().as_micros(), "overview_rpc");
+        match response {
+            Ok(ResponsePayload::Overview(view)) => Ok(view),
+            Err(IpcError::Daemon { code, .. }) if code == "invalid-request" => {
+                Ok(paneset_protocol::Overview {
+                    displays: self.list_displays()?,
+                    windows: self.list_windows(None, true)?,
+                    snapshots: self.list_snapshots().unwrap_or_default(),
+                })
+            }
+            Ok(other) => Err(IpcError::Protocol(format!(
+                "unexpected overview response: {other:?}"
+            ))),
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn list_displays(&self) -> Result<Vec<DisplayArea>, IpcError> {
         match self.send(Command::ListDisplays)? {
             ResponsePayload::Displays(d) => Ok(d),
@@ -142,11 +167,13 @@ impl IpcClient {
         count: usize,
         display_id: Option<DisplayId>,
         kind: ArrangementKind,
+        gap: Option<i32>,
     ) -> Result<OperationReport, IpcError> {
         match self.send(Command::ArrangeMru {
             count,
             display_id,
             kind,
+            gap,
         })? {
             ResponsePayload::Operation(op) => Ok(op),
             other => Err(IpcError::Protocol(format!(
@@ -159,8 +186,15 @@ impl IpcClient {
         &self,
         display_id: Option<DisplayId>,
         kind: ArrangementKind,
+        gap: Option<i32>,
+        fallback_display: Option<DisplayId>,
     ) -> Result<OperationReport, IpcError> {
-        match self.send(Command::ArrangeScreen { display_id, kind })? {
+        match self.send(Command::ArrangeScreen {
+            display_id,
+            kind,
+            gap,
+            fallback_display,
+        })? {
             ResponsePayload::Operation(op) => Ok(op),
             other => Err(IpcError::Protocol(format!(
                 "unexpected screen response: {other:?}"
@@ -201,6 +235,83 @@ impl IpcClient {
         }
     }
 
+    pub fn live_group_create(
+        &self,
+        window_ids: Vec<WindowId>,
+        display_id: Option<DisplayId>,
+        kind: ArrangementKind,
+        gap: Option<i32>,
+    ) -> Result<(OperationReport, Option<LiveGroupInfo>), IpcError> {
+        match self.send(Command::LiveGroupCreate {
+            window_ids,
+            display_id,
+            kind,
+            gap,
+        })? {
+            ResponsePayload::LiveGroupOperation { report, group } => Ok((report, group)),
+            other => Err(IpcError::Protocol(format!(
+                "unexpected live-group-create response: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn live_group_get(&self) -> Result<Option<LiveGroupInfo>, IpcError> {
+        match self.send(Command::LiveGroupGet)? {
+            ResponsePayload::LiveGroup(group) => Ok(group),
+            other => Err(IpcError::Protocol(format!(
+                "unexpected live-group-get response: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn live_group_resize(
+        &self,
+        seam_index: usize,
+        ratio_bps: u16,
+        commit: bool,
+    ) -> Result<(OperationReport, Option<LiveGroupInfo>), IpcError> {
+        match self.send(Command::LiveGroupResize {
+            seam_index,
+            ratio_bps,
+            commit,
+        })? {
+            ResponsePayload::LiveGroupOperation { report, group } => Ok((report, group)),
+            other => Err(IpcError::Protocol(format!(
+                "unexpected live-group-resize response: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn live_group_swap(&self) -> Result<(OperationReport, Option<LiveGroupInfo>), IpcError> {
+        match self.send(Command::LiveGroupSwap)? {
+            ResponsePayload::LiveGroupOperation { report, group } => Ok((report, group)),
+            other => Err(IpcError::Protocol(format!(
+                "unexpected live-group-swap response: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn live_group_dissolve(
+        &self,
+        restore: bool,
+    ) -> Result<(OperationReport, Option<LiveGroupInfo>), IpcError> {
+        match self.send(Command::LiveGroupDissolve { restore })? {
+            ResponsePayload::LiveGroupOperation { report, group } => Ok((report, group)),
+            other => Err(IpcError::Protocol(format!(
+                "unexpected live-group-dissolve response: {other:?}"
+            ))),
+        }
+    }
+
+    pub fn live_group_sync_scroll(&self, enabled: bool) -> Result<Option<LiveGroupInfo>, IpcError> {
+        match self.send(Command::LiveGroupSyncScroll { enabled })? {
+            ResponsePayload::LiveGroup(group) => Ok(group),
+            other => Err(IpcError::Protocol(format!(
+                "unexpected live-group-sync-scroll response: {other:?}"
+            ))),
+        }
+    }
+
     pub fn shutdown(&self) -> Result<(), IpcError> {
         match self.send(Command::Shutdown)? {
             ResponsePayload::Ack => Ok(()),
@@ -211,43 +322,12 @@ impl IpcClient {
     }
 }
 
-#[cfg(windows)]
-fn open_windows_pipe_with_retry(socket: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::ERROR_PIPE_BUSY;
-    use windows::Win32::System::Pipes::WaitNamedPipeW;
-    use windows::core::PCWSTR;
-
-    let wide: Vec<u16> = socket
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    for attempt in 0..5 {
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(socket)
-        {
-            Ok(file) => return Ok(file),
-            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) && attempt < 4 => unsafe {
-                let _ = WaitNamedPipeW(PCWSTR(wide.as_ptr()), 1_000);
-            },
-            Err(err) => return Err(err),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::TimedOut,
-        "Named Pipe busy timeout",
-    ))
-}
-
 fn send_request(socket: &Path, req: &Request) -> Result<Response, IpcError> {
     #[cfg(unix)]
     let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
     #[cfg(windows)]
-    let mut stream = open_windows_pipe_with_retry(socket)?;
+    let mut stream =
+        paneset_platform::windows::connect_pipe(socket, std::time::Duration::from_secs(1))?;
 
     let mut line = serde_json::to_string(req).map_err(|e| IpcError::Protocol(e.to_string()))?;
     line.push('\n');

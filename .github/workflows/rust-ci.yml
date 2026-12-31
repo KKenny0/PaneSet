@@ -9,6 +9,62 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  design-system:
+    name: PaneSet design and Windows preview
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: paper-preview
+
+      - name: Check component contracts and token generation
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python tools/design_system.py
+          python tools/design_system_guard_e2e.py
+          npm exec --yes --package=typescript@5.8.3 -- tsc --strict --noEmit --lib "es2022,dom" designs/paneset-system/project/components/index.d.ts
+          rustc --edition=2024 --crate-name paneset_theme --crate-type lib designs/paneset-system/project/native/tokens.rs -D warnings --emit=metadata
+
+      - name: Check the offline gallery in Edge and Chrome
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check playwright==1.60.0 pywin32==311 psutil==7.2.2
+          python tools/design_system_e2e.py --channel msedge
+          python tools/design_system_e2e.py --channel chrome
+
+      - name: Check the optional Windows theme and preview
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo clippy --locked -p paneset-win-ui --features paper-ui --all-targets -- -D warnings
+          cargo test --locked -p paneset-win-ui --features paper-ui -- --test-threads=1
+          cargo clippy --locked -p paneset-win-ui --features paper-preview --all-targets -- -D warnings
+          cargo test --locked -p paneset-win-ui --features paper-preview -- --test-threads=1
+
+      - name: Exercise the unpacked Windows preview on an isolated desktop
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fetch --locked
+          $package = ./tools/package-paper.ps1 -Check -TargetDirectory target | Select-Object -Last 1
+          $preview = Join-Path (Split-Path $package) 'check\PaneSet-Paper-Windows'
+          python tools/paper_preview_e2e.py "$preview"
+          python tools/keyboard_e2e.py (Join-Path $preview 'bin')
+
   build-and-test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -25,6 +81,10 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Type-check macOS theme tokens
+        if: runner.os == 'macOS'
+        run: swiftc -typecheck designs/paneset-system/project/native/PaneSetTokens.swift
 
       - name: Check formatting
         run: cargo fmt --all -- --check

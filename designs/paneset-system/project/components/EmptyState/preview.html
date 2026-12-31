@@ -1,0 +1,9 @@
+<!-- @dsCard group="窗口" height=414 width=736 subtitle="空状态" -->
+<div class="ps-demo" data-part="EmptyState"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.EmptyState({kind:"start"})];
+  document.querySelector('[data-part="EmptyState"]').append(...items);
+}
+</script>

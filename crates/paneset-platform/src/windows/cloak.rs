@@ -43,7 +43,7 @@ fn resolve_set_window_composition_attribute() -> Option<SetWindowCompositionAttr
     })
 }
 
-fn is_window_cloaked(hwnd: HWND) -> bool {
+fn window_cloaked(hwnd: HWND) -> Option<bool> {
     let mut cloaked: i32 = 0;
     let hr = unsafe {
         DwmGetWindowAttribute(
@@ -53,7 +53,26 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
             size_of::<i32>() as u32,
         )
     };
-    hr == 0 && cloaked != 0
+    (hr == 0).then_some(cloaked != 0)
+}
+
+pub fn legacy_visible(record: &HiddenWindowRecord) -> bool {
+    let Ok(raw) = usize::try_from(record.window_id.0) else {
+        return false;
+    };
+    let hwnd = raw as HWND;
+    let mut pid = 0;
+    if hwnd.is_null()
+        || unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+        || pid != record.pid
+    {
+        return false;
+    }
+    match record.method {
+        HideMethod::WinShowHide => unsafe { IsWindowVisible(hwnd) != 0 },
+        HideMethod::WinCloak => window_cloaked(hwnd) == Some(false),
+        _ => false,
+    }
 }
 
 pub fn probe_cloak_available() -> bool {
@@ -90,7 +109,7 @@ pub fn hide_windows(window_ids: &[WindowId], use_cloak: bool) -> Vec<HideResult>
             unsafe {
                 GetWindowThreadProcessId(hwnd, &mut pid);
             }
-            if use_cloak && set_window_cloaked(hwnd, true) && is_window_cloaked(hwnd) {
+            if use_cloak && set_window_cloaked(hwnd, true) && window_cloaked(hwnd) == Some(true) {
                 return HideResult {
                     window_id: id,
                     record: Some(HiddenWindowRecord {
@@ -130,6 +149,20 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
     records
         .iter()
         .map(|rec| {
+            if matches!(rec.method, HideMethod::WinStage { .. }) {
+                let success = super::stage::restore(rec);
+                return WindowOpResult {
+                    window_id: rec.window_id,
+                    success,
+                    elevated: false,
+                    message: if success {
+                        "已处理演示恢复"
+                    } else {
+                        "演示窗口恢复失败"
+                    }
+                    .into(),
+                };
+            }
             let hwnd = rec.window_id.0 as usize as HWND;
             if unsafe { IsWindow(hwnd) } == 0 {
                 return WindowOpResult {
@@ -139,17 +172,26 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
                     message: "窗口已关闭。".into(),
                 };
             }
+            let mut pid = 0;
+            if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid != rec.pid {
+                return WindowOpResult {
+                    window_id: rec.window_id,
+                    success: false,
+                    elevated: false,
+                    message: "窗口所属进程已变化。".into(),
+                };
+            }
             let ok = match rec.method {
                 HideMethod::WinCloak => {
-                    set_window_cloaked(hwnd, false)
-                        || unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) != 0 }
+                    set_window_cloaked(hwnd, false) && window_cloaked(hwnd) == Some(false)
                 }
-                _ => {
-                    unsafe {
+                HideMethod::WinShowHide => unsafe {
+                    if IsWindowVisible(hwnd) == 0 {
                         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     }
-                    true
-                }
+                    IsWindowVisible(hwnd) != 0
+                },
+                _ => false,
             };
             WindowOpResult {
                 window_id: rec.window_id,

@@ -17,6 +17,7 @@ pub enum WindowScope {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusZone {
+    Initial,
     Search,
     Grid,
 }
@@ -45,12 +46,21 @@ pub struct HotkeyConflict {
 pub enum SettingsTab {
     #[default]
     Shortcuts,
+    General,
     Layout,
+    LiveGroup,
     Appearance,
+    Diagnostics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
+    CloseHud,
+    EnterStage,
+    ToggleOutput,
+    StageSelect(WindowId),
+    ReleaseStage(WindowId),
+    ExitStage,
     SearchBox,
     SearchClear,
     MruQuick(usize),
@@ -64,10 +74,12 @@ pub enum HitTarget {
     RotateSelected,
     MoveSelected(usize, isize),
     RemoveSelected(usize),
+    ToggleLiveGroup,
     CommitArrange,
     UndoLatest,
     TraySummonHud,
     TrayMru2,
+    TraySelectScreen,
     TrayArrangeScreen,
     TrayUndoLatest,
     TrayRestoreSnapshot(usize),
@@ -82,12 +94,18 @@ pub enum HitTarget {
     SettingsDragModifier(DragModifier),
     SettingsGap(i32),
     SettingsDefaultLayout(ArrangementKind),
+    SettingsToggleDefaultLiveGroup,
     SettingsTheme(ThemePreference),
+    SettingsTransparency,
+    SettingsTransparencyStep(i8),
     SettingsToggleStartup,
     SettingsResetDefaults,
     SettingsClose,
     ToastUndo,
     ToastDismiss,
+    LiveGroupSyncScroll,
+    LiveGroupSwap,
+    LiveGroupDissolve,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -112,6 +130,43 @@ impl HitMap {
         }
     }
 
+    pub fn clip(&mut self, viewport: DipRect) {
+        self.regions.retain_mut(|region| {
+            let Some(rect) = region.rect.intersect(viewport) else {
+                return false;
+            };
+            region.rect = rect;
+            true
+        })
+    }
+    #[cfg(windows)]
+    pub fn feedback(
+        &self,
+        p: &mut crate::d2d::FramePainter<'_>,
+        hover: Option<HitTarget>,
+        pal: &crate::theme::Palette,
+    ) {
+        let down = crate::hotkeys::logical_primary_button_down();
+        for (i, r) in self.regions.iter().enumerate() {
+            let alpha = if Some(r.target) != hover {
+                0.
+            } else if down {
+                0.14
+            } else {
+                0.035
+            };
+            let a = p.motion.value(crate::motion::Track::Feedback(i), alpha);
+            if a > 0. {
+                p.fill_rounded_rect(r.rect, 8., pal.ink_primary.with_alpha(a))
+            }
+        }
+    }
+    pub fn bounds_for(&self, target: HitTarget) -> Option<DipRect> {
+        self.regions
+            .iter()
+            .find(|r| r.target == target)
+            .map(|r| r.rect)
+    }
     pub fn hit_test(&self, x: f32, y: f32) -> Option<HitTarget> {
         self.regions
             .iter()
@@ -126,6 +181,7 @@ pub struct Surface1State {
     pub target_display: DisplayId,
     pub scope: WindowScope,
     pub layout_kind: ArrangementKind,
+    pub create_live_group: bool,
     pub gap_px: i32,
     pub undo_shortcut: String,
     pub search: SearchInputState,
@@ -133,11 +189,21 @@ pub struct Surface1State {
     pub focused_filtered_idx: usize,
     pub scroll_y: f32,
     pub max_scroll_y: f32,
+    pub queue_offset: usize,
+    pub queue_limit: usize,
+    pub(crate) reveal_selected: Option<usize>,
+    selection_edited: bool,
     pub hovered: Option<HitTarget>,
     pub minimized_windows: Vec<WindowInfo>,
     pub minimized_expanded: bool,
     pub snapshots: Vec<SnapshotSummary>,
     pub notice: Option<HudNotice>,
+    pub stage: Option<paneset_protocol::StageStatus>,
+    pub stage_output_active: bool,
+    pub stage_capture_excluded: bool,
+    pub stage_selection: Option<WindowId>,
+    #[cfg(all(windows, feature = "paper-ui"))]
+    pub(crate) titles: crate::d2d::titles::Titles,
     selection: OverviewSelection,
     foreground_id: Option<WindowId>,
 }
@@ -161,7 +227,8 @@ impl Surface1State {
             }
         }
 
-        let fg_candidate = foreground.and_then(|fg| active.iter().find(|w| w.identity.id == fg));
+        let fg_candidate =
+            foreground.and_then(|fg| active.iter().find(|w| w.identity.id == fg && !w.elevated));
         let target_display = fg_candidate
             .map(|w| w.display_id)
             .filter(|id| displays.iter().any(|d| d.id == *id))
@@ -176,7 +243,7 @@ impl Surface1State {
             .map(|d| d.work_area)
             .unwrap_or_else(|| Rect::new(0, 0, 1920, 1080));
 
-        let preselect_fg = fg_candidate.and_then(|w| (!w.elevated).then_some(w.identity.id));
+        let preselect_fg = fg_candidate.map(|w| w.identity.id);
         let selection = OverviewSelection::new(active, preselect_fg, work_area);
 
         Self {
@@ -184,27 +251,57 @@ impl Surface1State {
             target_display,
             scope: WindowScope::AllScreens,
             layout_kind: initial_layout,
+            create_live_group: false,
             gap_px: DEFAULT_GAP,
             undo_shortcut: "Ctrl+Alt+Z".into(),
             search: SearchInputState::default(),
-            focus_zone: FocusZone::Search,
+            focus_zone: if cfg!(feature = "paper-ui") {
+                FocusZone::Grid
+            } else {
+                FocusZone::Initial
+            },
             focused_filtered_idx: 0,
             scroll_y: 0.0,
             max_scroll_y: 0.0,
+            queue_offset: 0,
+            queue_limit: 0,
+            reveal_selected: None,
+            selection_edited: false,
             hovered: None,
             minimized_windows,
             minimized_expanded: false,
             snapshots,
             notice: None,
+            stage: None,
+            stage_output_active: false,
+            stage_capture_excluded: false,
+            stage_selection: None,
+            #[cfg(all(windows, feature = "paper-ui"))]
+            titles: Self::title_index(&selection),
             selection,
-            foreground_id: foreground,
+            foreground_id: preselect_fg,
         }
+    }
+
+    pub fn stage_controls(&self) -> bool {
+        self.stage
+            .as_ref()
+            .is_some_and(|s| s.phase != paneset_protocol::StagePhase::Idle)
     }
 
     pub fn foreground_id(&self) -> Option<WindowId> {
         self.foreground_id
     }
 
+    #[cfg(all(windows, feature = "paper-ui"))]
+    fn title_index(selection: &OverviewSelection) -> crate::d2d::titles::Titles {
+        crate::d2d::titles::Titles::new(
+            selection
+                .candidates()
+                .iter()
+                .map(|w| (w.info.app_name.as_str(), w.info.title.as_str())),
+        )
+    }
     pub fn candidates(&self) -> &[OverviewItem] {
         self.selection.candidates()
     }
@@ -282,6 +379,42 @@ impl Surface1State {
         }
     }
 
+    pub fn focused_candidate(&self) -> Option<usize> {
+        self.filtered_candidate_indices()
+            .get(self.focused_filtered_idx)
+            .copied()
+    }
+
+    pub fn can_quick_arrange(&self) -> bool {
+        !self.selection_edited
+            && self.search.is_empty()
+            && self.focus_zone != FocusZone::Search
+            && self.scope == WindowScope::AllScreens
+    }
+
+    pub fn search_changed(&mut self) {
+        self.focus_zone = FocusZone::Search;
+        self.reset_grid();
+        self.notice = None;
+    }
+
+    fn reset_grid(&mut self) {
+        self.scroll_y = 0.;
+        self.focused_filtered_idx = 0;
+        self.hovered = None;
+    }
+
+    pub fn focus_candidate(&mut self, candidate_idx: usize) {
+        if let Some(pos) = self
+            .filtered_candidate_indices()
+            .iter()
+            .position(|&i| i == candidate_idx)
+        {
+            self.focused_filtered_idx = pos;
+            self.focus_zone = FocusZone::Grid;
+        }
+    }
+
     pub fn toggle_candidate(&mut self, candidate_idx: usize) {
         let Some(item) = self.selection.candidates().get(candidate_idx) else {
             return;
@@ -296,10 +429,15 @@ impl Surface1State {
             });
             return;
         }
+        if !item.valid && self.order_of(candidate_idx).is_none() {
+            return;
+        }
         self.notice = None;
+        self.selection_edited = true;
         let currently_selected = self.selection.order_of(candidate_idx).is_some();
         self.selection
             .set_selected(candidate_idx, !currently_selected);
+        self.reveal_selected = self.order_of(candidate_idx);
     }
 
     pub fn toggle_focused(&mut self) {
@@ -311,6 +449,10 @@ impl Surface1State {
 
     pub fn move_selected(&mut self, candidate_idx: usize, delta: isize) {
         self.selection.move_selected(candidate_idx, delta);
+        if let Some(order) = self.order_of(candidate_idx) {
+            self.selection_edited = true;
+            self.reveal_selected = Some(order);
+        }
     }
 
     pub fn rotate_selected(&mut self) {
@@ -320,20 +462,21 @@ impl Surface1State {
         }
         let first = ordered[0];
         let steps = (ordered.len() - 1) as isize;
-        self.selection.move_selected(first, steps);
+        self.move_selected(first, steps);
     }
 
     pub fn set_target_display(&mut self, display_id: DisplayId) {
         if self.displays.iter().any(|d| d.id == display_id) {
             self.target_display = display_id;
-            self.clamp_focus();
+            if self.scope == WindowScope::TargetScreen {
+                self.reset_grid();
+            }
         }
     }
 
     pub fn set_scope(&mut self, scope: WindowScope) {
         self.scope = scope;
-        self.scroll_y = 0.0;
-        self.clamp_focus();
+        self.reset_grid();
     }
 
     pub fn set_layout_kind(&mut self, kind: ArrangementKind) {
@@ -369,6 +512,10 @@ impl Surface1State {
             }
         }
         self.selection.refresh(&active);
+        #[cfg(all(windows, feature = "paper-ui"))]
+        {
+            self.titles = Self::title_index(&self.selection);
+        }
         self.minimized_windows = minimized;
         self.snapshots = snapshots;
         self.notice = Some(notice);
@@ -381,7 +528,10 @@ impl Surface1State {
             self.focused_filtered_idx = 0;
             return;
         }
-        self.focus_zone = FocusZone::Grid;
+        if self.focus_zone == FocusZone::Search {
+            self.focus_zone = FocusZone::Grid;
+            return;
+        }
         let current = self.focused_filtered_idx as isize;
         let next = (current + delta).clamp(0, (len - 1) as isize);
         self.focused_filtered_idx = next as usize;
@@ -415,7 +565,21 @@ impl Surface1State {
                 if selected_count >= 2 && !fits {
                     message = "目标窗口小于 240×160，请减少选择或改用网格。".to_string();
                 }
-                let can_confirm = selected_count >= 2 && !has_invalid && fits;
+                let mut can_confirm =
+                    selected_count >= 2 && !has_invalid && fits && !self.search.is_composing();
+                if !self.search.committed().trim().is_empty() {
+                    match self.focused_candidate() {
+                        None => {
+                            message = "没有匹配的窗口，按 Esc 清空搜索".into();
+                            can_confirm = false;
+                        }
+                        Some(idx) if self.order_of(idx).is_none() => {
+                            message = "按 Shift+Enter 加入搜索结果，或按 Esc 清空搜索".into();
+                            can_confirm = false;
+                        }
+                        _ => {}
+                    }
+                }
                 let preview_areas = if has_invalid || selected_count == 0 {
                     Vec::new()
                 } else {
@@ -570,5 +734,61 @@ mod tests {
         assert_eq!(map.hit_test(175.0, 15.0), Some(HitTarget::SearchClear));
         assert_eq!(map.hit_test(50.0, 50.0), Some(HitTarget::SearchBox));
         assert_eq!(map.hit_test(250.0, 50.0), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn thumbnail_bounds_follow_work_area_and_scale() {
+        use crate::{hud_overview::compute_grid_thumb_slots, layout_box::DpiScale};
+        for (w, h) in [(1366., 728.), (1920., 1040.), (2560., 1400.)] {
+            for dpi in [96, 120, 144, 192] {
+                let scale = DpiScale::from_dpi(dpi);
+                let bounds = DipRect::new(
+                    0.,
+                    0.,
+                    (scale.to_dip(w) - 32.).min(1240.),
+                    (scale.to_dip(h) - 16.).min(800.),
+                );
+                for count in [0, 1, 6, 30] {
+                    let mut state = Surface1State::new(
+                        vec![display(1, 0, true)],
+                        (1..=count)
+                            .map(|i| window(i, "应用", "文档", 1, false, false))
+                            .collect(),
+                        None,
+                        None,
+                        vec![],
+                        ArrangementKind::Automatic,
+                    );
+                    for offset in [0., f32::MAX] {
+                        state.scroll_y = offset;
+                        let (slots, viewport) = compute_grid_thumb_slots(bounds, scale, &mut state);
+                        assert_eq!(slots.len(), count as usize);
+                        assert!(viewport.h > 0. && viewport.w > 0.);
+                        for (i, slot) in slots.iter().enumerate() {
+                            assert!(
+                                slot.slot_px.left >= slot.viewport_px.left
+                                    && slot.slot_px.right <= slot.viewport_px.right
+                            );
+                            assert!(slot.slot_px.height() > 0 && slot.slot_px.width() > 0);
+                            assert!(
+                                slots[..i]
+                                    .iter()
+                                    .all(|other| other.slot_px.intersect(slot.slot_px).is_none())
+                            );
+                        }
+                        if count > 0 {
+                            let edge = if offset == 0. {
+                                slots.first()
+                            } else {
+                                slots.last()
+                            }
+                            .unwrap();
+                            assert!(edge.slot_px.intersect(edge.viewport_px).is_some());
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -1,0 +1,9 @@
+<!-- @dsCard group="窗口" height=206 width=864 subtitle="布局预览" -->
+<div class="ps-demo" data-part="LayoutPreview"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.LayoutPreview(),P.LayoutPreview({count:3,layout:2}),P.LayoutPreview({count:4,layout:3})];
+  document.querySelector('[data-part="LayoutPreview"]').append(...items);
+}
+</script>

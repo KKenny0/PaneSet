@@ -1,10 +1,13 @@
+use crate::theme::MAX_TRANSPARENCY;
 use std::cell::RefCell;
 use std::rc::Rc;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 
 use paneset_protocol::{ArrangementKind, DaemonStatus, Rect};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ValidateRect,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ScreenToClient,
+    ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -13,10 +16,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
-    GetCursorPos, GetWindowLongPtrW, HCURSOR, HWND_TOPMOST, IDC_ARROW, LoadCursorW, PostMessageW,
-    RegisterClassW, SW_HIDE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SYSCHAR,
-    WM_SYSKEYDOWN, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetCursorPos, GetWindowLongPtrW, HCURSOR, HTCAPTION, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
+    LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SWP_SHOWWINDOW, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSEMOVE, WM_PAINT, WM_SYSCHAR, WM_SYSKEYDOWN,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
@@ -24,7 +28,7 @@ use crate::d2d::{
     DCompSurface, FramePainter, GraphicsContext, TextAlign, TextStyle, apply_window_backdrop,
     rect_to_protocol, resolve_backdrop,
 };
-use crate::layout_box::{DipRect, DpiScale};
+use crate::layout_box::{DipRect, DpiScale, controls as dim};
 use crate::settings::{
     AppSettings, DragModifier, HotkeyCombo, HotkeySlot, ThemePreference, is_modifier_vk,
 };
@@ -34,9 +38,15 @@ use crate::theme::{BackdropKind, Palette, ThemeMode};
 pub const SETTINGS_WINDOW_CLASS: windows::core::PCWSTR = w!("PaneSetSettingsWindow");
 pub const WM_APP_SETTINGS_CHANGED: u32 = 0x8000 + 0x45;
 
-const SETTINGS_W_DIP: f32 = 780.0;
-const SETTINGS_H_DIP: f32 = 548.0;
-const SETTINGS_RADIUS_DIP: f32 = 10.0;
+const SETTINGS_W_DIP: f32 = 880.0;
+const SETTINGS_H_DIP: f32 = 660.0;
+#[cfg(feature = "paper-ui")]
+use crate::paper::{self, tokens, windows::rgba};
+#[cfg(feature = "paper-ui")]
+const SETTINGS_RADIUS_DIP: f32 = tokens::RADIUS_SHELL;
+#[cfg(not(feature = "paper-ui"))]
+const SETTINGS_RADIUS_DIP: f32 = 20.0;
+const SIDEBAR_W_DIP: f32 = 196.0;
 
 struct SettingsInner {
     host_hwnd: HWND,
@@ -44,6 +54,7 @@ struct SettingsInner {
     surface: Option<DCompSurface>,
     theme: ThemeMode,
     backdrop: BackdropKind,
+    preview: Option<u8>,
     tab: SettingsTab,
     settings: AppSettings,
     status: Option<DaemonStatus>,
@@ -90,8 +101,8 @@ impl SettingsWindow {
                 WS_POPUP,
                 0,
                 0,
-                780,
-                548,
+                840,
+                640,
                 Some(host_hwnd),
                 None,
                 Some(hinstance.into()),
@@ -112,6 +123,7 @@ impl SettingsWindow {
             settings,
             status: None,
             os_conflicts: Vec::new(),
+            preview: None,
             recording_slot: None,
             inline_feedback: None,
             hovered: None,
@@ -133,6 +145,28 @@ impl SettingsWindow {
 
     pub fn is_visible(&self) -> bool {
         self.inner.borrow().visible
+    }
+
+    #[cfg(feature = "paper-ui")]
+    pub fn select_tab(&self, tab: SettingsTab) {
+        let mut inner = self.inner.borrow_mut();
+        inner.tab = tab;
+        inner.recording_slot = None;
+        inner.inline_feedback = None;
+        if inner.visible {
+            render_settings(self.hwnd, &mut inner);
+        }
+    }
+
+    pub(crate) fn capture_hotkey(&self, combo: HotkeyCombo) -> bool {
+        let mut inner = self.inner.borrow_mut();
+        if inner.visible
+            && let Some(slot) = inner.recording_slot
+        {
+            record_combo(self.hwnd, &mut inner, slot, combo);
+            return true;
+        }
+        false
     }
 
     pub fn current_settings(&self) -> AppSettings {
@@ -176,8 +210,8 @@ impl SettingsWindow {
         let work_area = active_monitor_work_area();
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
         let scale = DpiScale::from_dpi(dpi);
-        let width_px = scale.to_px_i32(SETTINGS_W_DIP).min(work_area.width - 24);
-        let height_px = scale.to_px_i32(SETTINGS_H_DIP).min(work_area.height - 24);
+        let width_px = scale.to_px_i32(SETTINGS_W_DIP).min(work_area.width - 32);
+        let height_px = scale.to_px_i32(SETTINGS_H_DIP).min(work_area.height - 32);
         let x = work_area.x + (work_area.width - width_px) / 2;
         let y = work_area.y + (work_area.height - height_px) / 2;
 
@@ -203,8 +237,8 @@ impl SettingsWindow {
                 height_px,
                 SWP_SHOWWINDOW,
             );
-            let _ = SetForegroundWindow(self.hwnd);
         }
+        crate::hotkeys::focus_keyboard_window(self.hwnd);
 
         let mut inner = self.inner.borrow_mut();
         inner.visible = true;
@@ -236,6 +270,11 @@ fn hide_settings_inner(hwnd: HWND, inner: &mut SettingsInner) {
         return;
     }
     inner.visible = false;
+    if inner.preview.take().is_some() {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
     inner.recording_slot = None;
     inner.hovered = None;
     inner.hit_map.clear();
@@ -289,7 +328,10 @@ struct SettingsView<'a> {
 }
 
 fn render_settings(_hwnd: HWND, inner: &mut SettingsInner) {
-    let palette = Palette::for_mode(inner.theme);
+    let palette = Palette::for_mode(inner.theme).with_transparency(
+        inner.preview.or(inner.settings.transparency),
+        inner.backdrop,
+    );
     let backdrop = inner.backdrop;
     let graphics = Rc::clone(&inner.graphics);
 
@@ -309,8 +351,9 @@ fn render_settings(_hwnd: HWND, inner: &mut SettingsInner) {
         return;
     };
 
-    let _ = surface.render(&graphics, |p| {
+    let _ = surface.render_panel(&graphics, |p| {
         paint_settings(p, &palette, backdrop, &view, hit_map);
+        hit_map.feedback(p, view.hovered, &palette);
     });
 }
 
@@ -323,922 +366,866 @@ fn paint_settings(
 ) {
     p.draw_window_shell(pal, backdrop, SETTINGS_RADIUS_DIP);
     let root = p.bounds_dip.inset(1.0, 1.0);
-    let (sidebar, main_pane) = root.split_left(184.0, 1.0);
-    p.fill_rect(
-        DipRect::new(main_pane.x - p.one_px(), root.y, p.one_px(), root.h),
-        pal.divider,
-    );
-
-    paint_sidebar(p, pal, sidebar, view, hit_map);
-
-    let (head, rest) = main_pane.split_top(48.0, 1.0);
-    p.fill_rect(
-        DipRect::new(main_pane.x, head.bottom(), main_pane.w, p.one_px()),
-        pal.divider,
-    );
-    let (body, footer) = rest.split_bottom(46.0, 1.0);
-    p.fill_rect(
-        DipRect::new(main_pane.x, footer.y - p.one_px(), main_pane.w, p.one_px()),
-        pal.divider,
-    );
-
-    let head_title = match view.tab {
-        SettingsTab::Shortcuts => "快捷键与冲突检测",
-        SettingsTab::Layout => "排布几何与拖动投放",
-        SettingsTab::Appearance => "光学主题、启动与系统状态",
-    };
-    let head_inner = head.inset(18.0, 10.0);
+    use crate::motion::Track;
+    use SettingsTab::*;
+    let compact = root.h < 540. || root.w < 760.;
+    let (head, body) = root.split_top(if compact { 40. } else { 56. }, 1.);
+    let (side, main) = body.split_left(if compact { 148. } else { SIDEBAR_W_DIP }, 1.);
+    #[cfg(feature = "paper-ui")]
+    {
+        p.push_clip(side);
+        let inner = DipRect::new(side.x, side.y, side.w + SETTINGS_RADIUS_DIP, side.h);
+        p.panel_background(
+            inner,
+            SETTINGS_RADIUS_DIP,
+            rgba(tokens::MENU_FILL, pal.mode).with_alpha(pal.hud_fill(backdrop).a),
+        );
+        p.pop_clip();
+    }
+    p.fill_rect(DipRect::new(root.x, head.bottom(), root.w, 1.), pal.divider);
+    p.draw_paneset_mark(head.x + 20., head.y + (head.h - 24.) / 2., 24., pal.accent);
     p.draw_text(
-        head_title,
-        DipRect::new(
-            head_inner.x,
-            head_inner.y,
-            head_inner.w - 34.0,
-            head_inner.h,
-        ),
+        if cfg!(feature = "paper-ui") {
+            "PaneSet"
+        } else {
+            "PaneSet   设置"
+        },
+        head.split_left(54., 0.).1,
         TextStyle::Brand,
         pal.ink_primary,
         TextAlign::Left,
         true,
     );
-    let close_btn = DipRect::new(head_inner.right() - 26.0, head_inner.y + 1.0, 26.0, 26.0);
+    let close = DipRect::new(head.right() - 48., head.y + head.h / 2. - 16., 32., 32.);
     if view.hovered == Some(HitTarget::SettingsClose) {
-        p.fill_rounded_rect(close_btn, 5.0, pal.elevated_hover);
+        p.fill_rounded_rect(close, dim::RADIUS_FIELD, pal.elevated_hover);
     }
-    p.draw_text(
-        "×",
-        close_btn,
-        TextStyle::Brand,
-        pal.ink_secondary,
-        TextAlign::Center,
-        true,
-    );
-    hit_map.push(close_btn, HitTarget::SettingsClose);
-
-    let content = body.inset(18.0, 12.0);
-    match view.tab {
-        SettingsTab::Shortcuts => paint_shortcuts_tab(p, pal, content, view, hit_map),
-        SettingsTab::Layout => {
-            paint_layout_tab(p, pal, content, view.settings, view.hovered, hit_map)
-        }
-        SettingsTab::Appearance => paint_appearance_tab(
-            p,
-            pal,
-            content,
-            view.settings,
-            view.status,
-            view.hovered,
-            hit_map,
-        ),
-    }
-
-    paint_footer(p, pal, footer, view, hit_map);
-}
-
-fn paint_sidebar(
-    p: &mut FramePainter<'_>,
-    pal: &Palette,
-    sidebar: DipRect,
-    view: &SettingsView<'_>,
-    hit_map: &mut HitMap,
-) {
-    let active_tab = view.tab;
-    let settings = view.settings;
-    let os_conflicts = view.os_conflicts;
-    let status = view.status;
-    let hovered = view.hovered;
-    let inner = sidebar.inset(12.0, 14.0);
-    let (brand, rest) = inner.split_top(42.0, 14.0);
-    p.draw_paneset_mark(brand.x + 2.0, brand.y + 5.0, 20.0, pal.jade);
-    p.draw_text(
-        "PaneSet",
-        DipRect::new(brand.x + 28.0, brand.y + 1.0, brand.w - 28.0, 18.0),
-        TextStyle::Brand,
-        pal.ink_primary,
-        TextAlign::Left,
-        true,
-    );
-    p.draw_text(
-        "偏好设置 · v2",
-        DipRect::new(brand.x + 28.0, brand.y + 19.0, brand.w - 28.0, 16.0),
-        TextStyle::Caption,
-        pal.ink_tertiary,
-        TextAlign::Left,
-        true,
-    );
-
-    let (mut nav_area, foot_area) = rest.split_bottom(42.0, 8.0);
-    let key_warn = settings.hotkeys.has_photoshop_undo_conflict() || !os_conflicts.is_empty();
+    p.draw_icon_close(close.inset_all(9.), pal.ink_secondary);
+    hit_map.push(close, HitTarget::SettingsClose);
+    let sidebar = side.inset(12., if compact { 8. } else { 20. });
     let tabs = [
-        (SettingsTab::Shortcuts, "快捷键", key_warn),
-        (SettingsTab::Layout, "排布与拖动", false),
-        (SettingsTab::Appearance, "外观与启动", false),
+        (General, "常规"),
+        (Shortcuts, "快捷键"),
+        (Layout, "窗口排布"),
+        (LiveGroup, "活组"),
+        (Appearance, "外观"),
+        (Diagnostics, "关于与诊断"),
     ];
-    for (tab_id, label, warn) in tabs {
-        let (btn, next) = nav_area.split_top(34.0, 4.0);
-        nav_area = next;
-        let selected = active_tab == tab_id;
-        let is_hover = hovered == Some(HitTarget::SettingsTab(tab_id));
-        if selected {
-            p.fill_rounded_rect(btn, 6.0, pal.jade_soft);
-            p.stroke_rounded_rect(btn, 6.0, p.one_px(), pal.jade_ring);
-        } else if is_hover {
-            p.fill_rounded_rect(btn, 6.0, pal.elevated_hover);
+    let h = (sidebar.h / tabs.len() as f32 - dim::NAV_GAP).min(dim::NAV_HEIGHT);
+    let nav = |i: usize| {
+        DipRect::new(
+            sidebar.x,
+            if i == 5 {
+                sidebar.bottom() - h
+            } else {
+                sidebar.y + i as f32 * (h + dim::NAV_GAP)
+            },
+            sidebar.w,
+            h,
+        )
+    };
+    let active = tabs.iter().position(|(t, _)| *t == view.tab).unwrap_or(1);
+    let slider = p.motion.rect(Track::Nav, nav(active));
+    #[cfg(feature = "paper-ui")]
+    paper::selected(p, slider, pal, tokens::NAV_ACTIVE);
+    #[cfg(not(feature = "paper-ui"))]
+    {
+        p.fill_rounded_rect(slider, dim::RADIUS_SEGMENT, pal.indicator);
+        p.stroke_rounded_rect(slider, dim::RADIUS_SEGMENT, p.one_px(), pal.border);
+    }
+    for (i, (tab, label)) in tabs.iter().enumerate() {
+        let r = nav(i);
+        let target = HitTarget::SettingsTab(*tab);
+        if view.hovered == Some(target) && active != i {
+            p.fill_rounded_rect(r, dim::RADIUS_SEGMENT, pal.elevated_hover)
+        }
+        let icon = DipRect::new(r.x + 12., r.y + (r.h - 16.) / 2., 16., 16.);
+        let ink = if active == i {
+            pal.accent
+        } else {
+            pal.ink_secondary
+        };
+        match tab {
+            General => p.draw_icon_settings(icon, ink),
+            Shortcuts => {
+                p.stroke_rounded_rect(icon.inset(0., 2.), 3., 1.4, ink);
+                for j in 0..3 {
+                    p.fill_rounded_rect(
+                        DipRect::new(icon.x + 3. + 4. * j as f32, icon.y + 5., 2., 2.),
+                        1.,
+                        ink,
+                    )
+                }
+                p.draw_line(
+                    icon.x + 4.,
+                    icon.y + 10.,
+                    icon.x + 12.,
+                    icon.y + 10.,
+                    1.4,
+                    ink,
+                );
+            }
+            Layout => p.draw_layout_glyph(icon, ArrangementKind::Grid, ink),
+            LiveGroup => p.draw_icon_link(icon, ink),
+            Appearance => {
+                p.stroke_circle(icon.x + 8., icon.y + 8., 7., 1.5, ink);
+                p.fill_rounded_rect(icon.inset_all(4.), 4., ink);
+            }
+            Diagnostics => {
+                p.stroke_circle(icon.x + 8., icon.y + 8., 7., 1.5, ink);
+                p.draw_text(
+                    "i",
+                    icon,
+                    TextStyle::SmallMedium,
+                    ink,
+                    TextAlign::Center,
+                    true,
+                );
+            }
         }
         p.draw_text(
             label,
-            DipRect::new(btn.x + 10.0, btn.y, btn.w - 28.0, btn.h),
-            TextStyle::BodyMedium,
-            if selected { pal.jade } else { pal.ink_primary },
+            r.split_left(38., 0.).1,
+            TextStyle::Body,
+            if cfg!(feature = "paper-ui") {
+                ink
+            } else {
+                pal.ink_primary
+            },
             TextAlign::Left,
             true,
         );
-        if warn {
-            let dot = DipRect::new(btn.right() - 14.0, btn.y + 13.0, 7.0, 7.0);
-            p.fill_rounded_rect(dot, 3.5, pal.amber);
+        if *tab == Shortcuts && !view.os_conflicts.is_empty() {
+            p.fill_rounded_rect(
+                DipRect::new(r.right() - 14., r.y + r.h / 2. - 3., 6., 6.),
+                3.,
+                pal.crimson,
+            )
         }
-        hit_map.push(btn, HitTarget::SettingsTab(tab_id));
+        hit_map.push(r, target)
     }
-
     p.fill_rect(
-        DipRect::new(foot_area.x, foot_area.y, foot_area.w, p.one_px()),
+        DipRect::new(side.right(), side.y, p.one_px(), side.h),
         pal.divider,
     );
-    let dot = DipRect::new(foot_area.x + 4.0, foot_area.y + 12.0, 6.0, 6.0);
-    p.fill_rounded_rect(
-        dot,
-        3.0,
-        if status.is_some() {
-            pal.jade
-        } else {
-            pal.crimson
-        },
+    #[cfg(not(feature = "paper-ui"))]
+    p.panel_background(main, SETTINGS_RADIUS_DIP, pal.rail_bg);
+    p.opacity = p.motion.change(Track::Page, active as u64);
+    let area = main.inset(
+        if compact { 16. } else { 32. },
+        if compact { 8. } else { 24. },
+    );
+    let (title, rest) = area.split_top(
+        if compact { 26. } else { 38. },
+        if compact { 4. } else { 20. },
     );
     p.draw_text(
-        if status.is_some() {
-            "panesetd 热生效"
-        } else {
-            "panesetd 未连接"
-        },
-        DipRect::new(
-            foot_area.x + 15.0,
-            foot_area.y + 6.0,
-            foot_area.w - 15.0,
-            17.0,
-        ),
-        TextStyle::Caption,
-        pal.ink_secondary,
-        TextAlign::Left,
-        true,
-    );
-    let pid_text = match status {
-        Some(s) => format!("PID {} · {} 窗", s.pid, s.window_count),
-        None => "点击后自动重连".into(),
-    };
-    p.draw_text_tabular(
-        &pid_text,
-        DipRect::new(
-            foot_area.x + 15.0,
-            foot_area.y + 23.0,
-            foot_area.w - 15.0,
-            15.0,
-        ),
-        TextStyle::Caption,
-        pal.ink_tertiary,
-        TextAlign::Left,
-        true,
-    );
-}
-
-fn paint_shortcuts_tab(
-    p: &mut FramePainter<'_>,
-    pal: &Palette,
-    area: DipRect,
-    view: &SettingsView<'_>,
-    hit_map: &mut HitMap,
-) {
-    let settings = view.settings;
-    let os_conflicts = view.os_conflicts;
-    let recording_slot = view.recording_slot;
-    let hovered = view.hovered;
-    let (hdr, mut rest) = area.split_top(18.0, 6.0);
-    p.draw_text(
-        "全局快捷键（点击键帽录制，Esc 取消）",
-        hdr,
-        TextStyle::SmallMedium,
-        pal.ink_secondary,
-        TextAlign::Left,
-        true,
-    );
-
-    for slot in HotkeySlot::ALL {
-        let binding = settings.hotkeys.binding(slot);
-        let is_rec = recording_slot == Some(slot);
-        let is_ps_conflict =
-            slot == HotkeySlot::Undo && settings.hotkeys.has_photoshop_undo_conflict();
-        let os_conflict = os_conflicts.iter().find(|c| c.action_label == slot.label());
-        let has_hint = is_ps_conflict || os_conflict.is_some();
-        let row_h = if has_hint { 62.0 } else { 44.0 };
-        let (row, next) = rest.split_top(row_h, 5.0);
-        rest = next;
-
-        p.fill_rounded_rect(
-            row,
-            7.0,
-            if is_rec {
-                pal.jade_softer
-            } else {
-                pal.elevated
-            },
-        );
-        p.stroke_rounded_rect(
-            row,
-            7.0,
-            p.one_px(),
-            if is_rec {
-                pal.jade
-            } else if has_hint {
-                pal.amber_ring
-            } else {
-                pal.border
-            },
-        );
-
-        let text_w = row.w - 188.0;
-        p.draw_text(
-            slot.title(),
-            DipRect::new(row.x + 10.0, row.y + 5.0, text_w, 17.0),
-            TextStyle::SmallMedium,
-            if binding.enabled {
-                pal.ink_primary
-            } else {
-                pal.ink_tertiary
-            },
-            TextAlign::Left,
-            true,
-        );
-        p.draw_text(
-            slot.description(),
-            DipRect::new(row.x + 10.0, row.y + 22.0, text_w, 15.0),
-            TextStyle::Caption,
-            pal.ink_tertiary,
-            TextAlign::Left,
-            true,
-        );
-
-        if is_ps_conflict {
-            let hint_y = row.y + 40.0;
-            p.draw_text(
-                "⚠ 与 Adobe Photoshop 多步撤销默认键位冲突",
-                DipRect::new(row.x + 10.0, hint_y, 240.0, 16.0),
-                TextStyle::Caption,
-                pal.amber,
-                TextAlign::Left,
-                true,
-            );
-            let fix_btn = DipRect::new(row.x + 252.0, hint_y - 1.0, 122.0, 18.0);
-            let fix_hover = hovered == Some(HitTarget::SettingsFixPhotoshopUndo);
-            p.fill_rounded_rect(
-                fix_btn,
-                4.0,
-                if fix_hover {
-                    pal.jade_soft
-                } else {
-                    pal.jade_softer
-                },
-            );
-            p.stroke_rounded_rect(fix_btn, 4.0, p.one_px(), pal.jade_ring);
-            p.draw_text(
-                "一键改为 Ctrl+Shift+Z",
-                fix_btn,
-                TextStyle::Caption,
-                pal.jade,
-                TextAlign::Center,
-                true,
-            );
-            hit_map.push(fix_btn, HitTarget::SettingsFixPhotoshopUndo);
-        } else if let Some(conf) = os_conflict {
-            let msg = format!("⚠ 系统注册冲突：{} 已被其他应用占用", conf.shortcut);
-            p.draw_text(
-                &msg,
-                DipRect::new(row.x + 10.0, row.y + 40.0, text_w, 16.0),
-                TextStyle::Caption,
-                pal.amber,
-                TextAlign::Left,
-                true,
-            );
-        }
-
-        let rec_rect = DipRect::new(row.right() - 172.0, row.y + 10.0, 122.0, 24.0);
-        let rec_target = HitTarget::SettingsRecordHotkey(slot);
-        let rec_hover = hovered == Some(rec_target);
-        p.fill_rounded_rect(
-            rec_rect,
-            5.0,
-            if is_rec {
-                pal.jade_soft
-            } else if rec_hover && binding.enabled {
-                pal.elevated_hover
-            } else {
-                pal.kbd_bg
-            },
-        );
-        p.stroke_rounded_rect(
-            rec_rect,
-            5.0,
-            p.one_px(),
-            if is_rec {
-                pal.jade
-            } else if has_hint {
-                pal.amber_ring
-            } else {
-                pal.kbd_border
-            },
-        );
-        let rec_label = if is_rec {
-            "按下新组合键…".into()
-        } else {
-            binding.display_label()
-        };
-        p.draw_text(
-            &rec_label,
-            rec_rect,
-            if is_rec || !binding.enabled {
-                TextStyle::Caption
-            } else {
-                TextStyle::MonoSmall
-            },
-            if is_rec {
-                pal.jade
-            } else if binding.enabled {
-                pal.kbd_ink
-            } else {
-                pal.ink_tertiary
-            },
-            TextAlign::Center,
-            true,
-        );
-        if binding.enabled {
-            hit_map.push(rec_rect, rec_target);
-        }
-
-        let sw_rect = DipRect::new(row.right() - 40.0, row.y + 13.0, 30.0, 18.0);
-        paint_toggle_switch(p, pal, sw_rect, binding.enabled);
-        hit_map.push(sw_rect, HitTarget::SettingsToggleHotkey(slot));
-    }
-
-    let (drag_hdr, next) = rest.split_top(18.0, 5.0);
-    rest = next;
-    p.draw_text(
-        "单窗拖动投放（Shift+Drag）",
-        drag_hdr,
-        TextStyle::SmallMedium,
-        pal.ink_secondary,
-        TextAlign::Left,
-        true,
-    );
-
-    let fz_hint = settings.drag_enabled && settings.drag_modifier.is_fancyzones_conflict_risk();
-    let (drag_row, next) = rest.split_top(if fz_hint { 64.0 } else { 46.0 }, 8.0);
-    rest = next;
-    p.fill_rounded_rect(drag_row, 7.0, pal.elevated);
-    p.stroke_rounded_rect(
-        drag_row,
-        7.0,
-        p.one_px(),
-        if fz_hint { pal.amber_ring } else { pal.border },
-    );
-    p.draw_text(
-        "拖动投放辅助修饰键",
-        DipRect::new(drag_row.x + 10.0, drag_row.y + 5.0, 260.0, 17.0),
-        TextStyle::SmallMedium,
+        tabs[active].1,
+        title,
+        TextStyle::Heading,
         pal.ink_primary,
         TextAlign::Left,
         true,
     );
-    p.draw_text(
-        "按住辅助键拖动任意窗口标题栏唤出 6 模板蓝图分区",
-        DipRect::new(drag_row.x + 10.0, drag_row.y + 22.0, 300.0, 15.0),
-        TextStyle::Caption,
-        pal.ink_tertiary,
-        TextAlign::Left,
-        true,
-    );
-    if fz_hint {
-        p.draw_text(
-            "⚠ 如同时使用 PowerToys FancyZones，建议改用 Alt 避免分区叠加",
-            DipRect::new(
-                drag_row.x + 10.0,
-                drag_row.y + 42.0,
-                drag_row.w - 20.0,
-                16.0,
-            ),
-            TextStyle::Caption,
-            pal.amber,
-            TextAlign::Left,
-            true,
+    let (content, footer) = rest.split_bottom(32., 6.);
+    let settings = view.settings;
+    let row_h = (content.h / 4.).clamp(dim::SETTING_MIN_HEIGHT, dim::SETTING_HEIGHT);
+    let row = |i: usize| content.grid_cell(1, 0., 0., row_h, i);
+    let line = |p: &FramePainter<'_>, r: DipRect| {
+        p.fill_rect(
+            DipRect::new(r.x, r.bottom() - p.one_px(), r.w, p.one_px()),
+            pal.divider,
         );
-    }
-    let seg = DipRect::new(drag_row.right() - 196.0, drag_row.y + 10.0, 186.0, 24.0);
-    p.fill_rounded_rect(seg, 5.0, pal.inset);
-    p.stroke_rounded_rect(seg, 5.0, p.one_px(), pal.border);
-    let seg_in = seg.inset(2.0, 2.0);
-    for (idx, modifier) in DragModifier::ALL.iter().enumerate() {
-        let cell = seg_in.grid_cell(3, 2.0, 0.0, seg_in.h, idx);
-        let active = settings.drag_modifier == *modifier;
-        let target = HitTarget::SettingsDragModifier(*modifier);
-        if active {
-            p.fill_rounded_rect(cell, 4.0, pal.jade_soft);
-            p.stroke_rounded_rect(cell, 4.0, p.one_px(), pal.jade_ring);
-        } else if hovered == Some(target) {
-            p.fill_rounded_rect(cell, 4.0, pal.elevated_hover);
-        }
-        p.draw_text(
-            modifier.label(),
-            cell,
-            TextStyle::MonoSmall,
-            if active { pal.jade } else { pal.ink_secondary },
-            TextAlign::Center,
-            true,
-        );
-        hit_map.push(cell, target);
-    }
-
-    if rest.h >= 42.0 {
-        let (loc_hdr, loc_grid) = rest.split_top(16.0, 4.0);
-        p.draw_text(
-            "HUD 面板内局部键位（只读参考，不占用全局快捷键）",
-            loc_hdr,
-            TextStyle::Caption,
-            pal.ink_tertiary,
-            TextAlign::Left,
-            true,
-        );
-        let refs = [
-            ("等宽 / 主辅 / 网格", "Alt+1–3"),
-            ("轮换已选顺序", "Alt+S"),
-            ("MRU 最近 2 窗直达", "Ctrl+↵"),
-            ("打开偏好设置", "Ctrl+,"),
-        ];
-        for (idx, (name, key)) in refs.iter().enumerate() {
-            let cell = loc_grid.grid_cell(2, 8.0, 4.0, 22.0, idx);
-            if cell.bottom() <= area.bottom() + 2.0 {
-                p.fill_rounded_rect(cell, 5.0, pal.inset);
+    };
+    let toggle =
+        |p: &mut FramePainter<'_>, r: DipRect, label: &str, sub: &str, on: bool, key: usize| {
+            let text = r.split_right(dim::SWITCH_WIDTH, dim::SPACE_12).0;
+            #[cfg(feature = "paper-ui")]
+            let (first, second) = paper::setting_lines(text);
+            #[cfg(not(feature = "paper-ui"))]
+            let (first, second) = if r.h >= 50. {
+                text.split_top(r.h * 0.54, 0.)
+            } else {
+                (text, DipRect::default())
+            };
+            p.draw_text(
+                label,
+                first,
+                TextStyle::Body,
+                pal.ink_primary,
+                TextAlign::Left,
+                true,
+            );
+            if !second.is_empty() {
                 p.draw_text(
-                    name,
-                    DipRect::new(cell.x + 8.0, cell.y, cell.w - 68.0, cell.h),
+                    sub,
+                    second,
                     TextStyle::Caption,
                     pal.ink_secondary,
                     TextAlign::Left,
                     true,
                 );
+            }
+            p.switch(pal, r.switch_at(r.right() - dim::SWITCH_WIDTH), on, key);
+            line(p, r)
+        };
+    match view.tab {
+        #[cfg(feature = "paper-preview")]
+        General => {
+            let r = row(0);
+            let (caption, message) = paper::setting_lines(r);
+            p.draw_text(
+                "启动方式",
+                caption,
+                TextStyle::Body,
+                pal.ink_primary,
+                TextAlign::Left,
+                true,
+            );
+            p.draw_text(
+                "预览版仅支持手动启动，不会更改登录启动项。",
+                message,
+                TextStyle::Caption,
+                pal.ink_secondary,
+                TextAlign::Left,
+                true,
+            );
+            line(p, r);
+        }
+        #[cfg(not(feature = "paper-preview"))]
+        General => {
+            toggle(
+                p,
+                row(0),
+                "登录时启动 PaneSet",
+                "登录 Windows 后在通知区域运行。",
+                settings.launch_at_startup,
+                5,
+            );
+            hit_map.push(row(0), HitTarget::SettingsToggleStartup);
+        }
+        Shortcuts => {
+            let short = content.h < dim::HOTKEY_COMPACT_LIMIT;
+            let (hdr, rest) =
+                content.split_top(if short { 0. } else { 22. }, if short { 0. } else { 8. });
+            if !short {
                 p.draw_text(
+                    "全局快捷键",
+                    hdr,
+                    TextStyle::BodySemiBold,
+                    pal.ink_primary,
+                    TextAlign::Left,
+                    true,
+                )
+            }
+            let slots = HotkeySlot::ALL.len() as f32;
+            let footer_h = if short {
+                dim::HOTKEY_FOOTER_COMPACT_HEIGHT
+            } else {
+                dim::HOTKEY_FOOTER_HEIGHT
+            };
+            let rh =
+                ((rest.h - footer_h) / slots).clamp(dim::HOTKEY_ROW_MIN, dim::HOTKEY_ROW_HEIGHT);
+            #[cfg(feature = "paper-ui")]
+            let control_width = HotkeySlot::ALL
+                .into_iter()
+                .map(|slot| settings.hotkeys.binding(slot))
+                .filter(|b| b.enabled)
+                .map(|b| b.display_label())
+                .map(|label| crate::d2d::typography::settings_width(p.ctx, &label))
+                .fold(dim::HOTKEY_MIN_WIDTH, f32::max)
+                + dim::SWITCH_WIDTH
+                + dim::HOTKEY_GAP;
+            #[cfg(not(feature = "paper-ui"))]
+            let control_width = dim::HOTKEY_MIN_WIDTH + dim::SWITCH_WIDTH + dim::HOTKEY_GAP;
+            for (idx, slot) in HotkeySlot::ALL.into_iter().enumerate() {
+                let r = rest.grid_cell(1, 0., 0., rh, idx);
+                let binding = settings.hotkeys.binding(slot);
+                let rec = view.recording_slot == Some(slot);
+                let page_alpha = p.opacity;
+                p.opacity *= p.motion.change(Track::Recording(idx), rec as u64);
+                let conflict = view
+                    .os_conflicts
+                    .iter()
+                    .find(|c| c.action_label == slot.label());
+                let (label, controls) = r.split_right(control_width, dim::HOTKEY_GAP);
+                let (key, sw) = controls.split_right(dim::SWITCH_WIDTH, dim::HOTKEY_GAP);
+                let key = key.inset(
+                    0.,
+                    ((r.h - dim::HOTKEY_HEIGHT) * 0.5).max(dim::HOTKEY_INSET_MIN),
+                );
+                let target = HitTarget::SettingsRecordHotkey(slot);
+                #[cfg(feature = "paper-ui")]
+                let (caption, info) = paper::setting_lines(label);
+                #[cfg(not(feature = "paper-ui"))]
+                let (caption, info) = if rh >= 50. {
+                    label.split_top(rh * 0.55, 0.)
+                } else {
+                    (label, DipRect::default())
+                };
+                let fg = if conflict.is_some() {
+                    pal.crimson
+                } else {
+                    pal.ink_primary
+                };
+                p.draw_text(
+                    slot.label(),
+                    caption,
+                    TextStyle::Body,
+                    fg,
+                    TextAlign::Left,
+                    true,
+                );
+                if !info.is_empty() {
+                    p.draw_text(
+                        conflict
+                            .map(|c| c.reason.as_str())
+                            .unwrap_or(slot.description()),
+                        info,
+                        TextStyle::Caption,
+                        if conflict.is_some() {
+                            pal.crimson
+                        } else {
+                            pal.ink_secondary
+                        },
+                        TextAlign::Left,
+                        true,
+                    )
+                }
+                p.fill_rounded_rect(
                     key,
-                    DipRect::new(cell.right() - 62.0, cell.y, 54.0, cell.h),
-                    TextStyle::MonoSmall,
-                    pal.kbd_ink,
+                    dim::RADIUS_FIELD,
+                    if rec {
+                        pal.accent_soft
+                    } else if view.hovered == Some(target) {
+                        pal.elevated_hover
+                    } else {
+                        pal.inset
+                    },
+                );
+                p.stroke_rounded_rect(
+                    key,
+                    dim::RADIUS_FIELD,
+                    p.one_px(),
+                    if rec {
+                        pal.accent
+                    } else if conflict.is_some() {
+                        pal.crimson
+                    } else {
+                        pal.border
+                    },
+                );
+                let value = if rec {
+                    "按下组合键…".to_owned()
+                } else {
+                    binding.display_label()
+                };
+                p.draw_text(
+                    &value,
+                    key,
+                    if cfg!(feature = "paper-ui") && !rec && binding.enabled {
+                        TextStyle::Mono
+                    } else {
+                        TextStyle::Small
+                    },
+                    if rec { pal.accent } else { fg },
+                    TextAlign::Center,
+                    true,
+                );
+                hit_map.push(key, target);
+                p.switch(pal, sw.switch_at(sw.x), binding.enabled, idx);
+                hit_map.push(sw, HitTarget::SettingsToggleHotkey(slot));
+                p.opacity = page_alpha;
+                line(p, r);
+            }
+            let mut rest = rest.split_top(slots * rh, 0.).1;
+            if settings.hotkeys.has_photoshop_undo_conflict() {
+                let (hint, next) = rest.split_top(if short { 24. } else { 32. }, 0.);
+                rest = next;
+                #[cfg(feature = "paper-ui")]
+                let hint = {
+                    p.fill_rounded_rect(hint, tokens::RADIUS_CONTROL, pal.amber_soft);
+                    hint.inset(tokens::SPACE_12, 0.)
+                };
+                let (msg, fix) = hint.split_right(140., 4.);
+                p.draw_text(
+                    "Ctrl+Alt+Z 可能与 Photoshop 冲突",
+                    msg,
+                    TextStyle::Caption,
+                    if cfg!(feature = "paper-ui") {
+                        pal.amber
+                    } else {
+                        pal.ink_secondary
+                    },
+                    TextAlign::Left,
+                    true,
+                );
+                p.draw_text(
+                    "改用 Ctrl+Shift+Z",
+                    fix,
+                    TextStyle::Caption,
+                    if cfg!(feature = "paper-ui") {
+                        pal.amber
+                    } else {
+                        pal.accent
+                    },
                     TextAlign::Right,
+                    true,
+                );
+                hit_map.push(fix, HitTarget::SettingsFixPhotoshopUndo)
+            }
+            let (jump, keys) = rest.split_top(if short { 26. } else { 36. }, 0.);
+            p.draw_text(
+                &format!("拖动修饰键 · {}    ›", settings.drag_modifier.label()),
+                jump,
+                TextStyle::Small,
+                pal.accent,
+                TextAlign::Left,
+                true,
+            );
+            hit_map.push(jump, HitTarget::SettingsTab(Layout));
+            if keys.h >= 20. {
+                #[cfg(feature = "paper-ui")]
+                paper::key_hints(
+                    p,
+                    keys,
+                    pal,
+                    &[
+                        ("Ctrl+F", "搜索"),
+                        ("Shift+Enter", "勾选后继续"),
+                        ("Alt", "按住查看快捷键"),
+                        ("Enter", "排布"),
+                    ],
+                    TextAlign::Left,
+                );
+                #[cfg(not(feature = "paper-ui"))]
+                p.draw_text(
+                    "Ctrl+F 搜索       Alt+1 / 2 / 3 切换布局       Alt+S 轮换       Enter 排布",
+                    keys.split_top(32., 0.).0,
+                    TextStyle::Caption,
+                    pal.ink_secondary,
+                    TextAlign::Left,
+                    true,
+                )
+            }
+        }
+        Layout => {
+            let mut segment = |p: &mut FramePainter<'_>,
+                               idx: usize,
+                               name: &str,
+                               items: &[(HitTarget, &str)],
+                               current: HitTarget| {
+                let r = row(idx);
+                let (label, box_rect) =
+                    r.split_right(dim::SETTING_CONTROL_WIDTH, dim::SETTING_CONTROL_GAP);
+                let box_rect = box_rect.inset(0., (box_rect.h - dim::SEGMENT_HEIGHT) / 2.);
+                p.draw_text(
+                    name,
+                    label,
+                    TextStyle::Body,
+                    pal.ink_primary,
+                    TextAlign::Left,
+                    true,
+                );
+                p.fill_rounded_rect(box_rect, dim::RADIUS_SEGMENT, pal.inset);
+                for (i, (target, text)) in items.iter().enumerate() {
+                    let cell = box_rect.segment(items.len(), i);
+                    if *target == current {
+                        let active = p.motion.rect(Track::Toggle(idx + 10), cell);
+                        #[cfg(feature = "paper-ui")]
+                        paper::selected(p, active, pal, tokens::TOGGLE_PICKED);
+                        #[cfg(not(feature = "paper-ui"))]
+                        p.fill_rounded_rect(active, dim::RADIUS_CONTROL, pal.indicator);
+                    }
+                    p.draw_text(
+                        text,
+                        cell,
+                        TextStyle::Small,
+                        if *target == current {
+                            pal.accent
+                        } else {
+                            pal.ink_secondary
+                        },
+                        TextAlign::Center,
+                        true,
+                    );
+                    hit_map.push(cell, *target)
+                }
+                line(p, r)
+            };
+            let layout = |kind| HitTarget::SettingsDefaultLayout(kind);
+            segment(
+                p,
+                0,
+                "默认布局",
+                &[
+                    (layout(ArrangementKind::Automatic), "自动"),
+                    (layout(ArrangementKind::Columns), "等宽"),
+                    (layout(ArrangementKind::MainAndOthers), "主辅"),
+                    (layout(ArrangementKind::Grid), "网格"),
+                ],
+                layout(settings.default_layout),
+            );
+            segment(
+                p,
+                1,
+                &format!("窗口间距   {} px", settings.gap_px),
+                &[
+                    (HitTarget::SettingsGap(0), "0"),
+                    (HitTarget::SettingsGap(6), "6"),
+                    (HitTarget::SettingsGap(12), "12"),
+                    (HitTarget::SettingsGap(16), "16"),
+                ],
+                HitTarget::SettingsGap(settings.gap_px),
+            );
+            let r = row(3);
+            let (title, keys) = r.split_right(dim::SETTING_CONTROL_WIDTH, dim::SETTING_CONTROL_GAP);
+            #[cfg(feature = "paper-ui")]
+            let (first, second) = paper::setting_lines(title);
+            #[cfg(not(feature = "paper-ui"))]
+            let (first, second) = if r.h >= 50. {
+                title.split_top(r.h * 0.54, 0.)
+            } else {
+                (title, DipRect::default())
+            };
+            p.draw_text(
+                "拖动修饰键",
+                first,
+                TextStyle::Body,
+                pal.ink_primary,
+                TextAlign::Left,
+                true,
+            );
+            p.draw_text(
+                &format!("可多选   ·   {}", settings.drag_modifier.label()),
+                second,
+                TextStyle::Caption,
+                pal.ink_secondary,
+                TextAlign::Left,
+                true,
+            );
+            for (idx, key) in DragModifier::KEYS.into_iter().enumerate() {
+                let cell = keys
+                    .inset(0., (r.h - dim::MODIFIER_HEIGHT) * 0.5)
+                    .grid_cell(
+                        DragModifier::KEYS.len(),
+                        dim::MODIFIER_GAP,
+                        0.,
+                        dim::MODIFIER_HEIGHT,
+                        idx,
+                    );
+                let target = HitTarget::SettingsDragModifier(key);
+                let selected = settings.drag_modifier.contains(key);
+                let t = p
+                    .motion
+                    .value(Track::Toggle(20 + idx), u8::from(selected) as f32);
+                #[cfg(feature = "paper-ui")]
+                let (radius, edge) = (
+                    tokens::RADIUS_CONTROL,
+                    rgba(tokens::SELECTION_EDGE, pal.mode),
+                );
+                #[cfg(not(feature = "paper-ui"))]
+                let (radius, edge) = (dim::RADIUS_FIELD, pal.accent);
+                p.fill_rounded_rect(cell, radius, pal.inset.mix(pal.accent_soft, t));
+                p.stroke_rounded_rect(cell, radius, p.one_px(), pal.border.mix(edge, t));
+                p.draw_text(
+                    key.label(),
+                    cell,
+                    TextStyle::SmallMedium,
+                    pal.ink_secondary.mix(pal.accent, t),
+                    TextAlign::Center,
+                    true,
+                );
+                hit_map.push(cell, target);
+            }
+            line(p, r);
+            let hint = if settings.drag_modifier.is_fancyzones_conflict_risk() {
+                "当前修饰键可能与 FancyZones 冲突。"
+            } else if cfg!(feature = "paper-ui")
+                && settings.drag_modifier.contains(DragModifier::Win)
+            {
+                "按住修饰键拖动标题栏，用滚轮或划过模板切换。"
+            } else if cfg!(feature = "paper-ui") {
+                "按住修饰键拖动标题栏，用 1 至 6 或滚轮切换模板。"
+            } else {
+                "按住修饰键拖动窗口标题栏时显示布局区域。"
+            };
+            toggle(p, row(2), "显示投放分区", hint, settings.drag_enabled, 6);
+            hit_map.push(row(2), HitTarget::SettingsToggleDragEnabled);
+        }
+        LiveGroup => {
+            toggle(
+                p,
+                row(0),
+                "默认创建活组",
+                "同组窗口一起置前，拖动中缝可联动调整大小。",
+                settings.default_live_group,
+                7,
+            );
+            hit_map.push(row(0), HitTarget::SettingsToggleDefaultLiveGroup);
+            #[cfg(feature = "paper-ui")]
+            let (heading, description) = paper::setting_lines(row(1));
+            #[cfg(not(feature = "paper-ui"))]
+            let (heading, description) = row(1).split_top(32., 0.);
+            p.draw_text(
+                "同步滚动",
+                heading,
+                TextStyle::BodySemiBold,
+                pal.ink_primary,
+                TextAlign::Left,
+                true,
+            );
+            p.draw_text(
+                "在活组工具条开启。当前支持符合条件的 Chrome 与 Edge 窗口。",
+                if description.h >= 18. {
+                    description
+                } else {
+                    row(2)
+                },
+                TextStyle::Small,
+                pal.ink_secondary,
+                TextAlign::Left,
+                true,
+            );
+        }
+        Appearance => {
+            let remaining = {
+                let card_h = if content.h < 240. {
+                    dim::THEME_COMPACT_HEIGHT
+                } else {
+                    dim::THEME_HEIGHT
+                };
+                for (i, (theme, label)) in [
+                    (ThemePreference::System, "跟随系统"),
+                    (ThemePreference::Light, "浅色"),
+                    (ThemePreference::Dark, "深色"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = content.grid_cell(3, dim::THEME_GAP, 0., card_h, i);
+                    let target = HitTarget::SettingsTheme(theme);
+                    let active = settings.theme == theme;
+                    #[cfg(feature = "paper-ui")]
+                    let (radius, edge, weight, selected) = (
+                        tokens::RADIUS_TILE,
+                        rgba(tokens::SELECTION_EDGE, pal.mode),
+                        p.one_px(),
+                        rgba(tokens::CONTROL_SELECTED, pal.mode),
+                    );
+                    #[cfg(not(feature = "paper-ui"))]
+                    let (radius, edge, weight, selected) = (13., pal.accent, 1.5, pal.accent_soft);
+                    p.fill_rounded_rect(
+                        r,
+                        radius,
+                        if active {
+                            selected
+                        } else if view.hovered == Some(target) {
+                            pal.elevated_hover
+                        } else {
+                            pal.inset
+                        },
+                    );
+                    let (sample, label_rect) = r.inset_all(dim::THEME_INSET).split_bottom(25., 8.);
+                    #[cfg(feature = "paper-ui")]
+                    paper::theme_sample(p, sample, i, pal);
+                    #[cfg(not(feature = "paper-ui"))]
+                    {
+                        let dark = Palette::for_mode(crate::theme::ThemeMode::Dark);
+                        let light = Palette::for_mode(crate::theme::ThemeMode::Light);
+                        let (left, right) = sample.split_left(sample.w * 0.36, 0.);
+                        p.fill_rounded_rect(
+                            sample,
+                            8.,
+                            if i == 2 {
+                                dark.hud_bg_solid
+                            } else {
+                                light.hud_bg_solid
+                            },
+                        );
+                        p.fill_rounded_rect(
+                            left,
+                            7.,
+                            if i == 1 { light.inset } else { dark.rail_bg },
+                        );
+                        p.fill_rounded_rect(
+                            left.inset_all(5.).split_top(10., 0.).0,
+                            4.,
+                            pal.accent_soft,
+                        );
+                        p.fill_rounded_rect(
+                            right.inset_all(6.).split_bottom(12., 0.).1,
+                            4.,
+                            if i == 2 { dark.primary } else { light.primary },
+                        );
+                    }
+                    if active {
+                        let slider = p.motion.rect(Track::Theme, r);
+                        p.stroke_rounded_rect(slider, radius, weight, edge);
+                    }
+                    p.draw_text(
+                        label,
+                        label_rect,
+                        TextStyle::Body,
+                        if active { pal.accent } else { pal.ink_primary },
+                        TextAlign::Center,
+                        true,
+                    );
+                    hit_map.push(r, target)
+                }
+                content.split_top(card_h, if compact { 6. } else { 24. }).1
+            };
+            let (r, help) = remaining.split_top(38., 4.);
+            let (title, controls) = r.split_right((r.w * 0.66).min(370.), 8.);
+            let value = pal.transparency_percent(backdrop);
+            p.draw_text(
+                "背景透明度",
+                title,
+                TextStyle::Body,
+                pal.ink_primary,
+                TextAlign::Left,
+                true,
+            );
+            let (minus, rest) = controls.split_left(28., 6.);
+            let (rest, number) = rest.split_right(48., 6.);
+            let (track, plus) = rest.split_right(28., 6.);
+            let enabled = backdrop != BackdropKind::SolidFallback;
+            let tint = if enabled {
+                pal.accent
+            } else {
+                pal.ink_tertiary
+            };
+            for (rect, label, step) in [(minus, "−", -1), (plus, "+", 1)] {
+                let button = rect.inset(0., 5.);
+                p.fill_rounded_rect(button, 8., pal.inset);
+                p.draw_text(
+                    label,
+                    button,
+                    TextStyle::BodySemiBold,
+                    pal.ink_secondary,
+                    TextAlign::Center,
+                    true,
+                );
+                if enabled {
+                    hit_map.push(button, HitTarget::SettingsTransparencyStep(step));
+                }
+            }
+            let rail = track.inset(8., (track.h - 4.) / 2.);
+            let w = rail.w * value as f32 / MAX_TRANSPARENCY as f32;
+            p.fill_rounded_rect(rail, 2., pal.border_strong);
+            p.fill_rounded_rect(DipRect::new(rail.x, rail.y, w, 4.), 2., tint);
+            let knob = DipRect::new(rail.x + w - 8., rail.y - 6., 16., 16.);
+            p.fill_rounded_rect(knob, 8., tint);
+            p.fill_rounded_rect(knob.inset_all(3.), 5., pal.hud_bg_solid);
+            if enabled {
+                hit_map.push(track, HitTarget::SettingsTransparency);
+            }
+            p.draw_text_tabular(
+                &format!("{value}%"),
+                number,
+                TextStyle::BodySemiBold,
+                tint,
+                TextAlign::Right,
+                true,
+            );
+            if help.h >= 18. {
+                p.draw_text(
+                    if enabled {
+                        "仅调整面板背景，文字、图标和窗口预览保持清晰。"
+                    } else {
+                        "系统透明效果不可用，当前使用不透明背景。"
+                    },
+                    help.split_top(24., 0.).0,
+                    TextStyle::Caption,
+                    pal.ink_secondary,
+                    TextAlign::Left,
                     true,
                 );
             }
         }
-    }
-}
-
-fn paint_layout_tab(
-    p: &mut FramePainter<'_>,
-    pal: &Palette,
-    area: DipRect,
-    settings: &AppSettings,
-    hovered: Option<HitTarget>,
-    hit_map: &mut HitMap,
-) {
-    let mut rest = area;
-
-    let (gap_row, next) = rest.split_top(58.0, 10.0);
-    rest = next;
-    p.fill_rounded_rect(gap_row, 7.0, pal.elevated);
-    p.stroke_rounded_rect(gap_row, 7.0, p.one_px(), pal.border);
-    p.draw_text(
-        "窗口间距 (Gutter)",
-        DipRect::new(gap_row.x + 12.0, gap_row.y + 10.0, 260.0, 18.0),
-        TextStyle::BodyMedium,
-        pal.ink_primary,
-        TextAlign::Left,
-        true,
-    );
-    p.draw_text(
-        "决定整组排布与拖动蓝图分区之间的物理像素缝隙",
-        DipRect::new(gap_row.x + 12.0, gap_row.y + 30.0, 300.0, 16.0),
-        TextStyle::Caption,
-        pal.ink_tertiary,
-        TextAlign::Left,
-        true,
-    );
-    let gap_seg = DipRect::new(gap_row.right() - 208.0, gap_row.y + 16.0, 196.0, 26.0);
-    p.fill_rounded_rect(gap_seg, 5.0, pal.inset);
-    p.stroke_rounded_rect(gap_seg, 5.0, p.one_px(), pal.border);
-    let gap_in = gap_seg.inset(2.0, 2.0);
-    for (idx, g) in [0, 6, 12, 16].iter().enumerate() {
-        let cell = gap_in.grid_cell(4, 2.0, 0.0, gap_in.h, idx);
-        let active = settings.gap_px == *g;
-        let target = HitTarget::SettingsGap(*g);
-        if active {
-            p.fill_rounded_rect(cell, 4.0, pal.jade_soft);
-            p.stroke_rounded_rect(cell, 4.0, p.one_px(), pal.jade_ring);
-        } else if hovered == Some(target) {
-            p.fill_rounded_rect(cell, 4.0, pal.elevated_hover);
+        Diagnostics => {
+            let daemon = view
+                .status
+                .map(|st| {
+                    format!(
+                        "运行中 · PID {} · {} 个显示器 · {} 个窗口",
+                        st.pid, st.display_count, st.window_count
+                    )
+                })
+                .unwrap_or_else(|| "未连接".into());
+            let config = crate::settings::default_settings_path();
+            for (i, (name, value)) in [
+                ("PaneSet", env!("CARGO_PKG_VERSION")),
+                ("守护进程", daemon.as_str()),
+                ("绘制方式", "Direct2D · DirectComposition · DWM"),
+                ("权限", "跟随当前用户权限"),
+                (
+                    "窗口隐藏",
+                    if view.status.is_some_and(|s| s.capabilities.cloak_supported) {
+                        "DWM 隐藏"
+                    } else {
+                        "标准隐藏"
+                    },
+                ),
+                ("配置文件", config.to_string_lossy().as_ref()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = content.grid_cell(1, 0., 0., (content.h / 6.).min(56.), i);
+                let (label, val) = r.split_left(92., 4.);
+                p.draw_text(
+                    name,
+                    label,
+                    TextStyle::Body,
+                    pal.ink_primary,
+                    TextAlign::Left,
+                    true,
+                );
+                p.draw_text(
+                    value,
+                    val,
+                    TextStyle::Small,
+                    pal.ink_secondary,
+                    TextAlign::Right,
+                    true,
+                );
+                line(p, r);
+            }
         }
-        let label = format!("{g}px");
-        p.draw_text_tabular(
-            &label,
-            cell,
-            TextStyle::MonoSmall,
-            if active { pal.jade } else { pal.ink_secondary },
-            TextAlign::Center,
-            true,
-        );
-        hit_map.push(cell, target);
     }
-
-    let (lay_row, next) = rest.split_top(58.0, 10.0);
-    rest = next;
-    p.fill_rounded_rect(lay_row, 7.0, pal.elevated);
-    p.stroke_rounded_rect(lay_row, 7.0, p.one_px(), pal.border);
-    p.draw_text(
-        "默认整组排布策略",
-        DipRect::new(lay_row.x + 12.0, lay_row.y + 10.0, 260.0, 18.0),
-        TextStyle::BodyMedium,
-        pal.ink_primary,
-        TextAlign::Left,
-        true,
-    );
-    p.draw_text(
-        "自动模式在 2–3 窗使用等宽并排，4 窗及以上自动切网格",
-        DipRect::new(lay_row.x + 12.0, lay_row.y + 30.0, 300.0, 16.0),
-        TextStyle::Caption,
-        pal.ink_tertiary,
-        TextAlign::Left,
-        true,
-    );
-    let lay_seg = DipRect::new(lay_row.right() - 224.0, lay_row.y + 16.0, 212.0, 26.0);
-    p.fill_rounded_rect(lay_seg, 5.0, pal.inset);
-    p.stroke_rounded_rect(lay_seg, 5.0, p.one_px(), pal.border);
-    let lay_in = lay_seg.inset(2.0, 2.0);
-    let layouts = [
-        (ArrangementKind::Automatic, "自动"),
-        (ArrangementKind::Columns, "等宽"),
-        (ArrangementKind::MainAndOthers, "主辅"),
-        (ArrangementKind::Grid, "网格"),
-    ];
-    for (idx, (kind, label)) in layouts.iter().enumerate() {
-        let cell = lay_in.grid_cell(4, 2.0, 0.0, lay_in.h, idx);
-        let active = settings.default_layout == *kind;
-        let target = HitTarget::SettingsDefaultLayout(*kind);
-        if active {
-            p.fill_rounded_rect(cell, 4.0, pal.jade_soft);
-            p.stroke_rounded_rect(cell, 4.0, p.one_px(), pal.jade_ring);
-        } else if hovered == Some(target) {
-            p.fill_rounded_rect(cell, 4.0, pal.elevated_hover);
-        }
+    let can_reset =
+        view.tab != Diagnostics && !(cfg!(feature = "paper-preview") && view.tab == General);
+    let (info, button) = footer.split_right(if can_reset { 146. } else { 0. }, 8.);
+    let alpha = p
+        .motion
+        .change(Track::Notice, u64::from(view.inline_feedback.is_some()));
+    if let Some(feedback) = view.inline_feedback {
         p.draw_text(
-            label,
-            cell,
+            feedback,
+            info,
             TextStyle::Caption,
-            if active { pal.jade } else { pal.ink_secondary },
-            TextAlign::Center,
-            true,
-        );
-        hit_map.push(cell, target);
-    }
-
-    let (drag_toggle_row, _) = rest.split_top(58.0, 10.0);
-    p.fill_rounded_rect(drag_toggle_row, 7.0, pal.elevated);
-    p.stroke_rounded_rect(drag_toggle_row, 7.0, p.one_px(), pal.border);
-    p.draw_text(
-        "启用单窗拖动投放蓝图 (Surface 2B)",
-        DipRect::new(
-            drag_toggle_row.x + 12.0,
-            drag_toggle_row.y + 10.0,
-            320.0,
-            18.0,
-        ),
-        TextStyle::BodyMedium,
-        pal.ink_primary,
-        TextAlign::Left,
-        true,
-    );
-    let drag_desc = format!(
-        "按住 {} 拖动标题栏显示 6 模板投放区，松手后独立入快照栈并弹出 5 秒撤销浮条",
-        settings.drag_modifier.label()
-    );
-    p.draw_text(
-        &drag_desc,
-        DipRect::new(
-            drag_toggle_row.x + 12.0,
-            drag_toggle_row.y + 30.0,
-            440.0,
-            16.0,
-        ),
-        TextStyle::Caption,
-        pal.ink_tertiary,
-        TextAlign::Left,
-        true,
-    );
-    let sw = DipRect::new(
-        drag_toggle_row.right() - 44.0,
-        drag_toggle_row.y + 20.0,
-        32.0,
-        18.0,
-    );
-    paint_toggle_switch(p, pal, sw, settings.drag_enabled);
-    hit_map.push(sw, HitTarget::SettingsToggleDragEnabled);
-}
-
-fn paint_appearance_tab(
-    p: &mut FramePainter<'_>,
-    pal: &Palette,
-    area: DipRect,
-    settings: &AppSettings,
-    status: Option<&DaemonStatus>,
-    hovered: Option<HitTarget>,
-    hit_map: &mut HitMap,
-) {
-    let (hdr, mut rest) = area.split_top(18.0, 8.0);
-    p.draw_text(
-        "光学主题",
-        hdr,
-        TextStyle::SmallMedium,
-        pal.ink_secondary,
-        TextAlign::Left,
-        true,
-    );
-
-    let (cards_row, next) = rest.split_top(108.0, 14.0);
-    rest = next;
-    let themes = [
-        (ThemePreference::System, "跟随 Windows", "自动同步亮暗模式"),
-        (ThemePreference::Dark, "Obsidian 暗色", "熏黑板岩 · 高对比"),
-        (
-            ThemePreference::Light,
-            "Alabaster 亮色",
-            "霜白纸感 · 日间明晰",
-        ),
-    ];
-    for (idx, (pref, title, desc)) in themes.iter().enumerate() {
-        let card = cards_row.grid_cell(3, 10.0, 0.0, cards_row.h, idx);
-        let active = settings.theme == *pref;
-        let target = HitTarget::SettingsTheme(*pref);
-        p.fill_rounded_rect(
-            card,
-            8.0,
-            if active {
-                pal.jade_softer
-            } else if hovered == Some(target) {
-                pal.elevated_hover
-            } else {
-                pal.elevated
-            },
-        );
-        p.stroke_rounded_rect(
-            card,
-            8.0,
-            if active { 1.5 } else { p.one_px() },
-            if active { pal.jade } else { pal.border },
-        );
-
-        let swatch = DipRect::new(card.x + 10.0, card.y + 10.0, card.w - 20.0, 44.0);
-        let (sw_bg, sw_accent, sw_tag) = match pref {
-            ThemePreference::Dark => (
-                crate::theme::Rgba::from_hex(0x15181D, 1.0),
-                crate::theme::Rgba::from_hex(0x38D39F, 1.0),
-                "OBSIDIAN",
-            ),
-            ThemePreference::Light => (
-                crate::theme::Rgba::from_hex(0xFAFAF8, 1.0),
-                crate::theme::Rgba::from_hex(0x0D7A67, 1.0),
-                "ALABASTER",
-            ),
-            ThemePreference::System => (pal.inset, pal.jade, "AUTO"),
-        };
-        p.fill_rounded_rect(swatch, 5.0, sw_bg);
-        p.stroke_rounded_rect(swatch, 5.0, p.one_px(), pal.border);
-        p.draw_text(
-            sw_tag,
-            DipRect::new(swatch.x + 8.0, swatch.y + 6.0, swatch.w - 16.0, 14.0),
-            TextStyle::MonoSmall,
-            if *pref == ThemePreference::Light {
-                crate::theme::Rgba::from_hex(0x4C5662, 1.0)
-            } else {
-                crate::theme::Rgba::from_hex(0x9AA3AE, 1.0)
-            },
+            pal.ink_secondary.with_alpha(alpha),
             TextAlign::Left,
             true,
-        );
-        p.fill_rounded_rect(
-            DipRect::new(swatch.x + 8.0, swatch.y + 28.0, 26.0, 5.0),
-            2.5,
-            sw_accent,
-        );
-
-        p.draw_text(
-            title,
-            DipRect::new(card.x + 10.0, card.y + 62.0, card.w - 20.0, 18.0),
-            TextStyle::SmallMedium,
-            pal.ink_primary,
-            TextAlign::Left,
-            true,
-        );
-        p.draw_text(
-            desc,
-            DipRect::new(card.x + 10.0, card.y + 81.0, card.w - 20.0, 16.0),
-            TextStyle::Caption,
-            pal.ink_tertiary,
-            TextAlign::Left,
-            true,
-        );
-        hit_map.push(card, target);
-    }
-
-    let (startup_row, next) = rest.split_top(58.0, 12.0);
-    rest = next;
-    p.fill_rounded_rect(startup_row, 7.0, pal.elevated);
-    p.stroke_rounded_rect(startup_row, 7.0, p.one_px(), pal.border);
-    p.draw_text(
-        "登录 Windows 时自动启动 PaneSet",
-        DipRect::new(startup_row.x + 12.0, startup_row.y + 10.0, 340.0, 18.0),
-        TextStyle::BodyMedium,
-        pal.ink_primary,
-        TextAlign::Left,
-        true,
-    );
-    p.draw_text(
-        r"写入当前用户启动项 HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-        DipRect::new(startup_row.x + 12.0, startup_row.y + 30.0, 460.0, 16.0),
-        TextStyle::Caption,
-        pal.ink_tertiary,
-        TextAlign::Left,
-        true,
-    );
-    let sw = DipRect::new(startup_row.right() - 44.0, startup_row.y + 20.0, 32.0, 18.0);
-    paint_toggle_switch(p, pal, sw, settings.launch_at_startup);
-    hit_map.push(sw, HitTarget::SettingsToggleStartup);
-
-    let (cap_hdr, cap_grid) = rest.split_top(18.0, 6.0);
-    p.draw_text(
-        "引擎能力与系统边界",
-        cap_hdr,
-        TextStyle::SmallMedium,
-        pal.ink_secondary,
-        TextAlign::Left,
-        true,
-    );
-    let cloak_ok = status.is_some_and(|s| s.capabilities.cloak_supported);
-    let chips = [
-        ("WinEventHook", "就绪", true),
-        ("DWM 缩略图", "零拷贝", true),
-        (
-            "WCA_CLOAK",
-            if cloak_ok { "可用" } else { "SW_HIDE 降级" },
-            cloak_ok,
-        ),
-        ("UIPI 边界", "asInvoker", false),
-    ];
-    for (idx, (name, val, ok)) in chips.iter().enumerate() {
-        let cell = cap_grid.grid_cell(2, 8.0, 6.0, 30.0, idx);
-        p.fill_rounded_rect(cell, 6.0, pal.inset);
-        p.stroke_rounded_rect(cell, 6.0, p.one_px(), pal.border);
-        p.draw_text(
-            name,
-            DipRect::new(cell.x + 10.0, cell.y, cell.w - 92.0, cell.h),
-            TextStyle::Caption,
-            pal.ink_secondary,
-            TextAlign::Left,
-            true,
-        );
-        p.draw_text(
-            val,
-            DipRect::new(cell.right() - 88.0, cell.y, 78.0, cell.h),
-            TextStyle::Caption,
-            if *ok { pal.jade } else { pal.amber },
-            TextAlign::Right,
-            true,
-        );
-    }
-}
-
-fn paint_footer(
-    p: &mut FramePainter<'_>,
-    pal: &Palette,
-    footer: DipRect,
-    view: &SettingsView<'_>,
-    hit_map: &mut HitMap,
-) {
-    let tab = view.tab;
-    let settings = view.settings;
-    let recording_slot = view.recording_slot;
-    let inline_feedback = view.inline_feedback;
-    let hovered = view.hovered;
-    let row = footer.inset(18.0, 9.0);
-    let status_text = if let Some(slot) = recording_slot {
-        format!(
-            "正在录制「{}」：请按下修饰键 + 主键，Esc 取消",
-            slot.label()
         )
-    } else if let Some(msg) = inline_feedback {
-        msg.to_string()
-    } else {
-        r"配置自动保存至 %LOCALAPPDATA%\PaneSet\settings.json".into()
-    };
-    p.draw_text(
-        &status_text,
-        DipRect::new(row.x, row.y, row.w - 208.0, row.h),
-        TextStyle::Caption,
-        if recording_slot.is_some() {
-            pal.jade
-        } else {
-            pal.ink_tertiary
-        },
-        TextAlign::Left,
-        true,
-    );
-
-    if tab == SettingsTab::Shortcuts {
-        let custom = settings.hotkeys.is_customized();
-        let reset_btn = DipRect::new(row.right() - 188.0, row.y, 108.0, row.h);
-        let reset_hover = custom && hovered == Some(HitTarget::SettingsResetDefaults);
-        p.fill_rounded_rect(
-            reset_btn,
-            6.0,
-            if reset_hover {
-                pal.elevated_hover
-            } else {
-                pal.elevated
-            },
-        );
-        p.stroke_rounded_rect(reset_btn, 6.0, p.one_px(), pal.border);
+    }
+    if !button.is_empty() {
+        if view.hovered == Some(HitTarget::SettingsResetDefaults) {
+            p.fill_rounded_rect(button, 9., pal.elevated_hover)
+        }
+        p.stroke_rounded_rect(button, 9., p.one_px(), pal.border);
         p.draw_text(
-            "恢复全部默认",
-            reset_btn,
-            TextStyle::SmallMedium,
-            if custom {
-                pal.ink_primary
-            } else {
-                pal.ink_tertiary
-            },
+            "恢复此页默认设置",
+            button,
+            TextStyle::Small,
+            pal.ink_primary,
             TextAlign::Center,
             true,
         );
-        if custom {
-            hit_map.push(reset_btn, HitTarget::SettingsResetDefaults);
-        }
+        hit_map.push(button, HitTarget::SettingsResetDefaults);
     }
-
-    let done_btn = DipRect::new(row.right() - 72.0, row.y, 72.0, row.h);
-    let done_hover = hovered == Some(HitTarget::SettingsClose);
-    p.fill_rounded_rect(
-        done_btn,
-        6.0,
-        if done_hover {
-            pal.jade_strong
-        } else {
-            pal.jade
-        },
-    );
-    p.draw_text(
-        "完成",
-        done_btn,
-        TextStyle::SmallMedium,
-        pal.ink_inverse,
-        TextAlign::Center,
-        true,
-    );
-    hit_map.push(done_btn, HitTarget::SettingsClose);
 }
-
-fn paint_toggle_switch(p: &mut FramePainter<'_>, pal: &Palette, rect: DipRect, on: bool) {
-    let radius = rect.h * 0.5;
-    p.fill_rounded_rect(rect, radius, if on { pal.jade } else { pal.kbd_bg });
-    if !on {
-        p.stroke_rounded_rect(rect, radius, p.one_px(), pal.border_strong);
-    }
-    let knob = rect.h - 4.0;
-    let kx = if on {
-        rect.right() - knob - 2.0
-    } else {
-        rect.x + 2.0
-    };
-    p.fill_rounded_rect(
-        DipRect::new(kx, rect.y + 2.0, knob, knob),
-        knob * 0.5,
-        if on {
-            pal.ink_inverse
-        } else {
-            pal.ink_secondary
-        },
-    );
-}
-
 fn notify_settings_changed(inner: &SettingsInner) {
     unsafe {
         let _ = PostMessageW(
@@ -1248,6 +1235,25 @@ fn notify_settings_changed(inner: &SettingsInner) {
             LPARAM(0),
         );
     }
+}
+
+fn request_replacement(
+    hwnd: HWND,
+    inner: &mut SettingsInner,
+    slot: HotkeySlot,
+    combo: HotkeyCombo,
+) -> bool {
+    if let Some(existing) = inner.settings.hotkeys.duplicate_conflict(slot, combo) {
+        inner.recording_slot = Some(slot);
+        inner.inline_feedback = Some(format!(
+            "{} 已被「{}」占用，请换一个组合键",
+            combo.format_label(),
+            existing
+        ));
+        render_settings(hwnd, inner);
+        return true;
+    }
+    false
 }
 
 fn try_capture_key(hwnd: HWND, inner: &mut SettingsInner, vk: u32) -> bool {
@@ -1270,20 +1276,25 @@ fn try_capture_key(hwnd: HWND, inner: &mut SettingsInner, vk: u32) -> bool {
         || unsafe { GetKeyState(VK_RWIN.0 as i32) } < 0;
 
     let Some(combo) = HotkeyCombo::from_capture(ctrl, alt, shift, win, vk) else {
-        inner.inline_feedback = Some("请至少组合 Ctrl、Alt、Shift 或 Win 之一".into());
+        inner.inline_feedback = Some(
+            if vk == 0x7b {
+                "F12 为系统保留键，请换一个按键"
+            } else {
+                "请至少组合 Ctrl、Alt、Shift 或 Win 之一"
+            }
+            .into(),
+        );
         render_settings(hwnd, inner);
         return true;
     };
-    if let Some(existing) = inner.settings.hotkeys.duplicate_conflict(slot, combo) {
-        inner.inline_feedback = Some(format!(
-            "{} 已被「{}」占用，请换一个组合键",
-            combo.format_label(),
-            existing
-        ));
-        render_settings(hwnd, inner);
-        return true;
-    }
+    record_combo(hwnd, inner, slot, combo);
+    true
+}
 
+fn record_combo(hwnd: HWND, inner: &mut SettingsInner, slot: HotkeySlot, combo: HotkeyCombo) {
+    if request_replacement(hwnd, inner, slot, combo) {
+        return;
+    }
     let binding = inner.settings.hotkeys.binding_mut(slot);
     binding.combo = combo;
     binding.enabled = true;
@@ -1295,7 +1306,14 @@ fn try_capture_key(hwnd: HWND, inner: &mut SettingsInner, vk: u32) -> bool {
     ));
     render_settings(hwnd, inner);
     notify_settings_changed(inner);
-    true
+}
+
+fn slider_value(inner: &SettingsInner, x: f32) -> Option<u8> {
+    let track = inner
+        .hit_map
+        .bounds_for(HitTarget::SettingsTransparency)?
+        .inset(8., 0.);
+    Some((((x - track.x) / track.w.max(1.)).clamp(0., 1.) * MAX_TRANSPARENCY as f32).round() as u8)
 }
 
 unsafe extern "system" fn settings_wnd_proc(
@@ -1311,6 +1329,45 @@ unsafe extern "system" fn settings_wnd_proc(
     let cell = unsafe { &*ptr };
 
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_NCLBUTTONDBLCLK => LRESULT(0),
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+            let is_caption = if let Ok(inner) = cell.try_borrow()
+                && inner.visible
+                && inner.recording_slot.is_none()
+            {
+                let scale = DpiScale::from_dpi(inner.dpi);
+                inner
+                    .hit_map
+                    .hit_test(scale.to_dip(pt.x as f32), scale.to_dip(pt.y as f32))
+                    .is_none()
+            } else {
+                false
+            };
+            LRESULT(if is_caption { HTCAPTION } else { HTCLIENT } as isize)
+        }
+        WM_NCMOUSEMOVE => {
+            if let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.visible
+                && inner.hovered.take().is_some()
+            {
+                render_settings(hwnd, &mut inner);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == crate::motion::TIMER => {
+            if let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.visible
+            {
+                render_settings(hwnd, &mut inner);
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             if let Ok(mut inner) = cell.try_borrow_mut()
                 && inner.visible
@@ -1329,6 +1386,17 @@ unsafe extern "system" fn settings_wnd_proc(
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam.0 as u32;
             if let Ok(mut inner) = cell.try_borrow_mut() {
+                if inner.preview.is_some() {
+                    if vk == VK_ESCAPE.0 as u32 {
+                        inner.preview = None;
+                        render_settings(hwnd, &mut inner);
+                        drop(inner);
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                    }
+                    return LRESULT(0);
+                }
                 if try_capture_key(hwnd, &mut inner, vk) {
                     return LRESULT(0);
                 }
@@ -1354,6 +1422,14 @@ unsafe extern "system" fn settings_wnd_proc(
                 && inner.visible
             {
                 let scale = DpiScale::from_dpi(inner.dpi);
+                if inner.preview.is_some() {
+                    let next = slider_value(&inner, scale.to_dip(x_px));
+                    if next != inner.preview {
+                        inner.preview = next;
+                        render_settings(hwnd, &mut inner);
+                    }
+                    return LRESULT(0);
+                }
                 let hit = inner
                     .hit_map
                     .hit_test(scale.to_dip(x_px), scale.to_dip(y_px));
@@ -1364,6 +1440,35 @@ unsafe extern "system" fn settings_wnd_proc(
             }
             LRESULT(0)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
+            if let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.visible
+            {
+                let scale = DpiScale::from_dpi(inner.dpi);
+                let x = scale.to_dip(lparam.0 as i16 as f32);
+                let y = scale.to_dip((lparam.0 >> 16) as i16 as f32);
+                if inner.hit_map.hit_test(x, y) == Some(HitTarget::SettingsTransparency) {
+                    inner.preview = slider_value(&inner, x);
+                    inner.inline_feedback = None;
+                    render_settings(hwnd, &mut inner);
+                    drop(inner);
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
+                } else {
+                    render_settings(hwnd, &mut inner);
+                }
+            }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
+            if let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.preview.take().is_some()
+            {
+                render_settings(hwnd, &mut inner);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
@@ -1371,6 +1476,18 @@ unsafe extern "system" fn settings_wnd_proc(
                 && inner.visible
             {
                 let scale = DpiScale::from_dpi(inner.dpi);
+                if inner.preview.take().is_some() {
+                    if let Some(value) = slider_value(&inner, scale.to_dip(x_px)) {
+                        inner.settings.transparency = Some(value);
+                        notify_settings_changed(&inner);
+                    }
+                    render_settings(hwnd, &mut inner);
+                    drop(inner);
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    return LRESULT(0);
+                }
                 let hit = inner
                     .hit_map
                     .hit_test(scale.to_dip(x_px), scale.to_dip(y_px));
@@ -1393,6 +1510,7 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
             inner.inline_feedback = None;
         }
         HitTarget::SettingsRecordHotkey(slot) => {
+            inner.inline_feedback = None;
             inner.recording_slot = if inner.recording_slot == Some(slot) {
                 None
             } else {
@@ -1400,9 +1518,11 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
             };
         }
         HitTarget::SettingsToggleHotkey(slot) => {
-            if inner.recording_slot == Some(slot) {
-                inner.recording_slot = None;
+            let binding = inner.settings.hotkeys.binding(slot);
+            if !binding.enabled && request_replacement(hwnd, inner, slot, binding.combo) {
+                return;
             }
+            inner.recording_slot = None;
             let b = inner.settings.hotkeys.binding_mut(slot);
             b.enabled = !b.enabled;
             inner.inline_feedback = Some(format!(
@@ -1413,6 +1533,14 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
             changed = true;
         }
         HitTarget::SettingsFixPhotoshopUndo => {
+            if request_replacement(
+                hwnd,
+                inner,
+                HotkeySlot::Undo,
+                HotkeyCombo::ctrl_shift(b'Z' as u32),
+            ) {
+                return;
+            }
             inner.recording_slot = None;
             inner.settings.hotkeys.apply_photoshop_undo_fix();
             inner.inline_feedback = Some("已将撤销快捷键改为 Ctrl+Shift+Z".into());
@@ -1428,10 +1556,26 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
             changed = true;
         }
         HitTarget::SettingsDragModifier(modifier) => {
-            if inner.settings.drag_modifier != modifier {
-                inner.settings.drag_modifier = modifier;
-                inner.inline_feedback =
-                    Some(format!("拖动投放辅助键已切换为 {}", modifier.label()));
+            if let Some(next) = inner.settings.drag_modifier.toggle(modifier) {
+                inner.settings.drag_modifier = next;
+                inner.inline_feedback = Some(if inner.settings.drag_enabled {
+                    format!("按住 {} 拖动窗口标题栏", next.label())
+                } else {
+                    format!("已保存 {}，开启「显示投放分区」后生效", next.label())
+                });
+                changed = true;
+            } else {
+                inner.inline_feedback = Some("至少保留一个修饰键，可先选择其他键。".into());
+            }
+        }
+        HitTarget::SettingsTransparencyStep(step) => {
+            let value = inner.settings.transparency.unwrap_or_else(|| {
+                Palette::for_mode(inner.theme).transparency_percent(inner.backdrop)
+            });
+            let next = value.saturating_add_signed(step).min(MAX_TRANSPARENCY);
+            if value != next {
+                inner.settings.transparency = Some(next);
+                inner.inline_feedback = None;
                 changed = true;
             }
         }
@@ -1449,6 +1593,15 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
                 changed = true;
             }
         }
+        HitTarget::SettingsToggleDefaultLiveGroup => {
+            inner.settings.default_live_group = !inner.settings.default_live_group;
+            inner.inline_feedback = Some(if inner.settings.default_live_group {
+                "已开启：排布后默认建立活组 (LiveGroup)".into()
+            } else {
+                "已关闭：排布后不自动建立活组".into()
+            });
+            changed = true;
+        }
         HitTarget::SettingsTheme(pref) => {
             if inner.settings.theme != pref {
                 inner.settings.theme = pref;
@@ -1462,8 +1615,31 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
         }
         HitTarget::SettingsResetDefaults => {
             inner.recording_slot = None;
-            inner.settings.hotkeys.reset_defaults();
-            inner.inline_feedback = Some("已恢复全部默认全局快捷键".into());
+            let defaults = AppSettings::default();
+            match inner.tab {
+                #[cfg(feature = "paper-preview")]
+                SettingsTab::General => return,
+                #[cfg(not(feature = "paper-preview"))]
+                SettingsTab::General => {
+                    inner.settings.launch_at_startup = defaults.launch_at_startup
+                }
+                SettingsTab::Shortcuts => inner.settings.hotkeys.reset_defaults(),
+                SettingsTab::Layout => {
+                    inner.settings.default_layout = defaults.default_layout;
+                    inner.settings.gap_px = defaults.gap_px;
+                    inner.settings.drag_modifier = defaults.drag_modifier;
+                    inner.settings.drag_enabled = defaults.drag_enabled;
+                }
+                SettingsTab::LiveGroup => {
+                    inner.settings.default_live_group = defaults.default_live_group
+                }
+                SettingsTab::Appearance => {
+                    inner.settings.theme = defaults.theme;
+                    inner.settings.transparency = defaults.transparency
+                }
+                SettingsTab::Diagnostics => return,
+            }
+            inner.inline_feedback = Some("已恢复此页默认设置".into());
             changed = true;
         }
         HitTarget::SettingsClose => {

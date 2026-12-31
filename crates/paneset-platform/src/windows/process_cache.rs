@@ -75,6 +75,15 @@ impl ProcessCache {
     }
 }
 
+pub(super) fn stage_process(pid: u32) -> Option<CachedProcess> {
+    let entry = query_process(pid)?;
+    let elevated = query_token_elevated(entry.handle as HANDLE).ok()?;
+    Some(CachedProcess {
+        elevated,
+        ..entry.info.clone()
+    })
+}
+
 fn query_process(pid: u32) -> Option<LiveProcessEntry> {
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {

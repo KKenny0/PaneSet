@@ -5,7 +5,7 @@ mod windows;
 
 use std::sync::mpsc::Sender;
 
-use paneset_core::{WindowOp, WindowOpResult};
+use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{
     DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowInfo,
 };
@@ -62,6 +62,23 @@ impl PlatformDriver for MacOsDriver {
 
     fn apply_batch(&self, ops: &[WindowOp]) -> Vec<WindowOpResult> {
         windows::apply_batch(ops)
+    }
+
+    fn raise_behind(&self, leader: WindowId, followers: &[WindowId]) -> Vec<WindowOpResult> {
+        let displays = displays::list_displays().unwrap_or_default();
+        windows::raise_behind(&self.process_cache, &displays, leader, followers)
+    }
+
+    fn send_unfocused_wheel(
+        &self,
+        _target: WindowId,
+        _delta: i16,
+        _horizontal: bool,
+        _strategy: SyncScrollStrategy,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported(
+            "macOS 非聚焦同步滚动将在 Milestone E 实测后启用".into(),
+        ))
     }
 
     fn hide_windows(&self, window_ids: &[WindowId]) -> Vec<HideResult> {

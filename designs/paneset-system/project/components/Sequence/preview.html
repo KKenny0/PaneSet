@@ -1,0 +1,9 @@
+<!-- @dsCard group="基础" height=86 width=660 subtitle="顺序编号" -->
+<div class="ps-demo" data-part="Sequence"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [1,2,3,4,9,10,99,100,125].map(value=>P.Sequence({value}));
+  document.querySelector('[data-part="Sequence"]').append(...items);
+}
+</script>

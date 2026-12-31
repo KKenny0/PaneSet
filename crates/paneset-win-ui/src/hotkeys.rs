@@ -1,16 +1,38 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
-    VK_LBUTTON, VK_RBUTTON,
+    GetActiveWindow, GetAsyncKeyState, GetFocus, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey,
+    SetFocus, UnregisterHotKey, VK_LBUTTON, VK_RBUTTON, VK_RMENU,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_SWAPBUTTON, SetForegroundWindow,
+};
 
-use crate::settings::{HotkeyConfig, HotkeySlot};
+use crate::settings::{HotkeyCombo, HotkeyConfig, HotkeySlot};
 use crate::state::HotkeyConflict;
+
+pub(crate) fn focus_keyboard_window(hwnd: HWND) {
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        if GetActiveWindow() == hwnd && GetFocus().0.is_null() {
+            let _ = SetFocus(Some(hwnd));
+        }
+    }
+}
+
+pub(crate) fn shortcut_label(
+    config: &HotkeyConfig,
+    conflicts: &[HotkeyConflict],
+    slot: HotkeySlot,
+) -> String {
+    if conflicts.iter().any(|c| c.action_label == slot.label()) {
+        return "注册失败".into();
+    }
+    config.binding(slot).display_label()
+}
 
 pub struct HotkeyManager {
     hwnd: HWND,
-    registered: Vec<HotkeySlot>,
+    registered: Vec<(HotkeySlot, HotkeyCombo)>,
     conflicts: Vec<HotkeyConflict>,
 }
 
@@ -38,7 +60,7 @@ impl HotkeyManager {
                 RegisterHotKey(Some(self.hwnd), slot as i32, modifiers, binding.combo.vk)
             };
             match result {
-                Ok(()) => self.registered.push(slot),
+                Ok(()) => self.registered.push((slot, binding.combo)),
                 Err(err) => {
                     self.conflicts.push(HotkeyConflict {
                         action_label: slot.label().into(),
@@ -59,12 +81,24 @@ impl HotkeyManager {
         self.conflicts.iter().find(|c| c.action_label == label)
     }
 
+    pub fn resolve(&self, id: i32, packed: u32) -> Option<HotkeySlot> {
+        let modifiers = (packed & 0xffff) & !MOD_NOREPEAT.0;
+        let ctrl_alt = crate::settings::MOD_CTRL_BIT | crate::settings::MOD_ALT_BIT;
+        if packed & ctrl_alt == ctrl_alt && unsafe { GetAsyncKeyState(VK_RMENU.0 as i32) } < 0 {
+            return None;
+        }
+        self.registered.iter().find_map(|&(slot, combo)| {
+            (slot as i32 == id && combo.modifiers == modifiers && combo.vk == packed >> 16)
+                .then_some(slot)
+        })
+    }
+
     pub fn registered_count(&self) -> usize {
         self.registered.len()
     }
 
     pub fn unregister_all(&mut self) {
-        for slot in self.registered.drain(..) {
+        for (slot, _) in self.registered.drain(..) {
             unsafe {
                 let _ = UnregisterHotKey(Some(self.hwnd), slot as i32);
             }

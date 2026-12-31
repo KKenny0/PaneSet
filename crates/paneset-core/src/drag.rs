@@ -1,3 +1,4 @@
+use crate::layout::zones;
 use paneset_protocol::{Point, Rect, ZoneTemplate};
 
 pub struct ZoneTemplateCatalog;
@@ -5,21 +6,31 @@ pub struct ZoneTemplateCatalog;
 impl ZoneTemplateCatalog {
     pub const ORDER: [ZoneTemplate; 6] = [
         ZoneTemplate::TwoColumns,
-        ZoneTemplate::ThreeColumns,
         ZoneTemplate::MainAndSide,
-        ZoneTemplate::SideAndMain,
-        ZoneTemplate::TwoRows,
         ZoneTemplate::Grid,
+        ZoneTemplate::ThreeColumns,
+        ZoneTemplate::TwoRows,
+        ZoneTemplate::SideAndMain,
     ];
+
+    pub fn number(template: ZoneTemplate) -> usize {
+        Self::ORDER.iter().position(|&t| t == template).unwrap() + 1
+    }
+
+    pub fn step(template: ZoneTemplate, steps: i32) -> ZoneTemplate {
+        let len = Self::ORDER.len() as i32;
+        let index = Self::number(template) as i32 - 1;
+        Self::ORDER[((index + steps.rem_euclid(len)) % len) as usize]
+    }
 
     pub const fn label(template: ZoneTemplate) -> &'static str {
         match template {
-            ZoneTemplate::TwoColumns => "左右两栏",
-            ZoneTemplate::ThreeColumns => "三等分栏",
-            ZoneTemplate::MainAndSide => "主辅（2/3 + 1/3）",
-            ZoneTemplate::SideAndMain => "辅主（1/3 + 2/3）",
-            ZoneTemplate::TwoRows => "上下两栏",
-            ZoneTemplate::Grid => "2×2 网格",
+            ZoneTemplate::TwoColumns => "两列",
+            ZoneTemplate::ThreeColumns => "三列",
+            ZoneTemplate::MainAndSide => "主辅",
+            ZoneTemplate::SideAndMain => "辅主",
+            ZoneTemplate::TwoRows => "上下",
+            ZoneTemplate::Grid => "网格",
         }
     }
 }
@@ -30,11 +41,26 @@ pub struct DragThumbSlot {
     pub template: ZoneTemplate,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct DragToolbar {
+    pub bounds: Rect,
+    pub slots: Vec<DragThumbSlot>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DragZoneView {
     pub work_area: Rect,
     pub zones: Vec<Rect>,
-    pub slots: Vec<DragThumbSlot>,
+    pub toolbar: DragToolbar,
+}
+
+impl DragZoneView {
+    fn zone_at(&self, pointer: Point) -> Option<usize> {
+        if !self.work_area.contains(pointer) || self.toolbar.bounds.contains(pointer) {
+            return None;
+        }
+        self.zones.iter().position(|z| z.contains(pointer))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,16 +71,34 @@ pub struct DragPlacementCommit {
     pub work_area: Rect,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeChange {
+    Stable,
+    AwaitingDpi(i32, i32),
+    AwaitingSize { from: u32, to: u32 },
+    Resized,
+}
+
+fn matches_dpi_scale(before: Rect, after: Rect, from: u32, to: u32) -> bool {
+    let scaled = |old: i32, new: i32| {
+        let expected = i64::from(old) * i64::from(to);
+        let actual = i64::from(new) * i64::from(from);
+        old > 0 && new > 0 && expected.abs_diff(actual) <= u64::from(from) / 2
+    };
+    scaled(before.width, after.width) && scaled(before.height, after.height)
+}
+
 /// Pure drag-placement interaction state machine (zero OS calls).
 #[derive(Debug, Clone)]
 pub struct DragPlacementStateMachine {
     started: bool,
     left_down_at_start: bool,
     maximized_at_start: bool,
-    resize_observed: bool,
+    size_change: SizeChange,
     escape_seen: bool,
     right_button_seen: bool,
-    modifier_held_last: bool,
+    moved: bool,
+    hovered: Option<ZoneTemplate>,
     left_down_last: bool,
     start_bounds: Rect,
     hit_zone: Option<usize>,
@@ -74,10 +118,11 @@ impl DragPlacementStateMachine {
             started: false,
             left_down_at_start: false,
             maximized_at_start: false,
-            resize_observed: false,
+            size_change: SizeChange::Stable,
             escape_seen: false,
             right_button_seen: false,
-            modifier_held_last: false,
+            moved: false,
+            hovered: None,
             left_down_last: false,
             start_bounds: Rect::default(),
             hit_zone: None,
@@ -92,6 +137,16 @@ impl DragPlacementStateMachine {
 
     pub fn set_active_template(&mut self, template: ZoneTemplate) {
         self.active_template = template;
+        self.hit_zone = None;
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.started
+            && self.left_down_at_start
+            && self.left_down_last
+            && self.moved
+            && self.size_change == SizeChange::Stable
+            && !self.cancelled()
     }
 
     pub fn session_engaged(&self) -> bool {
@@ -115,18 +170,24 @@ impl DragPlacementStateMachine {
         self.left_down_at_start = left_down;
         self.maximized_at_start = maximized;
         self.start_bounds = bounds;
-        self.resize_observed = false;
+        self.size_change = SizeChange::Stable;
         self.escape_seen = false;
         self.right_button_seen = false;
         self.session_engaged = false;
         self.hit_zone = None;
-        self.modifier_held_last = false;
+        self.moved = false;
+        self.hovered = None;
         self.left_down_last = false;
     }
 
     pub fn end(&mut self) {
         self.started = false;
+        self.suspend();
+    }
+
+    pub fn suspend(&mut self) {
         self.session_engaged = false;
+        self.hovered = None;
         self.hit_zone = None;
     }
 
@@ -137,9 +198,8 @@ impl DragPlacementStateMachine {
         if right_button {
             self.right_button_seen = true;
         }
-        if self.escape_seen || self.right_button_seen {
-            self.session_engaged = false;
-            self.hit_zone = None;
+        if self.cancelled() {
+            self.suspend();
         }
     }
 
@@ -148,16 +208,76 @@ impl DragPlacementStateMachine {
         pointer: Point,
         slots: &[DragThumbSlot],
     ) -> Option<ZoneTemplate> {
-        for slot in slots {
-            if slot.rect.contains(pointer) {
-                if slot.template != self.active_template {
-                    self.active_template = slot.template;
-                    return Some(slot.template);
-                }
-                return None;
-            }
+        let hover = slots
+            .iter()
+            .find(|s| s.rect.contains(pointer))
+            .map(|s| s.template);
+        if self.hovered == hover {
+            return None;
         }
-        None
+        self.hovered = hover;
+        let next = hover.filter(|&t| t != self.active_template)?;
+        self.set_active_template(next);
+        Some(next)
+    }
+
+    pub fn update_template(
+        &mut self,
+        requested: Option<ZoneTemplate>,
+        pointer: Point,
+        view: &mut DragZoneView,
+        gap_px: i32,
+    ) {
+        if !self.session_engaged || !view.work_area.contains(pointer) {
+            self.suspend();
+            return;
+        }
+        let previous = self.active_template;
+        self.hover_template(pointer, &view.toolbar.slots);
+        if let Some(template) = requested {
+            self.set_active_template(template);
+        }
+        if previous != self.active_template {
+            view.zones = zones(view.work_area, self.active_template, gap_px).unwrap_or_default();
+        }
+        self.hit_zone = view.zone_at(pointer);
+    }
+
+    pub fn rebase_for_dpi_change(&mut self, bounds: Rect, from: u32, to: u32) {
+        if !self.started || self.maximized_at_start {
+            return;
+        }
+        self.suspend();
+        let can_rebase = match self.size_change {
+            SizeChange::Stable => true,
+            SizeChange::AwaitingDpi(w, h) => (w, h) == (bounds.width, bounds.height),
+            SizeChange::AwaitingSize { .. } | SizeChange::Resized => false,
+        };
+        if !can_rebase || from == 0 || to == 0 || from == to {
+            self.size_change = SizeChange::Resized;
+            return;
+        }
+        self.size_change = SizeChange::AwaitingSize { from, to };
+        self.observe_size(bounds);
+    }
+
+    fn observe_size(&mut self, bounds: Rect) {
+        let size = (bounds.width, bounds.height);
+        let changed = size != (self.start_bounds.width, self.start_bounds.height);
+        self.size_change = match self.size_change {
+            SizeChange::Stable if changed => SizeChange::AwaitingDpi(bounds.width, bounds.height),
+            SizeChange::AwaitingDpi(w, h) if size != (w, h) => SizeChange::Resized,
+            SizeChange::AwaitingSize { from, to } if changed => {
+                if matches_dpi_scale(self.start_bounds, bounds, from, to) {
+                    self.start_bounds.width = bounds.width;
+                    self.start_bounds.height = bounds.height;
+                    SizeChange::Stable
+                } else {
+                    SizeChange::Resized
+                }
+            }
+            state => state,
+        };
     }
 
     pub fn sample(
@@ -171,21 +291,21 @@ impl DragPlacementStateMachine {
         if !self.started {
             return;
         }
-        self.modifier_held_last = modifier_held;
         self.left_down_last = left_down;
-        if !self.maximized_at_start
-            && (bounds.width != self.start_bounds.width
-                || bounds.height != self.start_bounds.height)
-        {
-            self.resize_observed = true;
+        let translated = bounds.x != self.start_bounds.x || bounds.y != self.start_bounds.y;
+        if self.maximized_at_start && translated {
+            self.maximized_at_start = false;
+            self.start_bounds = bounds;
+        } else if !self.maximized_at_start {
+            self.observe_size(bounds);
         }
-        self.hit_zone = view.zones.iter().position(|z| z.contains(pointer));
-        self.session_engaged = self.left_down_at_start
-            && left_down
-            && modifier_held
-            && !self.escape_seen
-            && !self.right_button_seen
-            && !self.resize_observed;
+        self.moved |= translated && left_down;
+        if !self.is_dragging() || !modifier_held || !view.work_area.contains(pointer) {
+            self.suspend();
+            return;
+        }
+        self.session_engaged = true;
+        self.hit_zone = view.zone_at(pointer);
     }
 
     pub fn should_commit(
@@ -194,27 +314,14 @@ impl DragPlacementStateMachine {
         left_release_observed: bool,
         left_down_now: bool,
     ) -> Option<DragPlacementCommit> {
-        if !self.session_engaged || !self.modifier_held_last {
-            return None;
-        }
-        let idx = self.hit_zone?;
-        if idx >= view.zones.len() {
-            return None;
-        }
-        if self.escape_seen
-            || self.right_button_seen
-            || self.resize_observed
-            || !self.left_down_at_start
-        {
-            return None;
-        }
         if !left_release_observed || left_down_now {
             return None;
         }
+        let idx = self.hit_zone_index()?;
         Some(DragPlacementCommit {
             template: self.active_template,
             zone_index: idx,
-            zone: view.zones[idx],
+            zone: *view.zones.get(idx)?,
             work_area: view.work_area,
         })
     }
@@ -230,10 +337,13 @@ mod tests {
         DragZoneView {
             work_area,
             zones: zones(work_area, template, DEFAULT_GAP).unwrap(),
-            slots: vec![DragThumbSlot {
-                rect: Rect::new(800, 14, 104, 64),
-                template: ZoneTemplate::ThreeColumns,
-            }],
+            toolbar: DragToolbar {
+                bounds: Rect::new(790, 6, 124, 80),
+                slots: vec![DragThumbSlot {
+                    rect: Rect::new(800, 14, 104, 64),
+                    template: ZoneTemplate::ThreeColumns,
+                }],
+            },
         }
     }
 
@@ -287,10 +397,13 @@ mod tests {
         let mut sm = DragPlacementStateMachine::new();
         let view = sample_view(ZoneTemplate::TwoColumns);
         assert_eq!(
-            sm.hover_template(Point::new(820, 30), &view.slots),
+            sm.hover_template(Point::new(820, 30), &view.toolbar.slots),
             Some(ZoneTemplate::ThreeColumns)
         );
         assert_eq!(sm.active_template(), ZoneTemplate::ThreeColumns);
-        assert_eq!(sm.hover_template(Point::new(820, 30), &view.slots), None);
+        assert_eq!(
+            sm.hover_template(Point::new(820, 30), &view.toolbar.slots),
+            None
+        );
     }
 }

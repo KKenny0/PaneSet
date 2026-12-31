@@ -27,6 +27,7 @@ pub enum SearchAction {
 pub struct SearchInputState {
     committed: String,
     composition: Option<CompositionState>,
+    ime_session: bool,
 }
 
 impl SearchInputState {
@@ -39,7 +40,7 @@ impl SearchInputState {
     }
 
     pub fn is_composing(&self) -> bool {
-        self.composition.is_some()
+        self.ime_session || self.composition.is_some()
     }
 
     pub fn display_text(&self) -> String {
@@ -58,6 +59,7 @@ impl SearchInputState {
     }
 
     pub fn start_composition(&mut self) {
+        self.ime_session = true;
         self.composition = Some(CompositionState {
             text: String::new(),
             cursor_chars: 0,
@@ -87,6 +89,7 @@ impl SearchInputState {
     }
 
     pub fn end_composition(&mut self) {
+        self.ime_session = false;
         self.composition = None;
     }
 
@@ -124,7 +127,7 @@ impl SearchInputState {
     pub fn clear(&mut self) -> bool {
         let had = !self.is_empty();
         self.committed.clear();
-        self.composition = None;
+        self.end_composition();
         had
     }
 }
@@ -153,6 +156,8 @@ mod tests {
         assert!(!input.on_char('x'));
 
         assert!(input.commit_composition("微信"));
+        assert!(input.is_composing());
+        input.end_composition();
         assert!(!input.is_composing());
         assert_eq!(input.committed(), "W微信");
         assert_eq!(input.filter_query(), "W微信");
@@ -164,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_composition_update_clears_composing_state() {
+    fn empty_ime_update_waits_for_composition_end_before_shortcuts() {
         let mut input = SearchInputState::default();
         input.start_composition();
         input.update_composition("ni".into(), 2);
@@ -172,6 +177,9 @@ mod tests {
 
         assert!(input.commit_composition("你"));
         input.update_composition(String::new(), 0);
+        assert!(input.is_composing());
+        assert_eq!(input.on_key(SearchKey::Enter), SearchAction::SwallowedByIme);
+        input.end_composition();
         assert!(!input.is_composing());
         assert_eq!(input.committed(), "你");
         assert_eq!(input.on_key(SearchKey::Escape), SearchAction::Dismiss);

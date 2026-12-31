@@ -1,0 +1,48 @@
+{
+  "v": 3,
+  "layout": "files",
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-27T05:59:30.028Z"
+  },
+  "title": "PaneSet",
+  "namespace": "PaneSet",
+  "libraries": [],
+  "sections": {},
+  "groups": [
+    "Brand",
+    "Icons",
+    "Samples"
+  ],
+  "assetGroups": {
+    "Brand": {
+      "name": "Brand",
+      "tile": "l",
+      "order": [],
+      "files": {}
+    },
+    "Icons": {
+      "name": "Icons",
+      "tile": "s",
+      "order": [],
+      "files": {}
+    },
+    "Samples": {
+      "name": "Samples",
+      "tile": "l",
+      "order": [],
+      "files": {}
+    }
+  },
+  "blobs": {},
+  "docs": {
+    "readme": "project/README.md",
+    "sections": []
+  },
+  "lastChange": {
+    "by": "Codex",
+    "via": "Codex",
+    "at": "2026-12-27T11:19:09.818Z",
+    "note": "统一 94 处组件尺寸关联。增加本屏选窗、可见窗口直选、连续搜索和拖动模板切换。"
+  }
+}

@@ -1,17 +1,49 @@
 mod cloak;
 mod displays;
 mod events;
+mod pipe;
 mod process_cache;
+pub mod stage;
 mod window_ops;
+
+pub use cloak::legacy_visible;
+pub use pipe::connect_pipe;
+pub use window_ops::ComApartment;
 
 use std::sync::mpsc::Sender;
 
-use paneset_core::{WindowOp, WindowOpResult};
+use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{
     DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowInfo,
 };
 
 use crate::{EventStreamGuard, HideResult, PlatformDriver, PlatformError, PlatformEvent};
+
+pub fn release_startup_memory() {
+    use windows_sys::Win32::System::{
+        Memory::{HeapOptimizeResources, HeapSetInformation},
+        ProcessStatus::K32EmptyWorkingSet,
+        SystemServices::{
+            HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+        },
+        Threading::GetCurrentProcess,
+    };
+
+    let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+        Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+        Flags: 0,
+    };
+    // Leave the hot set alone after the process enters its normal event loop.
+    unsafe {
+        HeapSetInformation(
+            std::ptr::null_mut(),
+            HeapOptimizeResources,
+            std::ptr::from_ref(&info).cast(),
+            std::mem::size_of_val(&info),
+        );
+        K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
 
 pub fn init_dpi_awareness() {
     use windows_sys::Win32::UI::HiDpi::{
@@ -67,7 +99,15 @@ impl PlatformDriver for WindowsDriver {
     }
 
     fn list_windows(&self) -> Result<Vec<WindowInfo>, PlatformError> {
-        window_ops::list_windows(&self.process_cache)
+        window_ops::list_windows(&self.process_cache, window_ops::BoundsMode::Visible)
+    }
+
+    fn stage_candidates(&self) -> Result<Vec<WindowInfo>, PlatformError> {
+        window_ops::list_windows(&self.process_cache, window_ops::BoundsMode::Stage)
+    }
+
+    fn hud_candidates(&self) -> Result<Vec<WindowInfo>, PlatformError> {
+        window_ops::list_windows(&self.process_cache, window_ops::BoundsMode::HudOrder)
     }
 
     fn foreground_window(&self) -> Option<WindowId> {
@@ -76,6 +116,24 @@ impl PlatformDriver for WindowsDriver {
 
     fn apply_batch(&self, ops: &[WindowOp]) -> Vec<WindowOpResult> {
         window_ops::apply_batch(ops)
+    }
+
+    fn apply_batch_fast(&self, ops: &[WindowOp]) -> Vec<WindowOpResult> {
+        window_ops::apply_batch_fast(ops)
+    }
+
+    fn raise_behind(&self, leader: WindowId, followers: &[WindowId]) -> Vec<WindowOpResult> {
+        window_ops::raise_behind(leader, followers)
+    }
+
+    fn send_unfocused_wheel(
+        &self,
+        target: WindowId,
+        delta: i16,
+        horizontal: bool,
+        strategy: SyncScrollStrategy,
+    ) -> Result<(), PlatformError> {
+        window_ops::send_unfocused_wheel(target, delta, horizontal, strategy)
     }
 
     fn hide_windows(&self, window_ids: &[WindowId]) -> Vec<HideResult> {

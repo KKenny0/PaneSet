@@ -120,6 +120,7 @@ fn finding_6_huge_mru_count_does_not_brick_daemon() {
             count: usize::MAX,
             display_id: None,
             kind: ArrangementKind::Automatic,
+            gap: None,
         },
     )
     .unwrap();
@@ -213,6 +214,7 @@ fn finding_22_multistep_undo_aggregates_outcomes_and_rejects_zero() {
                 count: 2,
                 display_id: None,
                 kind: ArrangementKind::Columns,
+                gap: None,
             }
         )
         .unwrap()

@@ -1,0 +1,9 @@
+<!-- @dsCard group="基础" height=86 width=660 subtitle="图标" -->
+<div class="ps-demo" data-part="Icon"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = ['app-window','columns-2','panel-left','layout-grid','monitor','layers','keyboard','undo-2','settings'].map(name=>P.Icon({name,size:20}));
+  document.querySelector('[data-part="Icon"]').append(...items);
+}
+</script>

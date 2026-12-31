@@ -6,13 +6,12 @@ use std::time::{Duration, Instant};
 
 use thiserror::Error;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, DETACHED_PROCESS};
 use windows::core::PCWSTR;
 
 use crate::ipc_client::{IpcClient, default_socket_path};
 
 pub const DEFAULT_SINGLE_INSTANCE_MUTEX: &str = r"Local\PaneSetAppSingleInstance";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const READY_TIMEOUT: Duration = Duration::from_millis(1_000);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(2_000);
 
@@ -61,6 +60,10 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
+pub(crate) fn stage_enabled() -> bool {
+    std::env::var_os("PANESET_ENABLE_STAGE").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 pub struct DaemonHost {
     client: IpcClient,
     spawned_child: Option<Child>,
@@ -95,7 +98,10 @@ impl DaemonHost {
 
         let daemon_exe = resolve_daemon_binary()?;
         let mut cmd = ProcessCommand::new(&daemon_exe);
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(DETACHED_PROCESS.0);
+        if stage_enabled() {
+            cmd.arg("--enable-stage");
+        }
         let socket = self.client.socket_path();
         if socket != default_socket_path() {
             cmd.arg("--socket").arg(socket);
@@ -103,7 +109,26 @@ impl DaemonHost {
         if let Some(dir) = &self.state_dir {
             cmd.arg("--state-dir").arg(dir);
         }
+        let writer = std::io::pipe().ok().map(|(reader, writer)| {
+            cmd.stdin(reader).env("PANESET_WATCHDOG_STDIN", "1");
+            writer
+        });
         let mut child = cmd.spawn()?;
+        drop(cmd);
+        let state = self
+            .state_dir
+            .clone()
+            .unwrap_or_else(paneset_platform::watchdog::default_state_dir);
+        if let Some(writer) = writer
+            && paneset_platform::watchdog::spawn_watchdog(
+                child.id(),
+                &state.join("watchdog.json"),
+                writer.into(),
+            )
+            .is_none()
+        {
+            tracing::warn!("看门狗并行启动失败");
+        }
 
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {

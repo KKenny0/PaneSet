@@ -1,0 +1,9 @@
+<!-- @dsCard group="设置" height=204 width=640 subtitle="主题选择" -->
+<div class="ps-demo" data-part="ThemePicker"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.ThemePicker({value:0})];
+  document.querySelector('[data-part="ThemePicker"]').append(...items);
+}
+</script>

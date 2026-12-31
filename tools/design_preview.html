@@ -1,0 +1,1494 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>PaneSet · 设计系统</title>
+    <style>
+      /* PANESET_TOKENS */
+    </style>
+    <style>
+      /* PANESET_STYLES */
+    </style>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body,
+      h1,
+      h2,
+      p,
+      dl,
+      dt,
+      dd {
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        min-height: 100vh;
+        background: var(--canvas);
+        color: var(--ink);
+        font: var(--text-body);
+        scrollbar-color: var(--border) var(--canvas);
+      }
+      button,
+      input {
+        font: inherit;
+      }
+      a {
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+      }
+      #top {
+        min-height: var(--size-64);
+        background: var(--surface);
+        gap: var(--space-16);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: var(--space-8) var(--space-32);
+        flex-wrap: wrap;
+        border-bottom: var(--stroke-hair) solid var(--line);
+      }
+      #top .ps-choice {
+        padding-inline: var(--space-12);
+      }
+      .review-id {
+        display: flex;
+        align-items: center;
+        gap: var(--space-10);
+      }
+      .review-icon {
+        width: var(--size-24);
+        height: var(--size-24);
+        border-radius: var(--radius-small);
+        display: grid;
+        place-content: center;
+        grid-template-columns: 1fr 1fr;
+        overflow: hidden;
+        border: var(--stroke-hair) solid var(--badge-ink);
+      }
+      .review-icon:before,
+      .review-icon:after {
+        content: "";
+        height: var(--size-24);
+        background: var(--badge-a);
+      }
+      .review-icon:after {
+        background: var(--badge-b);
+        border-left: var(--stroke-hair) solid var(--badge-ink);
+      }
+      .review-name {
+        font: var(--text-group);
+      }
+      .review-label {
+        font: var(--text-caption);
+        color: var(--ink-muted);
+      }
+      .review-tabs {
+        display: flex;
+        align-items: center;
+        gap: var(--space-6);
+        flex-wrap: wrap;
+      }
+      .review-tabs button {
+        padding-inline: var(--space-12);
+      }
+      .review-tabs button[aria-current="page"] {
+        background: var(--nav-active);
+        color: var(--selection-ink);
+        box-shadow: inset 0 0 0 var(--stroke-hair) var(--selection-edge);
+      }
+      #scene,
+      #catalog,
+      #tokens,
+      #stagePage,
+      #groupPage {
+        position: relative;
+      }
+      #scene {
+        min-height: calc(100vh - var(--size-64));
+        background:
+          radial-gradient(ellipse at 12% 0%, var(--surface), transparent 86%), var(--surface-inset);
+        isolation: isolate;
+      }
+      .present {
+        width: 100%;
+        padding: var(--space-40);
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        place-items: center;
+        min-height: calc(100vh - var(--size-64));
+        position: relative;
+      }
+      .present > .ps {
+        position: relative;
+      }
+      #scene .ps-hud {
+        height: clamp(
+          var(--size-660),
+          calc(100vh - var(--size-64) - var(--size-80)),
+          var(--size-800)
+        );
+      }
+      .present .ps-settings {
+        height: min(var(--size-660), calc(100vh - var(--size-64) - var(--size-80)));
+        min-height: var(--size-560);
+      }
+      .present .ps-hud .ps-board {
+        flex: 1;
+      }
+      .review-bar {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: var(--space-10);
+        flex-wrap: wrap;
+        font: var(--text-caption);
+        color: var(--ink-muted);
+      }
+      .review-bar .ps-key {
+        background: var(--surface);
+      }
+      .review-tray {
+        display: grid;
+        justify-items: center;
+        gap: var(--space-24);
+      }
+      #help {
+        position: absolute;
+        bottom: var(--space-10);
+        left: 0;
+        width: 100%;
+        font: var(--text-caption);
+        color: var(--ink-muted);
+        text-align: center;
+        pointer-events: none;
+      }
+      .fieldwork {
+        width: min(var(--size-1120), 100%);
+        margin: auto;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: var(--space-28);
+      }
+      .field-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: end;
+        gap: var(--space-16);
+        flex-wrap: wrap;
+      }
+      .field-head h1 {
+        font: var(--text-display);
+        letter-spacing: -0.035em;
+      }
+      .field-head p {
+        font: var(--text-detail);
+        color: var(--ink-muted);
+        margin-top: var(--space-4);
+      }
+      .workbench {
+        display: grid;
+        place-items: center;
+        position: relative;
+        border: var(--stroke-hair) solid var(--line);
+        background: var(--canvas);
+        border-radius: var(--radius-panel);
+        padding: var(--space-32) var(--space-40);
+        min-height: var(--size-420);
+        gap: var(--space-32);
+      }
+      .workbench .ps-split {
+        height: var(--size-336);
+      }
+      .workbench .ps-preview {
+        width: 100%;
+        height: var(--size-336);
+      }
+      .workbench .ps-pane {
+        gap: 0;
+        padding: 0;
+        place-content: stretch;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) var(--size-44);
+        background: var(--surface);
+      }
+      .workbench .ps-pane-index {
+        font: var(--text-control);
+        width: 100%;
+        padding: var(--space-12);
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        overflow: hidden;
+        border-top: var(--stroke-hair) solid var(--line);
+      }
+      .workbench .ps-thumbnail {
+        align-self: center;
+        width: 100%;
+        max-height: 100%;
+      }
+      .workbench .ps-toast {
+        position: absolute;
+        bottom: var(--space-16);
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 3;
+      }
+      .workbench .ps-toolbar {
+        z-index: 4;
+      }
+      .workbench > .ps-drop .ps-fields {
+        height: var(--size-288);
+      }
+      .group-tools {
+        display: flex;
+        gap: var(--space-12);
+        justify-content: center;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .group-tools .ps-main {
+        min-height: var(--size-36);
+      }
+      #stagePage {
+        display: grid;
+        grid-template-columns: 1fr minmax(auto, var(--size-548));
+        gap: var(--space-24);
+        align-items: center;
+      }
+      .output-sheet {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-12);
+        max-width: 100%;
+        min-width: 0;
+      }
+      .output-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: var(--space-12);
+        font: var(--text-group);
+      }
+      .output-preview {
+        background: var(--action);
+        color: var(--on-action);
+        border-radius: var(--radius-tile);
+        position: relative;
+        aspect-ratio: 16/9;
+        width: 100%;
+        overflow: hidden;
+        display: grid;
+        place-items: center;
+      }
+      .output-preview .ps-preview {
+        width: 100%;
+        height: 100%;
+        border-radius: var(--radius-sharp);
+      }
+      .output-preview .ps-preview,
+      .output-preview .ps-pane {
+        min-height: 0;
+        background: var(--print-fixed);
+        border: 0;
+        border-radius: var(--radius-sharp);
+        padding: 0;
+        gap: var(--space-2);
+        grid-template-columns: var(--cols);
+      }
+      .output-preview .ps-pane {
+        grid-template-columns: minmax(0, 1fr);
+        place-content: center;
+      }
+      .output-preview .ps-thumbnail {
+        max-height: 100%;
+      }
+      .output-off {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--space-12);
+        font: var(--text-detail);
+      }
+      .stage-controls {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-18);
+      }
+      .stage-controls .ps-stage {
+        width: 100%;
+      }
+      .stage-controls .ps-message {
+        min-height: var(--size-38);
+      }
+      .stage-mode {
+        display: flex;
+        gap: var(--space-10);
+        flex-wrap: wrap;
+      }
+      .stage-mode .ps-segment {
+        background: var(--surface);
+      }
+      .note {
+        font: var(--text-detail);
+        color: var(--ink-muted);
+        max-width: 65ch;
+        line-height: inherit;
+      }
+      #catalog,
+      #tokens {
+        width: min(100%, var(--size-1240));
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-24);
+        padding: var(--space-40) var(--space-32) var(--space-64);
+      }
+      .options-row {
+        display: flex;
+        justify-content: flex-start;
+      }
+      .options-row .ps-segment {
+        flex-wrap: wrap;
+      }
+      .ps-demo[data-part="EmptyState"] > div {
+        width: 100%;
+      }
+      .collection {
+        display: grid;
+        grid-template-columns: var(--size-240) minmax(0, 1fr);
+        gap: var(--space-28);
+        align-items: start;
+      }
+      .collection nav {
+        position: sticky;
+        top: var(--space-12);
+        max-height: calc(100vh - var(--space-24));
+        overflow: auto;
+        scrollbar-width: thin;
+        display: grid;
+        gap: var(--space-2);
+      }
+      .collection nav button {
+        flex-shrink: 0;
+        font: var(--text-detail);
+        min-height: var(--size-34);
+        display: flex;
+        justify-content: flex-start;
+        gap: var(--space-10);
+        text-align: left;
+      }
+      .collection nav .ps-btn[aria-current="true"] {
+        background: var(--nav-active);
+        color: var(--selection-ink);
+        box-shadow: inset 0 0 0 var(--stroke-hair) var(--selection-edge);
+      }
+      .catalog-block {
+        min-width: 0;
+        display: grid;
+        gap: var(--space-20);
+        padding: var(--space-24);
+        background: var(--surface);
+        border: var(--stroke-hair) solid var(--line);
+        border-radius: var(--radius-panel);
+      }
+      .catalog-block .ps-demo {
+        border-radius: var(--radius-tile);
+        overflow: hidden;
+      }
+      .catalog-block .ps-demo[data-part="Overview"] {
+        height: auto;
+      }
+      .catalog-block h2 {
+        font: var(--text-heading);
+      }
+      .catalog-block .ps-demo[data-part="Settings"] {
+        padding: var(--space-10);
+      }
+      .catalog-block dl {
+        display: grid;
+        grid-template-columns: var(--size-80) minmax(0, 1fr);
+        gap: var(--space-12);
+        font: var(--text-detail);
+        align-items: first baseline;
+      }
+      .catalog-block dt {
+        color: var(--ink-muted);
+      }
+      .catalog-block dd {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-6);
+      }
+      .catalog-block .ps-key {
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      .ui-counter,
+      .eyebrow {
+        font: var(--text-folio);
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
+      }
+      .eyebrow {
+        display: flex;
+        align-items: center;
+        gap: var(--space-12);
+      }
+      .eyebrow:before {
+        content: "";
+        width: var(--size-28);
+        height: var(--stroke-hair);
+        background: currentColor;
+      }
+      #scene:has(#tokens) {
+        background: var(--canvas);
+      }
+      .token-map {
+        display: grid;
+        gap: var(--space-20);
+        padding: var(--space-24) 0;
+        border-block: var(--stroke-hair) solid var(--line);
+      }
+      .token-map header, .token-state {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-14);
+      }
+      .token-map h1 {
+        font: var(--text-heading);
+      }
+      .token-map .ps-segment {
+        flex-wrap: wrap;
+        max-width: 100%;
+      }
+      .token-example {
+        min-width: 0;
+        display: flex;
+        justify-content: center;
+        padding: var(--space-24);
+        background: var(--surface);
+        border: var(--stroke-hair) solid var(--line);
+        border-radius: var(--radius-tile);
+      }
+      .token-links,
+      .token-chain {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--space-12);
+      }
+      .token-node {
+        display: grid;
+        gap: var(--space-4);
+      }
+      .token-value {
+        display:flex;
+        gap:var(--space-8);
+        align-items:center;
+        font:var(--text-key);
+      }
+      .token-value i {
+        width:var(--size-18);
+        height:var(--size-18);
+        border-radius:var(--radius-key);
+        border:var(--stroke-hair) solid var(--line);
+      }
+      .token-node code {
+        font: var(--text-key);
+        color: var(--ink);
+      }
+      #tokens > .ps-segment {
+        align-self: flex-start;
+        max-width: 100%;
+        flex-wrap: wrap;
+      }
+      #tokens .ps-segment .ps-choice {
+        padding-inline: var(--space-16);
+      }
+      .token-body,
+      .type-specimens {
+        display: grid;
+        gap: var(--space-20);
+      }
+      .colours {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--size-180)), 1fr));
+        gap: var(--space-16);
+      }
+      .swatch {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-6);
+        align-items: flex-start;
+        padding: 0;
+        border: 0;
+        text-align: left;
+        min-width: 0;
+        cursor: copy;
+      }
+      .swatch-chip {
+        width: 100%;
+        height: var(--size-80);
+        border-radius: var(--radius-small);
+        border: var(--stroke-hair) solid var(--print-faint);
+        display: flex;
+        padding: var(--space-10);
+        align-items: flex-end;
+        gap: var(--space-8);
+      }
+      .swatch .ps-num {
+        font: var(--text-key);
+      }
+      .swatch .ps-caption {
+        overflow-wrap: anywhere;
+      }
+      .id-rule {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        border-bottom: var(--stroke-hair) solid var(--border);
+        padding-bottom: var(--space-8);
+        flex-wrap: wrap;
+        gap: var(--space-10);
+      }
+      .id-rule h2 {
+        font: var(--text-heading);
+      }
+      .id-rule .ps-caption {
+        font: var(--text-counter);
+      }
+      .spec-row {
+        display: grid;
+        grid-template-columns: var(--size-196) minmax(0, 1fr) var(--size-180);
+        gap: var(--space-14);
+        align-items: center;
+        border-bottom: var(--stroke-hair) solid var(--line);
+        padding-block: var(--space-12);
+      }
+      .spec-row > * {
+        overflow-wrap: anywhere;
+      }
+      .spec-row .ps-caption {
+        text-align: right;
+      }
+      .spec-row .sample {
+        overflow-wrap: anywhere;
+      }
+      .spec-row .swatch-rail {
+        display: block;
+        height: var(--size-20);
+        background: var(--ink);
+        max-width: 100%;
+      }
+      .spec-row .shape {
+        width: var(--size-64);
+        height: var(--size-52);
+        background: var(--selection-fill);
+        border: var(--stroke-hair) solid var(--ink);
+      }
+      #feedback {
+        position: fixed;
+        left: 50%;
+        bottom: var(--space-24);
+        transform: translateX(-50%);
+        font: var(--text-detail);
+        padding: var(--space-10) var(--space-20);
+        background: var(--toast-fill);
+        color: var(--toast-ink);
+        border-radius: var(--radius-control);
+        z-index: 5;
+      }
+      #feedback:empty {
+        display: none;
+      }
+      @media (max-width: 1050px) {
+        #top {
+          padding: var(--space-12) var(--space-16);
+          gap: var(--space-10);
+        }
+        .present {
+          padding: var(--space-18);
+        }
+        #help,
+        .review-label {
+          display: none;
+        }
+        #stagePage,
+        .collection {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        #stagePage {
+          width: min(100%, var(--size-640));
+          margin-inline: auto;
+        }
+        .collection nav {
+          display: flex;
+          flex-direction: row;
+          overflow: auto;
+          position: static;
+          padding: var(--space-4);
+        }
+        .stage-controls .ps-stage {
+          max-width: 100%;
+        }
+      }
+      @media (max-width: 700px) {
+        #top {
+          justify-content: center;
+        }
+        .review-id {
+          display: none;
+        }
+        .review-tabs {
+          gap: var(--space-4);
+          justify-content: center;
+        }
+        .review-tabs button {
+          padding-inline: var(--space-8);
+        }
+        #scene .ps-hud,
+        .present .ps-settings {
+          height: calc(100dvh - var(--size-144));
+          min-height: var(--size-560);
+        }
+        .present {
+          padding: var(--space-10);
+          align-items: start;
+          min-height: 0;
+        }
+        .workbench {
+          padding: var(--space-14);
+          min-height: var(--size-288);
+        }
+        .field-head,
+        .fieldwork {
+          gap: var(--space-16);
+        }
+        #tokens,
+        #catalog {
+          padding: var(--space-16);
+        }
+        .spec-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .spec-row .ps-caption {
+          text-align: left;
+        }
+        .colours {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .catalog-block {
+          padding: var(--space-10);
+        }
+        .catalog-block dl {
+          grid-template-columns: 1fr;
+        }
+        .catalog-block .ps-demo {
+          padding: var(--space-8);
+        }
+      }
+    </style>
+  </head>
+  <body class="ps-root">
+    <header id="top">
+      <div class="review-id">
+        <span class="review-icon"></span>
+        <span class="review-name">PaneSet</span>
+        <span class="review-label">设计预览</span>
+      </div>
+      <nav id="tabs" class="review-tabs" aria-label="预览页面"></nav>
+      <div id="mode"></div>
+    </header>
+    <main id="scene"></main>
+    <div id="feedback" role="status"></div>
+    <script>
+      window.PaneSetAssets = /* PANESET_ASSETS */ {};
+    </script>
+    <script>
+      /* PANESET_LIBRARY */
+    </script>
+    <script>
+      (() => {
+        const P = window.PaneSet,
+          D = /* PANESET_DATA */ {},
+          samples = /* PANESET_SAMPLES */ {};
+
+        const $ = (selector) => document.querySelector(selector);
+        const make = (t, c, ...kids) => {
+          const n = document.createElement(t);
+          if (c) n.className = c;
+          n.append(...kids.filter((x) => x != null));
+          return n;
+        };
+        const div = (c, ...a) => make("div", c, ...a),
+          span = (c, text) => make("span", c, text);
+        const btn = (label, onClick, kind = "quiet", icon) =>
+          P.Button({ label, kind, icon, onClick });
+        const pages = {
+          overview: "窗口总览",
+          settings: "设置",
+          group: "活组",
+          stage: "演示",
+          tray: "托盘",
+          library: "组件",
+          tokens: "设计变量",
+        };
+        const scene = $("#scene"),
+          tabs = $("#tabs"),
+          media = matchMedia("(prefers-color-scheme:dark)");
+        const hint = {
+          overview: "本地预览 · 字母勾选 · Alt+L 范围 · Alt+M 换屏 · Alt+G 活组 · Alt+↑/↓ 移序 · Alt+S 轮换 · Alt+0/1/2/3 自动、等宽、主辅、网格",
+          settings: "本地预览 · 更改仅在本次预览中生效",
+          stage: "本地预览 · 使用合成画面，不会录屏、隐藏或共享真实窗口",
+          tray: "本地预览 · 使用示例会话",
+          group: "本地预览 · 拖动中缝试调比例，按 Esc 取消本次拖动",
+        };
+        let pref = P.defaults(),
+          nav = "overview",
+          theme = "light",
+          activePart = "Button",
+          tokenPage = 0,
+          tokenRole = 0,
+          timer,
+          selection = null,
+          modeIndex = 1;
+        function notice(s) {
+          clearTimeout(timer);
+          $("#feedback").textContent = s;
+          timer = setTimeout(() => {
+            $("#feedback").textContent = "";
+          }, 2400);
+        }
+        function changeMode(i, refresh = true) {
+          modeIndex = i;
+          pref.theme = i;
+          theme = i === 0 ? (media.matches ? "dark" : "light") : i === 1 ? "light" : "dark";
+          document.documentElement.dataset.theme = theme;
+          $("#mode").replaceChildren(
+            P.Segmented({
+              label: "预览主题",
+              options: ["系统", "浅色", "深色"],
+              id: "review-mode",
+              icons: ["monitor", "sun", "moon"],
+              value: i,
+              onChange: (j) => {
+                changeMode(j);
+                $("#mode [aria-checked=true]").focus({ preventScroll: true });
+              },
+            }),
+          );
+          if (refresh && ["settings", "tokens"].includes(nav)) render();
+        }
+        media.addEventListener("change", () => {
+          if (!modeIndex) changeMode(0);
+        });
+        function goto(key) {
+          if (key === nav) render();
+          else location.hash = key;
+        }
+        const header = (title, copy, control) =>
+          div("field-head", div("", make("h1", "", title), make("p", "", copy)), control);
+        function arrange(action, state) {
+          if (action === "refresh") {
+            selection = null;
+            goto("overview");
+            return;
+          }
+          if (action === "settings") return goto("settings");
+          if (action === "stage") {
+            selection = state;
+            return goto("stage");
+          }
+          if (action === "undo") {
+            selection = null;
+            notice("已撤销示例排布");
+            return;
+          }
+          if (action === "close") return goto("tray");
+          selection = state;
+          goto("group");
+        }
+        let emptySample = null;
+        function overview() {
+          const kind = emptySample;
+          emptySample = null;
+          const items =
+            kind === "start"
+              ? []
+              : kind === "display"
+                ? P.sampleItems().filter((t) => t.display === 0)
+                : P.sampleItems();
+          const panel = P.Overview({
+            items,
+            settings: pref,
+            selected: kind === "current" ? [0] : kind ? [] : selection?.order || [0],
+            display: kind === "current" ? 0 : kind === "display" ? 1 : selection?.display || 0,
+            layout: selection?.layout ?? pref.layout,
+            onAction: arrange,
+          });
+          if (kind === "display" || kind === "current")
+            panel.querySelector("[data-key=scope1]").click();
+          if (kind === "search") {
+            const input = panel.querySelector(".ps-query");
+            input.value = "月度预算表";
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          return panel;
+        }
+        function settings() {
+          return P.Settings({
+            settings: pref,
+            onClose: () => goto("overview"),
+            onChange: (v) => {
+              pref = v;
+              changeMode(v.theme, false);
+            },
+          });
+        }
+        function thumbnail(item) {
+          const image = P.WindowTile({item}).querySelector(".ps-thumbnail");
+          image.dataset.source = String(item.id);
+          return image;
+        }
+        function group() {
+          let sync = false,
+            reverse = false,
+            drag = false,
+            ratio = 58,
+            linked = selection?.live ?? true;
+          let count = selection?.order?.length || 2;
+          const board = div("workbench"),
+            tools = div("group-tools"),
+            title = header("窗口联动", "", tools),
+            overlay = P.DropOverlay({ required: pref.modifiers, held: pref.modifiers });
+          const home = () => {
+            selection = null;
+            goto("overview");
+          };
+          const action = (kind, v) => {
+            if (kind === "dissolve") return home();
+            if (kind === "sync") {
+              sync = v;
+              notice(sync ? "已开启同步滚动预览" : "已关闭同步滚动预览");
+              return;
+            }
+            if (kind === "swap") {
+              reverse = !reverse;
+              if (selection) {
+                selection.order = [...selection.order.slice(1), selection.order[0]];
+                selection.items = [...selection.items.slice(1), selection.items[0]];
+              }
+              draw();
+            }
+          };
+          function draw() {
+            board.replaceChildren();
+            if (drag) {
+              board.append(overlay);
+              overlay.focus({ preventScroll: true });
+              return;
+            }
+            if (linked)
+              board.append(P.GroupToolbar({ count, sync, eligible: count === 2, onAction: action }));
+            const grid =
+              count === 2
+                ? P.Divider({
+                    value: ratio,
+                    onChange: (v) => {
+                      ratio = v;
+                    },
+                  })
+                : P.LayoutPreview({ count, layout: selection?.layout || 0 });
+            const names = selection?.items || P.sampleItems();
+            grid.querySelectorAll(".ps-pane").forEach((pane, i) => {
+              const source = selection ? names[i] : names[reverse ? 1 - i : i];
+              const name = pane.querySelector(".ps-pane-index");
+              if (source && name) {
+                pane.prepend(thumbnail(source));
+                name.textContent = source.app;
+                name.classList.add("window-name");
+                name.title = source.title;
+              }
+            });
+            board.append(grid);
+            if (selection)
+              board.append(
+                P.UndoToast({
+                  count,
+                  display: ["主屏幕", "副屏幕"][selection.display],
+                  onAction: (k) => {
+                    if (k === "undo") home();
+                  },
+                }),
+              );
+          }
+          function actions() {
+            title.querySelector("p").textContent = drag
+              ? "按住 " + pref.modifiers.join("+") + " 拖动标题栏，划过模板切换。松开修饰键恢复普通拖动，Esc 恢复原位。"
+              : "拖动工具条调整位置，拖动中缝改变两窗比例。";
+            const help = $("#help");
+            if (help && board.isConnected)
+              help.textContent = drag
+                ? "本地预览 · 仅显示投放分区，工具条和间隙不投放。实际投放只移动当前窗口。"
+                : hint.group;
+            tools.replaceChildren(
+              btn("重新选窗", home, "outline", "app-window"),
+              btn(
+                linked ? "解散并恢复" : "创建活组",
+                () => {
+                  if (linked) return home();
+                  linked = true;
+                  draw();
+                  actions();
+                },
+                "outline",
+                "layers",
+              ),
+              btn(
+                drag ? "返回排布" : "预览拖动投放",
+                () => {
+                  if (!pref.drag) return notice("请先在窗口排布设置中启用投放分区");
+                  drag = !drag;
+                  draw();
+                  actions();
+                },
+                "main",
+                "mouse-pointer-2",
+              ),
+            );
+          }
+          overlay.addEventListener("keydown", (e) => {
+            if (e.key !== "Escape" || e.repeat || e.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            drag = false;
+            draw();
+            actions();
+            tools.lastElementChild.focus();
+          });
+          draw();
+          actions();
+          return div("fieldwork", title, board);
+        }
+        function staging() {
+          const frame = div("fieldwork"),
+            page = div();
+          page.id = "stagePage";
+          let mode = 1,
+            active = true,
+            sources = [...(selection?.items || P.sampleItems().slice(0, 2))];
+          const pending = P.sampleItems().filter((item) => !sources.some((s) => s.id === item.id)).slice(-3).reverse();
+          let hidden = pending.map((item) => item.title),
+            allowed = sources.length;
+          const preview = div("output-preview"),
+            status = span("ps-caption", "");
+          const left = div(
+            "output-sheet",
+            div("output-header", span("", "PaneSet 演示输出"), status),
+            preview,
+          );
+          const right = div("stage-controls");
+          const picker = P.Segmented({
+            label: "演示场景",
+            options: ["未打开", "输出中", "未保护", "待恢复"],
+            id: "situation",
+            value: mode,
+            onChange: (i) => change(i, false),
+          });
+          function change(i, update = true) {
+            mode = i;
+            active = i === 1 || i === 2;
+            draw();
+            if (update)
+              [...picker.children].forEach((b, j) => {
+                b.setAttribute("aria-checked", String(j === i));
+                b.tabIndex = i === j ? 0 : -1;
+              });
+          }
+          const note = make(
+            "p",
+            "note",
+            "此处仅显示演示允许列表。共享原桌面时，新出现的弹窗仍可能暴露标题。",
+          );
+          function paint() {
+            status.textContent = active ? allowed + " 个放行窗口" : "未输出";
+            if (!active) {
+              preview.replaceChildren(div(
+                "output-off", P.Icon({ name: "image-off", size: 24 }),
+                span("", mode === 3 ? "等待恢复" : "请先打开输出"),
+              ));
+              return;
+            }
+            const canvas = P.LayoutPreview({ count: allowed, layout: allowed > 2 ? 3 : 1 });
+            canvas.querySelectorAll(".ps-pane").forEach((pane, i) => {
+              pane.replaceChildren(thumbnail(sources[i]));
+            });
+            preview.replaceChildren(canvas);
+          }
+          function draw() {
+            paint();
+            const controls = P.StageBar({
+              allowed,
+              hidden,
+              active,
+              pending: mode === 3,
+              blocked: mode === 2 ? 1 : 0,
+              onAction: (k, v) => {
+                if (k === "output") {
+                  active = v;
+                  paint();
+                  if (mode !== 2) {
+                    mode = active ? 1 : 0;
+                    [...picker.children].forEach((b, j) => {
+                      b.setAttribute("aria-checked", String(j === mode));
+                      b.tabIndex = j === mode ? 0 : -1;
+                    });
+                  }
+                  return;
+                }
+                if (k === "release") {
+                  const item = pending.find((s) => s.title === v);
+                  if (!item || !hidden.includes(v)) return;
+                  sources.push(item);
+                  allowed = sources.length;
+                  hidden = hidden.filter((s) => s !== v);
+                  paint();
+                  return;
+                }
+                if (k === "retry") {
+                  notice("已恢复示例窗口");
+                  return goto("overview");
+                }
+                if (k === "fold") {
+                  right.replaceChildren(btn("展开控制栏", draw, "outline", "chevron-down"), note);
+                  return;
+                }
+                goto("overview");
+              },
+            });
+            right.replaceChildren(controls, note);
+          }
+          draw();
+          page.append(left, right);
+          frame.append(
+            header(
+              "只展示放行窗口",
+              "打开输出后，在会议软件中选择「PaneSet 演示输出」。",
+              div("stage-mode", picker),
+            ),
+            page,
+          );
+          return frame;
+        }
+        function tray() {
+          const action = (id) => {
+            if (id === "settings") return goto("settings");
+            if (id === "selectScreen") {
+              emptySample = "current";
+              return goto("overview");
+            }
+            if (id === "mru" || id === "screen") {
+              const items = P.sampleItems().slice(0, id === "mru" ? 2 : 6);
+              selection = {
+                items,
+                order: items.map((i) => i.id),
+                display: 0,
+                layout: 0,
+                live: pref.live,
+              };
+              return goto("group");
+            }
+            if (id === "undo" || id.startsWith("restore")) {
+              selection = null;
+              notice("已恢复示例窗口");
+              return goto("overview");
+            }
+            if (id === "refresh") return notice("示例窗口已刷新");
+            goto("overview");
+          };
+          return div("review-tray", P.TrayMenu({ settings: pref, onAction: action }));
+        }
+        function library() {
+          const navEl = make("nav");
+          navEl.setAttribute("aria-label", "组件索引");
+          const detail = div("catalog-block"),
+            root = div();
+          root.id = "catalog";
+          function show(name) {
+            activePart = name;
+            for (const el of navEl.children)
+              el.setAttribute("aria-current", String(el.dataset.name === name));
+            const c = D.components[name],
+              demo = div("ps-demo");
+            demo.dataset.part = name;
+            demo.append(...samples[name](P));
+            const info = make("dl");
+            for (const [what, bits] of [
+              ["对应变量", c.tokens],
+              ["组件状态", c.states],
+              ["原生操作", c.actions],
+            ]) {
+              if (!bits.length) continue;
+              info.append(
+                make("dt", "", what),
+                make("dd", "", ...bits.map((keys) => P.Shortcut({ keys }))),
+              );
+            }
+            if (name === "EmptyState") {
+              const kinds = ["start", "search", "display"];
+              let chosen = 0;
+              const example = div();
+              const preview = () => {
+                emptySample = kinds[chosen];
+                goto("overview");
+              };
+              function select(i) {
+                chosen = i;
+                example.replaceChildren(
+                  P.EmptyState({
+                    kind: kinds[i],
+                    onAction: () => {
+                      selection = null;
+                      goto("overview");
+                    },
+                  }),
+                );
+              }
+              const options = P.Segmented({
+                label: "空状态",
+                id: "empty",
+                options: ["首次使用", "搜索无结果", "目标屏幕为空"],
+                onChange: select,
+              });
+              select(0);
+              demo.replaceChildren(example);
+              detail.replaceChildren(
+                div(
+                  "ps-between ps-row",
+                  make("h2", "", c.label + " · " + name),
+                  btn("打开完整预览", preview, "outline", "app-window"),
+                ),
+                make("p", "note", c.description),
+                div("options-row", options),
+                demo,
+                info,
+              );
+              return;
+            }
+            const actions =
+              name === "Settings" || name === "Overview"
+                ? btn("打开完整预览", () => goto(name.toLowerCase()), "outline", "app-window")
+                : btn("还原示例", () => show(name), "outline", "rotate-ccw");
+            detail.replaceChildren(
+              div("ps-between ps-row", make("h2", "", c.label + " · " + name), actions),
+              make("p", "note", c.description),
+              demo,
+              info,
+            );
+          }
+          for (const [name, v] of Object.entries(D.components)) {
+            const link = btn(v.label, () => show(name));
+            link.dataset.name = name;
+            navEl.append(link);
+          }
+          show(activePart);
+          root.append(
+            header(
+              "组件库",
+              Object.keys(D.components).length + " 个组件，使用统一的交互状态与设计变量。",
+            ),
+            div("collection", navEl, detail),
+          );
+          return root;
+        }
+        function tokenMap() {
+          const view = div("token-state");
+          view.setAttribute("aria-live", "polite");
+          const links = make("nav", "token-links");
+          links.setAttribute("aria-label", "共用设计变量的组件");
+          const colors = new Map(
+            D.tokens.color.tokens.map(({ name, value }) => [name, value[theme]]),
+          );
+          function references(name) {
+            const names = [];
+            for (let key = name; colors.has(key); ) {
+              names.push(key);
+              const value = colors.get(key);
+              key = value.startsWith("{") ? value.slice(1, -1) : null;
+            }
+            return names;
+          }
+          const cases = [
+            ["主操作", "button-main", () => P.Button({ label: "排布 2 个窗口", kind: "main" })],
+            [
+              "选中项",
+              "toggle-picked",
+              () => P.Segmented({ options: ["自动", "等宽", "主辅"], value: 1, id: "trial-kind" }),
+            ],
+            [
+              "顺序",
+              "badge-a",
+              () => div("token-chain", P.Sequence({ value: 1 }), P.Sequence({ value: 2 })),
+            ],
+            ["快捷键", "key-fill", () => P.Shortcut({ keys: "Ctrl+F", grouped: true })],
+          ];
+          function show(index) {
+            tokenRole = index;
+            const [, target, example] = cases[index];
+            const names = references(target);
+            const role = names[1];
+            const chain = names.map((key, i) => {
+              const chip = make("i");
+              chip.style.background = "var(--" + key + ")";
+              const label = i === 0 ? "组件" : i === names.length - 1 ? "基础色" : "用途";
+              return div(
+                "token-node",
+                span("ps-caption", label),
+                make("code", "", key),
+                div("token-value", chip, D.resolved[theme][key].toUpperCase()),
+              );
+            });
+            const exampleNode = div("token-example", example());
+            exampleNode.inert = true;
+            view.replaceChildren(
+              div("token-chain", ...chain.reverse().flatMap((n, i) => i ? [span("ps-caption", "→"), n] : [n])),
+              exampleNode,
+            );
+            links.replaceChildren(span("ps-caption", "共用 " + role + " 的组件"));
+            for (const [name, component] of Object.entries(D.components)) {
+              const tokens = component.tokens.filter((key) => references(key).includes(role));
+              if (!tokens.length) continue;
+              const link = P.Button({
+                label: component.label,
+                kind: "outline",
+                compact: true,
+                tip: tokens.join(" · "),
+                id: "shared-" + name,
+                onClick: () => {
+                  activePart = name;
+                  goto("library");
+                },
+              });
+              links.append(link);
+            }
+          }
+          show(tokenRole);
+          return div(
+            "token-map",
+            make(
+              "header",
+              "",
+              make("h1", "", "设计变量的引用关系"),
+              P.Segmented({
+                options: cases.map((v) => v[0]),
+                id: "token-role",
+                label: "示例组件",
+                value: tokenRole,
+                onChange: show,
+              }),
+            ),
+            view,
+            links,
+          );
+        }
+        function design() {
+          const root = div();
+          root.id = "tokens";
+          const body = div("token-body"),
+            sections = [
+              "颜色",
+              "排版",
+              "间距",
+              "圆角",
+              "动效",
+              "尺寸",
+              "描边",
+              "透明度",
+              "阴影",
+              "断点",
+            ],
+            keys = [
+              "color",
+              "type",
+              "spacing",
+              "radius",
+              "motion",
+              "size",
+              "stroke",
+              "opacity",
+              "shadow",
+              "breakpoint",
+            ];
+          const choices = P.Segmented({
+            label: "变量类别",
+            options: sections,
+            value: tokenPage,
+            id: "category",
+            onChange: (i) => {
+              tokenPage = i;
+              paint();
+            },
+          });
+          const head = (label, value) =>
+            div("id-rule", make("h2", "", label), span("ps-caption", value));
+          function paint() {
+            body.replaceChildren();
+            const k = keys[tokenPage],
+              data = D.tokens[k];
+            if (k === "type") {
+              for (const group of data.groups) {
+                body.append(head(group.name, group.family));
+                for (const t of group.styles) {
+                  const show = span("sample", t.sample);
+                  show.style.font = "var(--text-" + t.name + ")";
+                  body.append(
+                    div(
+                      "spec-row",
+                      span("ps-num", t.name),
+                      show,
+                      span("ps-caption", t.fontSize + " / " + t.lineHeight + " · " + t.fontWeight),
+                    ),
+                  );
+                }
+              }
+              return;
+            }
+            if (k === "color") {
+              const slots = [
+                ["界面与文字", "canvas surface surface-inset line ink ink-muted"],
+                ["选中与顺序", "selection-fill selection-ink selection-edge focus badge-a badge-b"],
+                ["操作与状态", "button-main button-label key-fill status-ok status-warn status-error"],
+                ["基础色与其余变量", null],
+              ];
+              let used = new Set();
+              for (const [label, subset] of slots) {
+                const names = subset
+                  ? subset.split(" ")
+                  : data.tokens.map((t) => t.name).filter((n) => !used.has(n));
+                body.append(
+                  head(
+                    label,
+                    (theme === "light" ? "LIGHT" : "DARK") +
+                      "  /  " +
+                      String(names.length).padStart(2, "0"),
+                  ),
+                );
+                const colors = div("colours");
+                for (const n of names) {
+                  const t = data.tokens.find((t) => t.name === n),
+                    v = t.value[theme];
+                  used.add(n);
+                  const chip = span("swatch-chip", "");
+                  chip.style.background = "var(--" + n + ")";
+                  const text = D.resolved[theme][n].toUpperCase();
+                  const s = make(
+                    "button",
+                    "swatch",
+                    chip,
+                    span("ps-num", n + "   " + text),
+                    span("ps-caption", t.usage),
+                  );
+                  s.title = n + "  " + v;
+                  s.onclick = async () => {
+                    try {
+                      await navigator.clipboard.writeText(text);
+                      notice("已复制 " + text);
+                    } catch {
+                      notice(n + "  " + text);
+                    }
+                  };
+                  colors.append(s);
+                }
+                body.append(colors);
+              }
+              return;
+            }
+            body.append(head(sections[tokenPage], data.tokens.length + " 个变量"));
+            for (const t of data.tokens) {
+              const val = D.resolved[theme][t.name];
+              let viz = span("ps-num", val);
+              if (k === "radius") {
+                viz = span("shape", "");
+                viz.style.borderRadius = "var(--" + t.name + ")";
+              }
+              if (k === "spacing" || k === "size") {
+                viz = span("swatch-rail", "");
+                viz.style.width = "var(--" + t.name + ")";
+              }
+              if (k === "shadow") {
+                viz = span("shape", "");
+                viz.style.boxShadow = "var(--" + t.name + ")";
+              }
+              body.append(
+                div(
+                  "spec-row",
+                  span("ps-num", t.name),
+                  viz,
+                  span(
+                    "ps-caption",
+                    (["spacing", "size", "radius"].includes(k) ? val + "  /  " : "") + t.usage,
+                  ),
+                ),
+              );
+            }
+          }
+          paint();
+          root.append(tokenMap(), choices, body);
+          return root;
+        }
+        const loaders = { overview, settings, group, stage: staging, tray, library, tokens: design };
+        function render() {
+          nav = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+          [...tabs.children].forEach((b) => {
+            if (b.dataset.page === nav) b.setAttribute("aria-current", "page");
+            else b.removeAttribute("aria-current");
+          });
+          const pane = loaders[nav]();
+          if (["library", "tokens"].includes(nav)) {
+            scene.replaceChildren(pane);
+          } else {
+            const frame = div("present", pane),
+              legend = div("", hint[nav]);
+            legend.id = "help";
+            scene.replaceChildren(frame, legend);
+          }
+          document.title = "PaneSet · " + pages[nav];
+          window.scrollTo(0, 0);
+          if (nav === "overview")
+            (pane.querySelector(".ps-tile[tabindex='0']") || pane).focus({ preventScroll: true });
+        }
+        for (const [id, label] of Object.entries(pages)) {
+          const b = btn(label, () => goto(id));
+          b.dataset.page = id;
+          tabs.append(b);
+        }
+        window.addEventListener("hashchange", render);
+        window.addEventListener("keydown", (e) => {
+          if (
+            !e.defaultPrevented &&
+            e.key === "Escape" &&
+            !e.isComposing && e.keyCode !== 229 && !e.repeat &&
+            !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey &&
+            nav !== "overview" &&
+            nav !== "library"
+          ) {
+            goto("overview");
+          }
+        });
+        changeMode(new URLSearchParams(location.search).get("theme") === "dark" ? 2 : 1, false);
+        render();
+      })();
+    </script>
+  </body>
+</html>

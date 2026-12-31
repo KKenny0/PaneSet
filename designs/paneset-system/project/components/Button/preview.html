@@ -1,0 +1,9 @@
+<!-- @dsCard group="基础" height=90 width=660 subtitle="按钮" -->
+<div class="ps-demo" data-part="Button"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.Button({label:'排布 2 个窗口',kind:'main',icon:'corner-down-left'}),P.Button({label:'交换',kind:'outline',icon:'arrow-right-left'}),P.Button({label:'取消',kind:'quiet'}),P.Button({label:'设置',icon:'settings',iconOnly:true}),P.Button({label:'选择至少 2 个窗口',disabled:true})];
+  document.querySelector('[data-part="Button"]').append(...items);
+}
+</script>

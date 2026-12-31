@@ -1,0 +1,161 @@
+{
+  "badges.rs / color": {
+    "Rgba::from_hex(0x24184b,0.22)": 1,
+    "Rgba::from_hex(0x6262e7,1.)": 1,
+    "Rgba::from_hex(0xffffff,0.94)": 1,
+    "Rgba::from_hex(0xffffff,1.)": 1
+  },
+  "d2d.rs / color": {
+    "Rgba::from_hex(0xffffff,1.)": 1
+  },
+  "d2d.rs / paint": {
+    "D2D1_COLOR_F{r:0.0,g:0.0,b:0.0,a:0.0,}": 1,
+    "D2D1_COLOR_F{r:1.0,g:1.0,b:1.0,a:1.0,}": 1
+  },
+  "d2d.rs / font": {
+    "create_text_format(&dwrite_factory,mono_font,DWRITE_FONT_WEIGHT_MEDIUM,12.0,true,)": 1,
+    "create_text_format(&dwrite_factory,mono_font,DWRITE_FONT_WEIGHT_NORMAL,12.0,true,)": 1,
+    "create_text_format(&dwrite_factory,ui_font,DWRITE_FONT_WEIGHT_BOLD,11.0,true,)": 1,
+    "create_text_format(&dwrite_factory,ui_font,DWRITE_FONT_WEIGHT_BOLD,14.0,true,)": 1,
+    "create_text_format(&dwrite_factory,ui_font,DWRITE_FONT_WEIGHT_BOLD,18.0,true,)": 2,
+    "create_text_format(&dwrite_factory,ui_font,DWRITE_FONT_WEIGHT_NORMAL,12.0,true,)": 1,
+    "create_text_format(&dwrite_factory,ui_font,DWRITE_FONT_WEIGHT_NORMAL,13.0,true,)": 1,
+    "create_text_format(&dwrite_factory,ui_font,DWRITE_FONT_WEIGHT_NORMAL,14.0,true,)": 2,
+    "create_text_format(&dwrite_factory,ui_font,DWRITE_FONT_WEIGHT_SEMI_BOLD,13.0,true,)": 1,
+    "create_text_format(&dwrite_factory,ui_font,DWRITE_FONT_WEIGHT_SEMI_BOLD,14.0,true,)": 1,
+    "create_text_format(factory:&IDWriteFactory,family:PCWSTR,weight:windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,size:f32,ellipsis:bool,)": 1,
+    "mono_font=w!(\"CascadiaMono\")": 1,
+    "ui_font=w!(\"SegoeUI\")": 1
+  },
+  "d2d.rs / radius": {
+    "1.4": 5,
+    "1.5": 3,
+    "1.6": 2,
+    "1.8": 15
+  },
+  "drag_overlay.rs / color": {
+    "Rgba::from_hex(0x0E1217,0.34)": 1,
+    "Rgba::from_hex(0x1C1C25,0.28)": 1,
+    "Rgba::from_hex(0xF2F4F7,0.28)": 1,
+    "Rgba::from_hex(0xF5F6F3,0.38)": 1
+  },
+  "hud_overview.rs / radius": {
+    "10.": 1,
+    "10.0": 1,
+    "13.": 2,
+    "14.": 1,
+    "14.0": 1,
+    "2.0": 1,
+    "4.0": 4,
+    "4.5": 1,
+    "5.0": 1,
+    "6.": 2,
+    "6.0": 2,
+    "6.5": 2,
+    "7.0": 3,
+    "8.0": 2,
+    "HUD_RADIUS_DIP:f32=20.": 1
+  },
+  "live_group_chrome.rs / radius": {
+    "1.25": 1,
+    "15.": 2,
+    "4.0": 1
+  },
+  "motion.rs / duration": {
+    "Track::Hover|Track::Feedback(_)|Track::Badge(_)=>110.": 1,
+    "Track::Preview(_)=>220.": 1,
+    "_=>165.": 1
+  },
+  "settings_window.rs / radius": {
+    "1.": 1,
+    "2.": 2,
+    "3.": 1,
+    "4.": 3,
+    "5.": 1,
+    "7.": 1,
+    "8.": 3,
+    "9.": 2,
+    "SETTINGS_RADIUS_DIP:f32=20.0": 1
+  },
+  "stage.rs / radius": {
+    "8.": 2
+  },
+  "state.rs / radius": {
+    "8.": 1
+  },
+  "theme.rs / color": {
+    "Rgba::from_hex(0x000000,0.42)": 1,
+    "Rgba::from_hex(0x0F171E,0.06)": 1,
+    "Rgba::from_hex(0x0F171E,0.08)": 1,
+    "Rgba::from_hex(0x0F171E,0.11)": 1,
+    "Rgba::from_hex(0x0F171E,0.14)": 2,
+    "Rgba::from_hex(0x0F171E,0.20)": 1,
+    "Rgba::from_hex(0x0F171E,0.22)": 1,
+    "Rgba::from_hex(0x15151A,1.0)": 1,
+    "Rgba::from_hex(0x171730,1.0)": 1,
+    "Rgba::from_hex(0x19191E,0.94)": 1,
+    "Rgba::from_hex(0x19191E,1.0)": 2,
+    "Rgba::from_hex(0x1C1C25,1.0)": 1,
+    "Rgba::from_hex(0x202127,1.0)": 1,
+    "Rgba::from_hex(0x25252C,0.96)": 1,
+    "Rgba::from_hex(0x3A3A43,1.0)": 1,
+    "Rgba::from_hex(0x3C4652,1.0)": 1,
+    "Rgba::from_hex(0x494AC9,0.06)": 1,
+    "Rgba::from_hex(0x494AC9,0.12)": 1,
+    "Rgba::from_hex(0x494AC9,0.55)": 1,
+    "Rgba::from_hex(0x494AC9,1.0)": 1,
+    "Rgba::from_hex(0x5554D9,1.0)": 2,
+    "Rgba::from_hex(0x646572,1.0)": 1,
+    "Rgba::from_hex(0x707281,1.0)": 1,
+    "Rgba::from_hex(0x9C9CAD,1.0)": 1,
+    "Rgba::from_hex(0xAAAAB7,1.0)": 1,
+    "Rgba::from_hex(0xB4690E,0.12)": 1,
+    "Rgba::from_hex(0xB4690E,0.48)": 1,
+    "Rgba::from_hex(0xB4690E,1.0)": 1,
+    "Rgba::from_hex(0xB4B9FF,0.08)": 1,
+    "Rgba::from_hex(0xB4B9FF,0.15)": 1,
+    "Rgba::from_hex(0xB4B9FF,0.62)": 1,
+    "Rgba::from_hex(0xB4B9FF,1.0)": 1,
+    "Rgba::from_hex(0xB9C1CB,1.0)": 1,
+    "Rgba::from_hex(0xBFC4FF,1.0)": 1,
+    "Rgba::from_hex(0xC53030,0.12)": 1,
+    "Rgba::from_hex(0xC53030,0.44)": 1,
+    "Rgba::from_hex(0xC53030,1.0)": 1,
+    "Rgba::from_hex(0xCBCFFF,1.0)": 1,
+    "Rgba::from_hex(0xE85D5D,0.15)": 1,
+    "Rgba::from_hex(0xE85D5D,0.48)": 1,
+    "Rgba::from_hex(0xE85D5D,1.0)": 1,
+    "Rgba::from_hex(0xE8A848,0.15)": 1,
+    "Rgba::from_hex(0xE8A848,0.55)": 1,
+    "Rgba::from_hex(0xE8A848,1.0)": 1,
+    "Rgba::from_hex(0xECECF3,1.0)": 2,
+    "Rgba::from_hex(0xEFEFF4,1.0)": 1,
+    "Rgba::from_hex(0xF5F5F8,1.0)": 1,
+    "Rgba::from_hex(0xF7F7FA,0.96)": 1,
+    "Rgba::from_hex(0xF7F7FA,1.0)": 2,
+    "Rgba::from_hex(0xFDFDFF,1.0)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.06)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.075)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.08)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.095)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.10)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.14)": 2,
+    "Rgba::from_hex(0xFFFFFF,0.18)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.22)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.84)": 1,
+    "Rgba::from_hex(0xFFFFFF,0.92)": 1,
+    "Rgba::from_hex(0xFFFFFF,1.0)": 2
+  },
+  "tray_popover.rs / radius": {
+    "10.": 1,
+    "3.": 1,
+    "6.5": 6,
+    "7.0": 6,
+    "8.0": 2,
+    "POPOVER_RADIUS_DIP:f32=18.0": 1
+  },
+  "undo_toast.rs / radius": {
+    "1.0": 1,
+    "TOAST_RADIUS_DIP:f32=14.0": 1
+  }
+}

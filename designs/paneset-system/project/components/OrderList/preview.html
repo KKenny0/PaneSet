@@ -1,0 +1,9 @@
+<!-- @dsCard group="窗口" height=168 width=660 subtitle="已选顺序" -->
+<div class="ps-demo" data-part="OrderList"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.OrderList({items:P.sampleItems().slice(0,3)})];
+  document.querySelector('[data-part="OrderList"]').append(...items);
+}
+</script>

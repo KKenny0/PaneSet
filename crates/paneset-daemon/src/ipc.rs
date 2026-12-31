@@ -34,7 +34,8 @@ pub fn wake_shutdown(socket_path: &Path) {
     {
         let path = socket_path.to_path_buf();
         thread::spawn(move || {
-            let _ = open_windows_pipe_with_retry(&path);
+            let _ =
+                paneset_platform::windows::connect_pipe(&path, std::time::Duration::from_secs(2));
         });
     }
 }
@@ -44,7 +45,7 @@ pub struct IpcServer {
     #[cfg(unix)]
     listener: std::os::unix::net::UnixListener,
     #[cfg(windows)]
-    first_handle: usize,
+    listener: std::fs::File,
 }
 
 impl IpcServer {
@@ -85,10 +86,9 @@ impl IpcServer {
         }
         #[cfg(windows)]
         {
-            let handle = create_windows_pipe(socket_path, true)?;
             Ok(Self {
                 socket_path: socket_path.to_path_buf(),
-                first_handle: handle as usize,
+                listener: create_windows_pipe(socket_path, true)?,
             })
         }
     }
@@ -103,12 +103,7 @@ impl IpcServer {
         }
         #[cfg(windows)]
         {
-            serve_windows(
-                self.first_handle as windows_sys::Win32::Foundation::HANDLE,
-                &self.socket_path,
-                running,
-                handler,
-            )
+            serve_windows(self.listener, &self.socket_path, running, handler)
         }
     }
 }
@@ -149,11 +144,9 @@ where
 }
 
 #[cfg(windows)]
-fn create_windows_pipe(
-    socket_path: &Path,
-    first_instance: bool,
-) -> std::io::Result<windows_sys::Win32::Foundation::HANDLE> {
+fn create_windows_pipe(socket_path: &Path, first_instance: bool) -> std::io::Result<std::fs::File> {
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
     use std::ptr;
 
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -191,43 +184,12 @@ fn create_windows_pipe(
     if handle == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error());
     }
-    Ok(handle)
-}
-
-#[cfg(windows)]
-fn open_windows_pipe_with_retry(socket_path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
-    use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
-
-    let wide: Vec<u16> = socket_path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-
-    for attempt in 0..5 {
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(socket_path)
-        {
-            Ok(file) => return Ok(file),
-            Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && attempt < 4 => unsafe {
-                WaitNamedPipeW(wide.as_ptr(), 2_000);
-            },
-            Err(err) => return Err(err),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::TimedOut,
-        "Named Pipe busy timeout",
-    ))
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
 }
 
 #[cfg(windows)]
 fn serve_windows<F>(
-    first_handle: windows_sys::Win32::Foundation::HANDLE,
+    mut listener: std::fs::File,
     socket_path: &Path,
     running: Arc<AtomicBool>,
     handler: Arc<F>,
@@ -235,46 +197,35 @@ fn serve_windows<F>(
 where
     F: Fn(Request) -> Response + Send + Sync + 'static,
 {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::os::windows::io::AsRawHandle;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, GetLastError};
+    use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError};
     use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
     use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe};
 
-    let mut next_handle = Some(first_handle);
-
     while running.load(Ordering::Relaxed) {
-        let handle = match next_handle.take() {
-            Some(h) => h,
-            None => create_windows_pipe(socket_path, false)?,
-        };
-
-        let connected = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) };
-        if connected == 0 && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {
-            unsafe { CloseHandle(handle) };
-            continue;
-        }
+        let connected = unsafe { ConnectNamedPipe(listener.as_raw_handle(), ptr::null_mut()) } != 0
+            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
         if !running.load(Ordering::Relaxed) {
-            unsafe { CloseHandle(handle) };
             break;
         }
+        // 保持至少一个管道实例存活，避免并发请求在交接时找不到服务。
+        let mut stream = listener;
+        listener = create_windows_pipe(socket_path, false)?;
+        if !connected {
+            continue;
+        }
 
-        let file = unsafe { std::fs::File::from_raw_handle(handle) };
         let handler = Arc::clone(&handler);
         thread::spawn(move || {
-            let raw = file.as_raw_handle();
-            handle_stream(file, handler.as_ref());
-            // Rust std::fs::File::flush() is a no-op on Windows; explicitly flush and disconnect
-            // so the client never loses buffered response bytes on handle close.
+            handle_stream(&mut stream, handler.as_ref());
+            let raw = stream.as_raw_handle();
             unsafe {
                 FlushFileBuffers(raw);
                 DisconnectNamedPipe(raw);
             }
         });
-    }
-    if let Some(h) = next_handle {
-        unsafe { CloseHandle(h) };
     }
     Ok(())
 }

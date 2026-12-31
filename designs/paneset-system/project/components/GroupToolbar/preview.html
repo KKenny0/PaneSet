@@ -1,0 +1,9 @@
+<!-- @dsCard group="活组与演示" height=144 width=804 subtitle="活组工具条" -->
+<div class="ps-demo" data-part="GroupToolbar"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.GroupToolbar(),P.GroupToolbar({sync:true}),P.GroupToolbar({eligible:false,count:3})];
+  document.querySelector('[data-part="GroupToolbar"]').append(...items);
+}
+</script>

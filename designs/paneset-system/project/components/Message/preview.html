@@ -1,0 +1,9 @@
+<!-- @dsCard group="基础" height=210 width=540 subtitle="状态提示" -->
+<div class="ps-demo" data-part="Message"></div>
+<script>
+{
+  const P = window.PaneSet;
+  const items = [P.Message(),P.Message({tone:'error',text:'2 个窗口仍未恢复。',action:'重试恢复'}),P.Message({tone:'ok',text:'已恢复 4 个窗口。'})];
+  document.querySelector('[data-part="Message"]').append(...items);
+}
+</script>
