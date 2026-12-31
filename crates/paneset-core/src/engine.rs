@@ -262,6 +262,7 @@ impl PaneSetEngine {
     ) -> OperationReport {
         let mut outcomes = Vec::with_capacity(plan.snapshots.len());
         let mut affected = Vec::new();
+        let mut partial_drop = false;
 
         for snap in &plan.snapshots {
             let res = results.iter().find(|r| r.window_id == snap.identity.id);
@@ -280,7 +281,17 @@ impl PaneSetEngine {
                     });
                 }
                 Some(r) => {
-                    let msg = if r.elevated {
+                    let msg = if !r.elevated
+                        && plan.kind == SnapshotKind::SingleDrop
+                        && let [op] = plan.ops.as_slice()
+                        && self.index.identity_matches(&snap.identity)
+                        && let Some(now) = self.index.window(snap.identity.id)
+                        && (now.bounds != op.current_bounds || now.maximized != op.unmaximize)
+                    {
+                        partial_drop = true;
+                        affected.push(snap.clone());
+                        r.message.clone()
+                    } else if r.elevated {
                         "该窗口以管理员权限运行，PaneSet 无法移动它，已跳过。".into()
                     } else if r.message.is_empty() {
                         "窗口移动失败。".into()
@@ -310,7 +321,11 @@ impl PaneSetEngine {
         };
 
         let ok_count = outcomes.iter().filter(|o| o.success).count();
-        let notice = if ok_count == outcomes.len() && ok_count > 0 {
+        let notice = if partial_drop && snapshot_id.is_some() {
+            "窗口未按分区放置，可撤销本次移动。".into()
+        } else if partial_drop {
+            "窗口未按分区放置，未能保存本次移动的恢复记录。".into()
+        } else if ok_count == outcomes.len() && ok_count > 0 {
             format!("已排布 {ok_count} 扇窗口，可用 undo 复原。")
         } else if ok_count > 0 {
             format!(

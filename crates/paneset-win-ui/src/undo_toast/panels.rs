@@ -74,9 +74,20 @@ pub(super) fn paint_toast(
     p.draw_window_shell(pal, backdrop, 12.);
     let cy = top.h / 2.;
     let cx = 24.;
-    p.stroke_circle(cx, cy, 8., 1.5, pal.accent);
-    p.draw_line_round(cx - 4., cy, cx - 1., cy + 3., 1.7, pal.accent);
-    p.draw_line_round(cx - 1., cy + 3., cx + 4., cy - 3., 1.7, pal.accent);
+    use crate::state::NoticeSeverity;
+    let status_color = match view.severity {
+        NoticeSeverity::Info => pal.accent,
+        NoticeSeverity::Warning => pal.amber,
+        NoticeSeverity::Error => pal.crimson,
+    };
+    p.stroke_circle(cx, cy, 8., 1.5, status_color);
+    if view.severity == NoticeSeverity::Info {
+        p.draw_line_round(cx - 4., cy, cx - 1., cy + 3., 1.7, status_color);
+        p.draw_line_round(cx - 1., cy + 3., cx + 4., cy - 3., 1.7, status_color);
+    } else {
+        p.draw_line_round(cx, cy - 4., cx, cy + 0.5, 1.8, status_color);
+        p.fill_capsule(DipRect::new(cx - 1., cy + 2.8, 2., 2.), status_color);
+    }
     let close = DipRect::new(bounds.w - 42., cy - 17., 34., 34.);
     if view.hovered == Some(HitTarget::ToastDismiss) {
         p.fill_rounded_rect(close, corner::CONTROL, pal.elevated_hover);
@@ -172,6 +183,6 @@ pub(super) fn paint_toast(
             (bounds.w - 32.) * view.remaining_frac,
             2.,
         );
-        p.fill_capsule(bar, pal.accent);
+        p.fill_capsule(bar, status_color);
     }
 }

@@ -47,6 +47,8 @@ struct ToastInner {
     theme: ThemeMode,
     backdrop: BackdropKind,
     message: String,
+    #[cfg(feature = "panels-preview")]
+    severity: crate::state::NoticeSeverity,
     undo_label: String,
     started_at: Option<Instant>,
     hovered: Option<HitTarget>,
@@ -108,6 +110,8 @@ impl UndoToast {
             theme,
             backdrop,
             message: String::new(),
+            #[cfg(feature = "panels-preview")]
+            severity: crate::state::NoticeSeverity::Info,
             undo_label: "Ctrl+Alt+Z".into(),
             started_at: None,
             hovered: None,
@@ -140,6 +144,37 @@ impl UndoToast {
     }
 
     pub fn show(&self, work_area: Rect, dpi: u32, message: String, undo_label: String) {
+        #[cfg(feature = "panels-preview")]
+        self.present(
+            work_area,
+            dpi,
+            message,
+            undo_label,
+            crate::state::NoticeSeverity::Info,
+        );
+        #[cfg(not(feature = "panels-preview"))]
+        self.present(work_area, dpi, message, undo_label);
+    }
+
+    #[cfg(feature = "panels-preview")]
+    pub fn show_notice(
+        &self,
+        area: Rect,
+        dpi: u32,
+        notice: &crate::state::HudNotice,
+        undo_label: String,
+    ) {
+        self.present(area, dpi, notice.text.clone(), undo_label, notice.severity);
+    }
+
+    fn present(
+        &self,
+        work_area: Rect,
+        dpi: u32,
+        message: String,
+        undo_label: String,
+        #[cfg(feature = "panels-preview")] severity: crate::state::NoticeSeverity,
+    ) {
         let resolved_dpi = dpi.max(96);
         let scale = DpiScale::from_dpi(resolved_dpi);
         #[cfg(feature = "panels-preview")]
@@ -180,6 +215,10 @@ impl UndoToast {
             let mut inner = self.inner.borrow_mut();
             inner.dpi = resolved_dpi;
             inner.message = message;
+            #[cfg(feature = "panels-preview")]
+            {
+                inner.severity = severity;
+            }
             inner.undo_label = undo_label;
             inner.started_at = Some(Instant::now());
             inner.hovered = None;
@@ -248,6 +287,8 @@ fn hide_toast_inner(hwnd: HWND, inner: &mut ToastInner) {
 }
 
 struct ToastView<'a> {
+    #[cfg(feature = "panels-preview")]
+    severity: crate::state::NoticeSeverity,
     message: &'a str,
     undo_label: &'a str,
     remaining_frac: f32,
@@ -267,6 +308,8 @@ fn render_toast(inner: &mut ToastInner) {
         (1.0 - frac).clamp(0.0, 1.0)
     });
     let view = ToastView {
+        #[cfg(feature = "panels-preview")]
+        severity: inner.severity,
         message: inner.message.as_str(),
         undo_label: inner.undo_label.as_str(),
         remaining_frac: progress,

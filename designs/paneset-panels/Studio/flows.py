@@ -30,7 +30,7 @@ def htmlp(page, f):
 
 def test(p, theme, motion, results):
     p.set_default_timeout(2800)
-    htmlp(p, out / "PaneSet.html")
+    htmlp(p, out / "Workbench.html")
     if theme == "dark":
         p.locator(".theme-tools button").first.click()
 
@@ -348,9 +348,9 @@ def test(p, theme, motion, results):
     loc(".compare-tone code").first.wait_for()
     samples = loc(".compare-tone code").all_text_contents()
     assert samples == (
-        ["#DDDFDA", "#F1F2EE", "#FAFBF8"]
+        ["#F1F2EE", "#FEFEFE", "#FEFEFE"]
         if theme == "light"
-        else ["#1E2427", "#202629", "#2C3336"]
+        else ["#202629", "#25272D", "#25272D"]
     )
     slider = loc(".compare-image input")
     slider.focus()

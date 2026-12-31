@@ -50,7 +50,7 @@ def resolve(tokens):
             "color": {name: get(name, t) for name in colors},
             "shadow": group(t, "shadow"),
         }
-        for t in ("light", "dark")
+        for t in (item["id"] for item in tokens["color"]["themes"])
     }
     value = {
         k: group("light", k)
@@ -91,6 +91,9 @@ def contrast(data):
         for x, y in [
             ("panel-ink", "panel-fill"),
             ("hint-fg", "hint-bg"),
+            ("fg-middle", "surface"),
+            ("fg-middle", "canvas"),
+            ("phone-idle", "workspace"),
             ("accent", "surface"),
             ("brand", "canvas"),
             ("accent-fg", "accent"),

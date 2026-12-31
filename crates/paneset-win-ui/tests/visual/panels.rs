@@ -28,15 +28,14 @@ fn settings_and_tray_agree_on_enabled_selection_and_drag_keys() {
     );
     assert!(settings.drag_enabled);
     let keys = settings.drag_modifier;
-    assert_eq!(keys.label(), "Ctrl+Shift");
-    assert!(keys.matches_exact(true, false, true, false));
+    assert_eq!(keys.label(), "Alt");
+    assert!(keys.matches_exact(false, true, false, false));
     assert!(!keys.matches_exact(false, false, true, false));
-    assert!(!keys.matches_exact(true, true, true, false));
-    let edited = keys
-        .toggle(DragModifier::Alt)
-        .unwrap()
-        .toggle(DragModifier::Shift)
-        .unwrap();
+    assert!(!keys.matches_exact(true, true, false, false));
+    assert!(!keys.matches_exact(false, true, true, false));
+    assert!(!keys.matches_exact(false, true, false, true));
+    assert_eq!(keys.toggle(DragModifier::Alt), None);
+    let edited = keys.toggle(DragModifier::Ctrl).unwrap();
     assert_eq!(edited.label(), "Ctrl+Alt");
 }
 

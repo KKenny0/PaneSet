@@ -129,7 +129,9 @@ pub fn mouse_buttons_swapped() -> bool {
 }
 
 pub fn logical_primary_button_down() -> bool {
-    let vk = if mouse_buttons_swapped() {
+    let vk = if map_physical_button(PhysicalMouseButton::Right, mouse_buttons_swapped())
+        == LogicalMouseButton::Primary
+    {
         VK_RBUTTON.0 as i32
     } else {
         VK_LBUTTON.0 as i32

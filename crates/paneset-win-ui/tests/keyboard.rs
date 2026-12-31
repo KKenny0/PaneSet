@@ -232,7 +232,7 @@ fn unbound_native_disabled_legacy_and_implicit_legacy_are_distinct() {
             "Ctrl+Shift+2"
         );
         assert_eq!(defaults.hotkeys.screen_all.display_label(), "Ctrl+Shift+1");
-        assert_eq!(defaults.drag_modifier.label(), "Ctrl+Shift");
+        assert_eq!(defaults.drag_modifier, DragModifier::Alt);
     } else {
         assert!(!defaults.hotkeys.binding(slot).enabled);
     }

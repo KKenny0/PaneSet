@@ -329,8 +329,8 @@ impl DaemonState {
                     )
                     .map_err(|e| err("place-failed", e.to_string()))?;
                 let results = self.driver.apply_batch(&plan.ops);
-                let report = self.engine.commit_operation(plan, &results);
                 self.refresh_full();
+                let report = self.engine.commit_operation(plan, &results);
                 Ok(ResponsePayload::Operation(report))
             }
             Command::Undo { steps } => {

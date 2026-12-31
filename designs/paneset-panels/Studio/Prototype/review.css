@@ -1,0 +1,65 @@
+#tools #reviewToggle[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+}
+#product[data-review] * {
+  cursor: crosshair;
+}
+#product[data-review] [data-highlight] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  box-shadow: inset 0 0 0 4px var(--paper);
+}
+.reviewPanel {
+  display: flex;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  color: var(--soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.reviewPanel a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.reviewPanel input,
+.reviewPanel select {
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  max-width: 100%;
+}
+.reviewPanel input {
+  width: min(315px, 89vw);
+}
+.reviewPanel select {
+  appearance: auto;
+}
+#guide .reviewPanel button {
+  background: var(--ink);
+  color: var(--paper);
+}
+@media (max-width: 760px) {
+  #guide:has(.reviewPanel) {
+    position: sticky;
+    bottom: 0;
+    background: var(--base);
+    padding: 8px;
+    z-index: 5;
+  }
+  .reviewPanel {
+    gap: 8px;
+  }
+  .reviewPanel input {
+    width: 185px;
+  }
+  .reviewMetrics {
+    font-size: 11px;
+  }
+}

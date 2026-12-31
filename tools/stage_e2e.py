@@ -194,6 +194,14 @@ def native_session(name, windows):
             PANESET_SINGLE_INSTANCE_MUTEX="Local\\" + name,
             PANESET_SETTINGS_PATH=str(Path(directory) / "settings.json"),
         )
+        slots = ("summon", "screen_select", "mru2", "screen_all", "undo")
+        hotkeys = {
+            name: {"enabled": False, "combo": {"modifiers": 7, "vk": wc.VK_F13 + index}}
+            for index, name in enumerate(slots)
+        }
+        Path(env["PANESET_SETTINGS_PATH"]).write_text(
+            json.dumps({"hotkeys": hotkeys}), encoding="utf-8"
+        )
         app = subprocess.Popen([BIN / "paneset-app.exe"], env=env)
         host = None
 

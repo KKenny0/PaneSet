@@ -344,3 +344,7 @@ body{min-height:100dvh;overflow-y:scroll;scrollbar-gutter:stable}
  .ps .compare-tone{display:grid;grid-template-columns:auto 1fr;gap:var(--space-4);font:var(--text-caption)}
  .ps .compare-tone code{grid-column:1/-1;margin:0}
 }
+
+.ps .top .prototype-link{font:var(--text-label);white-space:nowrap;padding:5px 7px;border-radius:var(--radius-control);color:var(--accent)}
+.ps .prototype-link:hover{background:var(--workspace)}
+@media(max-width:600px){.ps .top{grid-template-columns:minmax(0,1fr) auto}}

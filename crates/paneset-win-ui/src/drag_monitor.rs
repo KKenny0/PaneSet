@@ -42,14 +42,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::d2d::{GraphicsContext, rect_to_protocol};
 use crate::drag_overlay::{DragOverlay, DragOverlayFrame, TemplateShortcuts};
-use crate::hotkeys::{
-    LogicalMouseButton, PhysicalMouseButton, logical_primary_button_down, map_physical_button,
-    mouse_buttons_swapped,
-};
+use crate::hotkeys::logical_primary_button_down;
 use crate::layout_box::{DpiScale, compute_drag_toolbar};
 use crate::settings::DragModifier;
 use crate::theme::ThemeMode;
 
+#[cfg(feature = "panels-preview")]
+mod origin;
+#[cfg(feature = "panels-preview")]
+mod release;
+#[cfg(feature = "panels-preview")]
+pub use release::DropBlock;
+#[cfg(feature = "panels-preview")]
+use release::{ReleaseWait, window_owner};
 #[cfg(all(test, feature = "panels-preview"))]
 mod preview_tests;
 
@@ -296,50 +301,15 @@ impl DragDestination {
     }
 }
 
-#[cfg(feature = "panels-preview")]
-impl HookState {
-    fn can_present(&self) -> bool {
-        !self.cancelled && self.release.is_none() && self.pending.is_none()
-    }
-
-    fn publish_preview(&mut self, preview: Option<DragDestination>) -> bool {
-        if !self.can_present() {
-            self.shown = None;
-            return false;
-        }
-        self.shown = preview;
-        true
-    }
-
-    fn confirmed_drop(
-        &self,
-        machine: &DragPlacementStateMachine,
-        view: &DragZoneView,
-        replacement: Option<crate::replacement::Target>,
-        primary_down: bool,
-    ) -> Option<DragDestination> {
-        let (pointer, time) = self.release?;
-        if self.cancelled
-            || self.pending.is_some()
-            || primary_down
-            || time.elapsed() > Duration::from_secs(1)
-            || !view.work_area.contains(pointer)
-            || view.toolbar.bounds.contains(pointer)
-        {
-            return None;
-        }
-        let shown = self.shown.as_ref()?;
-        let current = if let Some(target) = replacement {
-            DragDestination::Replace(target)
-        } else {
-            let zone = machine.should_commit(view, true, primary_down)?;
-            if !zone.zone.contains(pointer) {
-                return None;
-            }
-            DragDestination::Zone(zone)
-        };
-        (shown == &current).then_some(current)
-    }
+#[derive(Debug, Clone)]
+pub enum DragOutcome {
+    Submit(DragDropRequest),
+    #[cfg(feature = "panels-preview")]
+    Blocked {
+        reason: DropBlock,
+        work_area: Rect,
+        dpi: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -370,6 +340,10 @@ pub struct DragMonitor {
     session_pre_drag: Option<PreDragSnapshot>,
     session_title: String,
     #[cfg(feature = "panels-preview")]
+    wait: ReleaseWait,
+    #[cfg(feature = "panels-preview")]
+    owner: (u32, u32),
+    #[cfg(feature = "panels-preview")]
     replacements: Option<crate::replacement::Choices>,
     view: DragZoneView,
     current_dpi: u32,
@@ -388,8 +362,13 @@ impl DragMonitor {
     ) -> windows::core::Result<Self> {
         let overlay = DragOverlay::create(host_hwnd, graphics, theme)?;
         DRAG_HOST_HWND.store(host_hwnd.0 as isize, Ordering::Release);
+        #[cfg(feature = "panels-preview")]
+        origin::enable(enabled);
         let event_hook = unsafe {
             SetWinEventHook(
+                #[cfg(feature = "panels-preview")]
+                windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_CAPTURESTART,
+                #[cfg(not(feature = "panels-preview"))]
                 EVENT_SYSTEM_MOVESIZESTART,
                 EVENT_SYSTEM_MOVESIZEEND,
                 None,
@@ -416,6 +395,10 @@ impl DragMonitor {
             session_pre_drag: None,
             session_title: String::new(),
             #[cfg(feature = "panels-preview")]
+            wait: ReleaseWait::default(),
+            #[cfg(feature = "panels-preview")]
+            owner: (0, 0),
+            #[cfg(feature = "panels-preview")]
             replacements: None,
             view: DragZoneView {
                 work_area: Rect::default(),
@@ -439,6 +422,10 @@ impl DragMonitor {
     pub fn update_config(&mut self, enabled: bool, modifier: DragModifier, gap_px: i32) {
         if (self.enabled, self.modifier, self.gap_px) != (enabled, modifier, gap_px) {
             self.finish();
+        }
+        #[cfg(feature = "panels-preview")]
+        if self.enabled != enabled {
+            origin::enable(enabled);
         }
         self.enabled = enabled;
         self.modifier = modifier;
@@ -473,15 +460,21 @@ impl DragMonitor {
             return;
         }
         let maximized = unsafe { IsZoomed(hwnd).as_bool() };
-        let start_mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        #[cfg(feature = "panels-preview")]
+        {
+            self.owner = window_owner(hwnd);
+            if self.owner.0 == 0 || self.owner.1 == 0 {
+                return;
+            }
+        }
         self.session_hwnd = Some(hwnd);
         self.source_dpi = unsafe { GetDpiForWindow(hwnd) };
-        self.session_pre_drag = Some(PreDragSnapshot {
-            bounds,
-            normal_bounds: window_normal_bounds(hwnd),
-            display_id: DisplayId(start_mon.0 as usize as u64),
-            maximized,
-        });
+        #[cfg(feature = "panels-preview")]
+        let origin =
+            origin::take(hwnd, self.owner).unwrap_or_else(|| snapshot_at(hwnd, bounds, maximized));
+        #[cfg(not(feature = "panels-preview"))]
+        let origin = snapshot_at(hwnd, bounds, maximized);
+        self.session_pre_drag = Some(origin);
         self.session_title = title;
         HOOKS.with_borrow_mut(|h| {
             h.cancelled = false;
@@ -528,31 +521,52 @@ impl DragMonitor {
         }
     }
 
-    pub fn on_tick(&mut self) {
+    pub fn on_tick(&mut self) -> Option<DragOutcome> {
         let Some(hwnd) = self.session_hwnd else {
             self.release_idle_hooks(false);
-            return;
+            return None;
         };
         if HOOKS.with_borrow(|h| h.cancelled || (h.target.is_some() && !self.overlay.is_visible()))
-            || !is_eligible_drag_window(hwnd)
         {
             self.finish();
-            return;
+            return None;
         }
-        if let Some((_, time)) = HOOKS.with_borrow(|h| h.release) {
+        let primary_down = logical_primary_button_down();
+        let focus = moving_focus(hwnd);
+        let release = HOOKS.with_borrow(|h| h.release);
+        #[cfg(feature = "panels-preview")]
+        if self.overlay.is_visible()
+            && (self.wait.started.is_some()
+                || release.is_some()
+                || !primary_down
+                || focus.is_none())
+        {
+            return self.settle(hwnd, false);
+        }
+        if !is_eligible_drag_window(hwnd) {
+            #[cfg(feature = "panels-preview")]
+            if self.overlay.is_visible() {
+                return Some(self.blocked(DropBlock::Window));
+            }
+            self.finish();
+            return None;
+        }
+        if let Some((_, time)) = release {
             if time.elapsed() > Duration::from_secs(1) {
                 self.finish();
             }
-            return;
+            return None;
         }
-        if !logical_primary_button_down() {
+        let (Some(bounds), Some(focus), true) = (window_visible_bounds(hwnd), focus, primary_down)
+        else {
             self.finish();
-            return;
-        }
-        let (Some(bounds), Some(focus)) = (window_visible_bounds(hwnd), moving_focus(hwnd)) else {
-            self.finish();
-            return;
+            return None;
         };
+        self.update_overlay(hwnd, bounds, focus);
+        None
+    }
+
+    fn update_overlay(&mut self, hwnd: HWND, bounds: Rect, focus: HWND) {
         let source_dpi = unsafe { GetDpiForWindow(hwnd) };
         if source_dpi != 0 && source_dpi != self.source_dpi {
             self.machine
@@ -676,14 +690,25 @@ impl DragMonitor {
         });
     }
 
-    pub fn on_move_size_end(&mut self, hwnd: HWND) -> Option<DragDropRequest> {
+    pub fn on_move_size_end(&mut self, hwnd: HWND) -> Option<DragOutcome> {
         let session_hwnd = self.session_hwnd?;
         if !hwnd.0.is_null() && hwnd != session_hwnd {
             return None;
         }
-        let request = self.drop_request(hwnd);
-        self.finish();
-        request
+        if hwnd.0.is_null() {
+            self.finish();
+            return None;
+        }
+        #[cfg(feature = "panels-preview")]
+        {
+            self.settle(hwnd, true)
+        }
+        #[cfg(not(feature = "panels-preview"))]
+        {
+            let request = self.drop_request(hwnd).map(DragOutcome::Submit);
+            self.finish();
+            request
+        }
     }
 
     #[cfg(feature = "panels-preview")]
@@ -698,6 +723,7 @@ impl DragMonitor {
         )
     }
 
+    #[cfg(not(feature = "panels-preview"))]
     fn drop_request(&mut self, hwnd: HWND) -> Option<DragDropRequest> {
         let (release, cancelled) = HOOKS.with_borrow(|h| (h.release, h.cancelled));
         let (pointer, _) = release?;
@@ -717,32 +743,55 @@ impl DragMonitor {
         }
         let display = DisplayId(monitor.0 as usize as u64);
         let primary_down = logical_primary_button_down();
-        #[cfg(not(feature = "panels-preview"))]
         let destination = {
             let pending = HOOKS.with_borrow(|h| h.pending);
             self.machine
                 .update_template(pending, pointer, &mut self.view, self.gap_px);
             DragDestination::Zone(self.machine.should_commit(&self.view, true, primary_down)?)
         };
-        #[cfg(feature = "panels-preview")]
+        Some(self.request(hwnd, display, destination))
+    }
+
+    #[cfg(feature = "panels-preview")]
+    fn drop_request(&mut self, hwnd: HWND) -> Result<DragDropRequest, DropBlock> {
+        let (pointer, _) = HOOKS
+            .with_borrow(|h| h.release)
+            .ok_or(DropBlock::Unconfirmed)?;
+        let (monitor, work_area, dpi) = monitor_work_and_dpi(POINT {
+            x: pointer.x,
+            y: pointer.y,
+        })
+        .ok_or(DropBlock::Display)?;
+        if monitor != self.monitor || work_area != self.view.work_area || dpi != self.current_dpi {
+            return Err(DropBlock::Display);
+        }
         let destination = HOOKS.with_borrow(|h| {
             h.confirmed_drop(
                 &self.machine,
                 &self.view,
                 self.replacement_at(pointer),
-                primary_down,
+                logical_primary_button_down(),
             )
         })?;
-        Some(DragDropRequest {
+        Ok(self.request(hwnd, DisplayId(monitor.0 as usize as u64), destination))
+    }
+
+    fn request(
+        &mut self,
+        hwnd: HWND,
+        display: DisplayId,
+        destination: DragDestination,
+    ) -> DragDropRequest {
+        DragDropRequest {
             window_id: WindowId(hwnd.0 as usize as u64),
             display_id: display,
             destination,
             pre_drag: self.session_pre_drag.take(),
             gap_px: self.gap_px,
-            work_area,
-            dpi,
+            work_area: self.view.work_area,
+            dpi: self.current_dpi,
             window_title: std::mem::take(&mut self.session_title),
-        })
+        }
     }
 
     fn hide(&mut self) {
@@ -766,6 +815,7 @@ impl DragMonitor {
         #[cfg(feature = "panels-preview")]
         {
             self.replacements = None;
+            self.wait = ReleaseWait::default();
         }
         self.session_pre_drag = None;
         self.monitor = HMONITOR::default();
@@ -812,6 +862,8 @@ impl Drop for DragMonitor {
         self.stop_timer();
         self.release_idle_hooks(true);
         HOOKS.set(HookState::default());
+        #[cfg(feature = "panels-preview")]
+        origin::enable(false);
         self.overlay.hide();
         DRAG_HOST_HWND.store(0, Ordering::Release);
         if !self.event_hook.0.is_null() {
@@ -955,6 +1007,16 @@ fn window_visible_bounds(hwnd: HWND) -> Option<Rect> {
     }
 }
 
+fn snapshot_at(hwnd: HWND, bounds: Rect, maximized: bool) -> PreDragSnapshot {
+    let start_mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    PreDragSnapshot {
+        bounds,
+        normal_bounds: window_normal_bounds(hwnd),
+        display_id: DisplayId(start_mon.0 as usize as u64),
+        maximized,
+    }
+}
+
 fn window_normal_bounds(hwnd: HWND) -> Option<Rect> {
     let mut wp = WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
@@ -1015,9 +1077,19 @@ unsafe extern "system" fn drag_win_event_proc(
     _thread: u32,
     _time: u32,
 ) {
-    if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.0.is_null() {
+    if id_child != 0 || hwnd.0.is_null() {
         return;
     }
+    #[cfg(feature = "panels-preview")]
+    if event < EVENT_SYSTEM_MOVESIZESTART {
+        origin::observe(event, hwnd, _time);
+        return;
+    }
+    if id_object != OBJID_WINDOW.0 {
+        return;
+    }
+    #[cfg(feature = "panels-preview")]
+    origin::observe(event, hwnd, _time);
     let host_raw = DRAG_HOST_HWND.load(Ordering::Acquire);
     if host_raw == 0 {
         return;
@@ -1107,16 +1179,16 @@ fn route_mouse(msg: u32, mouse: &MSLLHOOKSTRUCT) -> bool {
             h.route(action)
         });
     }
-    let physical = if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP) {
-        PhysicalMouseButton::Left
-    } else {
-        PhysicalMouseButton::Right
-    };
-    let primary =
-        map_physical_button(physical, mouse_buttons_swapped()) == LogicalMouseButton::Primary;
-    let release = primary
-        && matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP)
-        && target.is_some_and(|t| t.accepts(mouse.pt));
+    // 此处的消息已经按主次键映射，只有 GetAsyncKeyState 需要查物理键。
+    let release = msg == WM_LBUTTONUP
+        && target.is_some_and(|t| {
+            #[cfg(feature = "panels-preview")]
+            {
+                is_modifier_held(t.modifier) && unsafe { IsWindowVisible(t.overlay).as_bool() }
+            }
+            #[cfg(not(feature = "panels-preview"))]
+            t.accepts(mouse.pt)
+        });
     HOOKS.with_borrow_mut(|h| {
         if release {
             h.release = Some((Point::new(mouse.pt.x, mouse.pt.y), Instant::now()));

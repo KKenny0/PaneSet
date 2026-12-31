@@ -350,7 +350,16 @@ def launch(folder, temp, windows, gap, profile, panels):
             if panels:
                 for slot in (1, 3, 5):
                     bits, _ = combos[slot - 1]
-                    hotkey(slot, mods=bits ^ 8)
+                    for mask in (1, 2, 4, 8):
+                        hotkey(slot, mods=bits ^ mask)
+                        gui.SendMessageTimeout(
+                            host, wc.WM_NULL, 0, 0, wc.SMTO_ABORTIFHUNG, 5000
+                        )
+                        assert not moved() and not gui.IsWindowVisible(hud), (
+                            slot,
+                            bits,
+                            mask,
+                        )
             time.sleep(0.18)
             assert not moved() and not gui.IsWindowVisible(hud)
             gui.PostMessage(host, wc.WM_APP + 0x54, 0, 0)

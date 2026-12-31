@@ -41,13 +41,10 @@ use crate::theme::{BackdropKind, Palette, ThemeMode};
 #[cfg(feature = "panels-preview")]
 mod panels;
 #[cfg(feature = "panels-preview")]
-use panels::{
-    compute_capsule_x, compute_capsule_y, preview_seam, readout, render_badge, render_capsule,
-    render_gutters, render_strips,
-};
+use panels::{preview_seam, readout, render_badge, render_capsule, render_gutters, render_strips};
 #[cfg(feature = "panels-preview")]
 use windows::Win32::UI::WindowsAndMessaging::{
-    HTCLIENT, HTTRANSPARENT, WM_NCHITTEST, WS_EX_NOREDIRECTIONBITMAP,
+    HTCLIENT, HTTRANSPARENT, WM_CANCELMODE, WM_NCHITTEST, WS_EX_NOREDIRECTIONBITMAP,
 };
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
@@ -385,22 +382,31 @@ impl LiveGroupChrome {
         let mut inner = self.inner.borrow_mut();
         inner.dpi = monitor_dpi_for_rect(info.work_area);
         let scale = DpiScale::from_dpi(inner.dpi);
-        let cap_x = compute_capsule_x(&info, inner.capsule_rect.width);
-        let cap_y = compute_capsule_y(&info, scale.to_px_i32(CAPSULE_H_DIP));
-        if !inner.capsule_moved && (cap_x != inner.capsule_rect.x || cap_y != inner.capsule_rect.y)
+        #[cfg(feature = "panels-preview")]
         {
-            inner.capsule_rect.x = cap_x;
-            inner.capsule_rect.y = cap_y;
-            unsafe {
-                let _ = SetWindowPos(
-                    inner.capsule_hwnd,
-                    None,
-                    cap_x,
-                    cap_y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+            let (x, y) = panels::position(&info, inner.capsule_rect, inner.capsule_moved, scale);
+            panels::move_capsule(&mut inner, x, y);
+        }
+        #[cfg(not(feature = "panels-preview"))]
+        {
+            let cap_x = compute_capsule_x(&info, inner.capsule_rect.width);
+            let cap_y = compute_capsule_y(&info, scale.to_px_i32(CAPSULE_H_DIP));
+            if !inner.capsule_moved
+                && (cap_x != inner.capsule_rect.x || cap_y != inner.capsule_rect.y)
+            {
+                inner.capsule_rect.x = cap_x;
+                inner.capsule_rect.y = cap_y;
+                unsafe {
+                    let _ = SetWindowPos(
+                        inner.capsule_hwnd,
+                        None,
+                        cap_x,
+                        cap_y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
             }
         }
 
@@ -830,25 +836,35 @@ fn layout_and_show(inner: &mut ChromeInner) {
         );
     }
 
-    // Capsule adaptive positioning: above frame if room exists, else docked cleanly at top seam.
     let cap_h_px = scale.to_px_i32(CAPSULE_H_DIP);
     #[cfg(not(feature = "panels-preview"))]
     let cap_w_px = scale.to_px_i32(224.).min(group.work_area.width - 16);
     #[cfg(feature = "panels-preview")]
-    let cap_w_px = scale.to_px_i32(252.).min(group.work_area.width).max(1);
-    let cap_x = if inner.capsule_moved {
-        inner.capsule_rect.x
-    } else {
-        compute_capsule_x(&group, cap_w_px)
-    };
-    let cap_y = if inner.capsule_moved {
-        inner.capsule_rect.y
-    } else {
-        compute_capsule_y(&group, cap_h_px)
+    let cap_w_px = scale
+        .to_px_i32(if group.work_area.width < scale.to_px_i32(640.) {
+            192.
+        } else {
+            252.
+        })
+        .min(group.work_area.width)
+        .max(1);
+    let bar = Rect {
+        width: cap_w_px,
+        height: cap_h_px,
+        ..inner.capsule_rect
     };
     #[cfg(feature = "panels-preview")]
-    let (cap_x, cap_y) = panels::clamp_position(group.work_area, cap_x, cap_y, cap_w_px, cap_h_px);
-    inner.capsule_rect = Rect::new(cap_x, cap_y, cap_w_px, cap_h_px);
+    let (x, y) = panels::position(&group, bar, inner.capsule_moved, scale);
+    #[cfg(not(feature = "panels-preview"))]
+    let (x, y) = if inner.capsule_moved {
+        (bar.x, bar.y)
+    } else {
+        (
+            compute_capsule_x(&group, cap_w_px),
+            compute_capsule_y(&group, cap_h_px),
+        )
+    };
+    inner.capsule_rect = Rect { x, y, ..bar };
     ensure_surface(
         &mut inner.capsule_surface,
         &graphics,
@@ -1535,6 +1551,11 @@ unsafe extern "system" fn capsule_wnd_proc(
                 #[cfg(feature = "panels-preview")]
                 {
                     inner.capsule_drag = panels::gesture(&inner, x, y);
+                    inner.capsule_hovered = match inner.capsule_drag {
+                        Some(panels::Gesture::Press(target)) => Some(target),
+                        _ => None,
+                    };
+                    render_capsule(&mut inner);
                     inner.capsule_drag.is_some()
                 }
                 #[cfg(not(feature = "panels-preview"))]
@@ -1551,6 +1572,14 @@ unsafe extern "system" fn capsule_wnd_proc(
                 unsafe {
                     let _ = SetCapture(hwnd);
                 }
+            }
+            LRESULT(0)
+        }
+        #[cfg(feature = "panels-preview")]
+        WM_CANCELMODE => {
+            if let Ok(mut inner) = cell.try_borrow_mut() {
+                panels::cancel_gesture(&mut inner);
+                render_capsule(&mut inner);
             }
             LRESULT(0)
         }
@@ -1571,13 +1600,19 @@ unsafe extern "system" fn capsule_wnd_proc(
                 return LRESULT(0);
             };
             #[cfg(feature = "panels-preview")]
-            let offset = match inner.capsule_drag {
-                Some(panels::Gesture::Move(x, y)) => Some((x, y)),
-                _ => None,
-            };
+            if let Some(panels::Gesture::Move(dx, dy)) = inner.capsule_drag
+                && let Some(group) = &inner.group
+            {
+                let r = inner.capsule_rect;
+                let x = r.x + lparam.0 as i16 as i32 - dx;
+                let y = r.y + (lparam.0 >> 16) as i16 as i32 - dy;
+                let (x, y) = panels::clamp_position(group.work_area, x, y, r.width, r.height);
+                inner.capsule_moved = true;
+                panels::move_capsule(&mut inner, x, y);
+                return LRESULT(0);
+            }
             #[cfg(not(feature = "panels-preview"))]
-            let offset = inner.capsule_drag;
-            if let Some((dx, dy)) = offset
+            if let Some((dx, dy)) = inner.capsule_drag
                 && let Some(group) = inner.group.as_ref()
             {
                 let area = group.work_area;
@@ -1645,10 +1680,16 @@ unsafe extern "system" fn capsule_wnd_proc(
             let x = lparam.0 as i16 as i32;
             let y = (lparam.0 >> 16) as i16 as i32;
             let pressed = inner.capsule_drag.take();
-            if let Some(group) = &inner.group
-                && let Some(action) = panels::action(group, pressed, panels::gesture(&inner, x, y))
-            {
-                dispatch_action(&inner, action);
+            if let Some(group) = &inner.group {
+                if matches!(pressed, Some(panels::Gesture::Move(..))) {
+                    let (x, y) =
+                        panels::park(group, inner.capsule_rect, DpiScale::from_dpi(inner.dpi));
+                    panels::move_capsule(&mut inner, x, y);
+                } else if let Some(action) =
+                    panels::action(group, pressed, panels::gesture(&inner, x, y))
+                {
+                    dispatch_action(&inner, action);
+                }
             }
             drop(inner);
             unsafe {

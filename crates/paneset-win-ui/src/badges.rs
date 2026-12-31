@@ -36,12 +36,12 @@ pub(crate) fn order(
     n: usize,
     pal: &crate::theme::Palette,
 ) {
-    p.fill_rounded_rect(r, r.h * 0.5, pal.accent);
+    p.fill_rounded_rect(r, r.h * 0.5, pal.primary);
     p.draw_text_tabular(
         &n.to_string(),
         r,
         TextStyle::SmallMedium,
-        pal.hud_bg_solid,
+        pal.ink_inverse,
         TextAlign::Center,
         true,
     );

@@ -1,4 +1,5 @@
 import argparse
+import html
 from pathlib import Path
 import base64
 import json
@@ -10,6 +11,7 @@ from export import (
     root as out,
     project as proj,
     produce,
+    resolve,
 )
 
 w = out / "Studio"
@@ -18,7 +20,13 @@ src = proj / "components/src"
 specs = json.loads(read(w / "components.json"))
 args = argparse.ArgumentParser()
 args.add_argument("--check", action="store_true")
-check = args.parse_args().check
+mode = args.add_mutually_exclusive_group()
+mode.add_argument("--html-only", action="store_true")
+mode.add_argument(
+    "--standalone", type=Path, metavar="FILE", help="只生成可单文件分享的离线交互原型"
+)
+options = args.parse_args()
+check = options.check
 
 
 def put(path, content):
@@ -67,16 +75,16 @@ def make_tokens(theme):
         return f"  --{name}: {css(k, v)};" + suffix
 
     sections.append("/* PaneSet — generated from tokens.json */")
-    for th in ("light", "dark"):
+    for th in (item["id"] for item in theme["color"]["themes"]):
         sections.append(
             (":root, " if th == "light" else "") + f'[data-theme="{th}"] {{'
         )
         for key in ("color", "shadow"):
             for prop in theme[key]["tokens"]:
                 v = prop["value"]
-                if th == "dark" and (
+                if th != "light" and (
                     not isinstance(v, dict)
-                    or (v["dark"] == v["light"] and not str(v["dark"]).startswith("{"))
+                    or (v[th] == v["light"] and not str(v[th]).startswith("{"))
                 ):
                     continue
                 sections.append(
@@ -161,8 +169,6 @@ def assemble(css, script, body, js, add="", imgs=None, title="PaneSet"):
         )
     else:
         extra = ""
-    import html
-
     name = (
         '<template id="font-licenses">'
         + html.escape(
@@ -306,9 +312,130 @@ def make():
     )
 
 
-produce(check)
-put(proj / "tokens.css", make_tokens(json.loads(read(proj / "tokens.json"))))
-make()
+def prototype_colors():
+    aliases = {
+        "ink": "fg",
+        "soft": "fg-soft",
+        "line": "hairline",
+        "mid": "field-wash",
+        "hover": "hover-wash",
+        "accent": "accent",
+        "on": "paper-0",
+        "primary": "action",
+        "base": "workspace",
+        "paper": "surface",
+        "rim": "window-rim",
+        "inside": "canvas",
+        "wash": "selected",
+        "brand": "brand",
+        "back": "backdrop",
+        "tint": "zone-wash",
+        "key": "hint-bg",
+        "ink2": "fg-middle",
+        "inverse": "on-action",
+        "glow": "index-halo",
+        "alert": "alert",
+        "alert-wash": "alert-soft",
+    }
+    colors = resolve(json.loads(read(proj / "tokens.json")))["themes"]
+    swatches = "".join(
+        f"--sample-{index}:{colors[name]['color']['surface']};"
+        for index, name in enumerate(("light", "paper", "dark"))
+    )
+    blocks = [":root{" + swatches + "}"]
+    for mode, selector in (
+        ("light", ":root"),
+        ("paper", ':root[data-color="paper"]'),
+        ("dark", ':root[data-color="night"]'),
+    ):
+        values = colors[mode]["color"]
+        body = "".join(f"--{name}:{values[token]};" for name, token in aliases.items())
+        blocks.append(
+            selector
+            + "{"
+            + body
+            + ("color-scheme:dark" if mode == "dark" else "")
+            + "}"
+        )
+    return "\n".join(blocks)
+
+
+def prototype(standalone):
+    folder = w / "Prototype"
+
+    def resource(path):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        return uri(path) if standalone else path.relative_to(out).as_posix()
+
+    data = {
+        "workbench": None if standalone else "Workbench.html",
+        "icons": json.loads(read(folder / "icons.json")),
+        "apps": [resource(folder / f"{i}.svg") for i in range(6)],
+        "win": resource(folder / "windows.png"),
+        "fog": resource(assets / "Scenes/Fog.png"),
+        "logo": re.sub(
+            r'fill="#[0-9a-fA-F]+"',
+            'fill="currentColor"',
+            read(assets / "Identity/Mark-Primary.svg").strip(),
+        ),
+        "old": {
+            k: resource(out / "Views/Windows" / f"{v}.png")
+            for k, v in (
+                ("settings", "Shortcuts"),
+                ("overview", "Select"),
+                ("drag", "Drop"),
+            )
+        },
+    }
+    licenses = ""
+    if standalone:
+        texts = [
+            assets / "Licenses/OFL.txt",
+            assets / "Licenses/OFL-Noto.txt",
+            folder / "lucide-LICENSE.txt",
+            folder / "vscode-icons-LICENSE.txt",
+        ]
+        licenses = (
+            '<template id="licenses">'
+            + html.escape("\n\n".join(map(read, texts)))
+            + "</template>"
+        )
+    return (
+        read(folder / "s.html")
+        .replace("@sources@", "data: blob:" if standalone else "'self'")
+        .replace("@licenses@", licenses)
+        .replace("@colors@", prototype_colors())
+        .replace("@inter@", resource(proj / "fonts/Inter.ttf"))
+        .replace("@han@", resource(proj / "fonts/PaneSetHan.woff2"))
+        .replace(
+            "@styles@",
+            "\n".join(
+                read(folder / f"{name}.css")
+                for name in ("overview", "more", "narrow", "review")
+            ),
+        )
+        .replace("@assets@", js(data))
+        .replace(
+            "@scripts@",
+            "\n".join(
+                read(folder / f"{name}.js")
+                for name in ("core", "overview", "drag", "more", "review", "events")
+            ),
+        )
+    )
+
+
+if options.standalone:
+    put(options.standalone, prototype(True))
+    print("单文件原型", options.standalone, "校验通过" if check else "已导出")
+    raise SystemExit(0)
+
+if not options.html_only:
+    produce(check)
+    put(proj / "tokens.css", make_tokens(json.loads(read(proj / "tokens.json"))))
+    make()
+put(out / "PaneSet.html", prototype(False))
 c = proj / "components"
 jslib = read(c / "bundle.js")
 style = read(c / "bundle.css")
@@ -332,8 +459,8 @@ for i in (16, 24, 32, 48, 64):
     logos["p" + str(i)] = uri(logo / "Mark" / ("dark-" + str(i) + ".png"))
 shots = {
     theme: [
-        uri(out / "Views/Windows" / f"Shortcuts{version}{suffix}.png")
-        for version in ("Before", "")
+        uri(out / "Views/Windows" / f"{version}Shortcuts{suffix}.png")
+        for version in ("", "Current/")
     ]
     for theme, suffix in (("light", ""), ("dark", "Dark"))
 }
@@ -350,7 +477,7 @@ prefix = (
 jsApp = read(w / "studio.js")
 styleApp = read(w / "studio.css")
 put(
-    out / "PaneSet.html",
+    out / "Workbench.html",
     assemble(
         style + styleApp,
         jslib,

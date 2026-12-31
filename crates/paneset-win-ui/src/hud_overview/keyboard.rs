@@ -25,6 +25,8 @@ fn letters(cols: usize) -> &'static [u8] {
         3 => b"QWEASDZXC",
         #[cfg(not(feature = "panels-preview"))]
         3 => b"QWEASD",
+        #[cfg(feature = "panels-preview")]
+        4 => b"QWERASDFZXCV",
         _ => b"QWERASDF",
     }
 }
@@ -85,6 +87,8 @@ fn alt_target(state: &mut Surface1State, key: VIRTUAL_KEY) -> Option<HitTarget> 
         VK_G => HitTarget::ToggleLiveGroup,
         #[cfg(feature = "panels-preview")]
         VK_R => HitTarget::BeginReplacement,
+        #[cfg(feature = "panels-preview")]
+        VK_O => HitTarget::ToggleOrder,
         VK_L => HitTarget::Scope(match state.scope {
             WindowScope::AllScreens => WindowScope::TargetScreen,
             WindowScope::TargetScreen => WindowScope::AllScreens,
@@ -97,6 +101,18 @@ fn alt_target(state: &mut Surface1State, key: VIRTUAL_KEY) -> Option<HitTarget> 
             HitTarget::DisplayTile(state.displays[(i + 1) % state.displays.len()].id)
         }
         VK_UP | VK_DOWN => {
+            #[cfg(feature = "panels-preview")]
+            if let FocusZone::Control(
+                HitTarget::PreviewWindow(i)
+                | HitTarget::MoveSelected(i, _)
+                | HitTarget::RemoveSelected(i),
+            ) = state.focus_zone
+            {
+                return Some(HitTarget::MoveSelected(
+                    i,
+                    if key == VK_UP { -1 } else { 1 },
+                ));
+            }
             let Some(idx) = state
                 .focused_candidate()
                 .filter(|&i| state.order_of(i).is_some())
@@ -108,6 +124,46 @@ fn alt_target(state: &mut Surface1State, key: VIRTUAL_KEY) -> Option<HitTarget> 
         }
         _ => return None,
     })
+}
+
+#[cfg(feature = "panels-preview")]
+fn tab(state: &mut Surface1State, hits: &crate::state::HitMap, backwards: bool) {
+    let mut zones = vec![FocusZone::Grid];
+    for target in hits.targets() {
+        let zone = match target {
+            HitTarget::CandidateCard(_) => continue,
+            HitTarget::PreviewWindow(_) if !state.order_expanded => continue,
+            HitTarget::SearchBox => FocusZone::Search,
+            _ => FocusZone::Control(target),
+        };
+        if !zones.contains(&zone) {
+            zones.push(zone);
+        }
+    }
+    let index = zones
+        .iter()
+        .position(|&zone| zone == state.focus_zone)
+        .unwrap_or(0);
+    let step = if backwards { zones.len() - 1 } else { 1 };
+    state.focus_zone = zones[(index + step) % zones.len()];
+    super::panels_preview::clear_hint(state);
+}
+
+#[cfg(feature = "panels-preview")]
+fn queue_key(state: &mut Surface1State, key: VIRTUAL_KEY, index: usize) -> Option<HitTarget> {
+    if key == VK_DELETE {
+        return Some(HitTarget::RemoveSelected(index));
+    }
+    let order = state.order_of(index)?;
+    let ordered = state.selected_candidate_indices();
+    let next = if key == VK_UP {
+        order.saturating_sub(1).max(1)
+    } else {
+        (order + 1).min(ordered.len())
+    };
+    state.reveal_selected = Some(next);
+    state.focus_zone = FocusZone::Control(HitTarget::PreviewWindow(ordered[next - 1]));
+    None
 }
 
 pub(super) fn key_down(hwnd: HWND, inner: &mut HudInner, vk: u16, lparam: LPARAM) -> bool {
@@ -167,6 +223,58 @@ pub(super) fn handle_key(
     state.hovered = None;
     let target = match (mods, key) {
         #[cfg(feature = "panels-preview")]
+        (0 | MOD_SHIFT_BIT, VK_TAB) => {
+            tab(state, &inner.hit_map, mods == MOD_SHIFT_BIT);
+            if state.focus_zone == FocusZone::Grid {
+                ensure_focused_card_visible(state, viewport);
+            }
+            None
+        }
+        #[cfg(feature = "panels-preview")]
+        (0, VK_ESCAPE) if matches!(state.focus_zone, FocusZone::Control(_)) => {
+            state.focus_zone = FocusZone::Grid;
+            super::panels_preview::clear_hint(state);
+            ensure_focused_card_visible(state, viewport);
+            None
+        }
+        #[cfg(feature = "panels-preview")]
+        (0, VK_RETURN) if state.focus_zone == FocusZone::Search => {
+            feedback(
+                state,
+                if state.focused_candidate().is_some() {
+                    "按 ↓ 进入列表，Shift+Enter 切换选择"
+                } else {
+                    "没有匹配的窗口，按 Esc 清空搜索"
+                },
+            );
+            None
+        }
+        #[cfg(feature = "panels-preview")]
+        (0, VK_RETURN | VK_SPACE) if let FocusZone::Control(action) = state.focus_zone => {
+            inner.hit_map.bounds_for(action).map(|_| action)
+        }
+        #[cfg(feature = "panels-preview")]
+        (0, VK_UP | VK_DOWN | VK_DELETE)
+            if let FocusZone::Control(
+                HitTarget::PreviewWindow(i)
+                | HitTarget::MoveSelected(i, _)
+                | HitTarget::RemoveSelected(i),
+            ) = state.focus_zone =>
+        {
+            queue_key(state, key, i)
+        }
+        #[cfg(feature = "panels-preview")]
+        (0, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN)
+            if matches!(state.focus_zone, FocusZone::Control(_)) =>
+        {
+            tab(state, &inner.hit_map, matches!(key, VK_LEFT | VK_UP));
+            None
+        }
+        #[cfg(feature = "panels-preview")]
+        (MOD_SHIFT_BIT, VK_RETURN) if matches!(state.focus_zone, FocusZone::Control(_)) => {
+            return true;
+        }
+        #[cfg(feature = "panels-preview")]
         (MOD_CTRL_BIT, VK_Z) if state.focus_zone == FocusZone::Grid || state.search.is_empty() => {
             if state.undo_selection() {
                 ensure_focused_card_visible(state, viewport);
@@ -179,7 +287,14 @@ pub(super) fn handle_key(
         (MOD_CTRL_BIT, VK_OEM_COMMA) => Some(HitTarget::OpenSettings),
         (MOD_CTRL_BIT, VK_RETURN) if state.can_quick_arrange() => Some(HitTarget::MruQuick(2)),
         (MOD_CTRL_BIT, VK_RETURN) => {
-            feedback(state, "已保留本次选择。按 Enter 确认排布");
+            feedback(
+                state,
+                if !cfg!(feature = "panels-preview") || state.focus_zone == FocusZone::Grid {
+                    "已保留本次选择。按 Enter 确认排布"
+                } else {
+                    "已保留本次选择，按 Esc 返回网格"
+                },
+            );
             None
         }
         (MOD_SHIFT_BIT, VK_RETURN) => {
@@ -202,6 +317,15 @@ pub(super) fn handle_key(
         (0, VK_ESCAPE) => Some(HitTarget::CloseHud),
         #[cfg(feature = "panels-preview")]
         (0, VK_RETURN) if state.replacement_source().is_some() => Some(HitTarget::BeginReplacement),
+        #[cfg(feature = "panels-preview")]
+        (0, VK_RETURN)
+            if inner.hit_map.bounds_for(HitTarget::CommitArrange).is_some()
+                && super::panels_preview::hidden_count(state) > 0 =>
+        {
+            state.focus_zone = FocusZone::Control(HitTarget::CommitArrange);
+            feedback(state, "再按 Enter 排布全部");
+            None
+        }
         (0, VK_RETURN) => Some(HitTarget::CommitArrange),
         (0, VK_BACK) => {
             if state.search.on_key(SearchKey::Backspace) != SearchAction::Changed {
@@ -256,7 +380,7 @@ pub(super) fn handle_key(
 
 fn reserved_letter(cols: usize, _badges: &crate::badges::BadgeLayer, key: u8) -> bool {
     #[cfg(feature = "panels-preview")]
-    if cols == 3 && b"ZXC".contains(&key) {
+    if cols >= 3 && b"ZXCV".contains(&key) {
         return _badges.candidate_for_key(key).is_some();
     }
     letters(cols).contains(&key)
@@ -267,7 +391,9 @@ pub(super) fn character(hwnd: HWND, inner: &mut HudInner, ch: char) {
         return;
     };
     #[cfg(feature = "panels-preview")]
-    if state.replacement.is_some() {
+    if state.replacement.is_some()
+        || (ch == ' ' && matches!(state.focus_zone, FocusZone::Control(_)))
+    {
         return;
     }
     if ch.is_control() || state.stage_controls() || !inner.visible {

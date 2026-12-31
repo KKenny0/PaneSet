@@ -2,7 +2,7 @@ use super::*;
 use crate::panels::corner;
 use crate::panels::{
     color,
-    paneset_tokens::{dark, light},
+    paneset_tokens::{dark, light, paper},
 };
 use paneset_core::OverviewPreview;
 
@@ -16,10 +16,12 @@ pub(super) fn paint(
     ordered: &[usize],
 ) {
     let compact = rail.h < 398. || rail.w < 278.;
-    let pad = if compact { 8. } else { 14. };
+    let pad = if compact { 6. } else { 10. };
     let inside = rail.inset_all(pad);
     let height = (inside.h * 0.59).min(if compact { 198. } else { 230. });
-    let (top, bottom) = inside.split_top(height.floor().min((inside.h - 72.).max(64.)), 8.);
+    let queue_height = if compact { 94. } else { 122. };
+    let (top, bottom) =
+        inside.split_top(height.floor().min((inside.h - queue_height).max(32.)), 6.);
     p.fill_rounded_rect(rail, corner::PANEL, pal.rail_bg);
     p.fill_rounded_rect(top, corner::TRAY, pal.hud_bg_solid);
     p.fill_rounded_rect(bottom, corner::TRAY, pal.hud_bg_solid);
@@ -36,7 +38,9 @@ pub(super) fn paint(
     } else {
         content.split_top(20., if short { 4. } else { 10. })
     };
-    let (canvas, layout) = if stacked {
+    let (canvas, layout) = if rest.h < 50. {
+        (DipRect::default(), rest)
+    } else if stacked {
         rest.split_right((rest.w * 0.46).clamp(80., 104.), 6.)
     } else {
         rest.split_bottom(if short { 28. } else { 34. }, if short { 4. } else { 10. })
@@ -61,25 +65,26 @@ pub(super) fn paint(
     if canvas.h >= 16. {
         miniature(p, pal, canvas, state, preview);
     }
-    layouts(p, pal, layout, state, hits, stacked);
+    layouts(p, pal, layout, state, hits, stacked && rest.h >= 50.);
     let queue = bottom.inset(pad, if compact { 4. } else { 10. });
     let (toggle, rows) = queue.split_top(28., if compact { 0. } else { 6. });
-    let summary = head
-        .is_empty()
-        .then(|| format!("{} · {} 窗 · 联动", target, ordered.len()));
-    controls(
-        p,
-        pal,
-        toggle,
-        state,
-        hits,
-        ordered.len(),
-        summary.as_deref(),
+    let (count, actions) = toggle.split_left(88., 4.);
+    p.draw_text(
+        &format!("‹ 已选 {} 窗", ordered.len()),
+        count,
+        TextStyle::SmallMedium,
+        pal.ink_primary,
+        TextAlign::Left,
+        true,
     );
+    hits.push(count, HitTarget::ToggleOrder);
+    let (rotate, link) = actions.split_right(72., 4.);
+    tray::rotate(p, pal, rotate, ordered.len(), hits);
+    tray::link(p, pal, link, state, hits);
     order_list(p, pal, rows, state, hits, ordered);
 }
 
-fn layouts(
+pub(super) fn layouts(
     p: &FramePainter<'_>,
     pal: &Palette,
     row: DipRect,
@@ -87,7 +92,6 @@ fn layouts(
     hits: &mut HitMap,
     stacked: bool,
 ) {
-    p.fill_rounded_rect(row, corner::CONTROL, pal.rail_bg);
     let options = [
         (ArrangementKind::Automatic, "自动"),
         (ArrangementKind::Columns, "等分"),
@@ -100,8 +104,17 @@ fn layouts(
         } else {
             row.grid_cell(4, 0., 0., row.h, i)
         };
-        let ink = segment(p, pal, btn, kind == state.layout_kind);
-        let text = if btn.w >= 58. {
+        let ink = if kind == state.layout_kind {
+            p.fill_rounded_rect(btn.inset(1., 0.), corner::CONTROL, pal.rail_bg);
+            pal.ink_primary
+        } else {
+            pal.ink_secondary
+        };
+        let text = if btn.h >= 44. {
+            let (icon, label) = btn.split_top(btn.h * 0.55, 0.);
+            p.draw_layout_glyph(centered(icon, 24., 24.), kind, ink);
+            label
+        } else if btn.w >= 58. {
             let (icon, text) = centered(btn, 48., btn.h).split_left(15., 4.);
             p.draw_layout_glyph(centered(icon, 15., 13.), kind, ink);
             text
@@ -206,66 +219,6 @@ pub(super) fn neighbors(areas: &[Rect], gap: i32) -> impl Iterator<Item = (usize
     })
 }
 
-fn controls(
-    p: &mut FramePainter<'_>,
-    pal: &Palette,
-    row: DipRect,
-    state: &Surface1State,
-    hits: &mut HitMap,
-    count: usize,
-    summary: Option<&str>,
-) {
-    let (title, switch) = row.split_right(36., 6.);
-    let (title, rotate) = title.split_right(
-        if count < 2 {
-            0.
-        } else if row.w >= 224. && summary.is_none() {
-            64.
-        } else {
-            28.
-        },
-        4.,
-    );
-    if count >= 2 {
-        let (icon, label) = rotate.split_left(28., 0.);
-        p.draw_icon_swap(centered(icon, 14., 14.), pal.ink_secondary);
-        p.draw_text(
-            if count == 2 { "交换" } else { "轮换" },
-            label,
-            TextStyle::Small,
-            pal.ink_secondary,
-            TextAlign::Left,
-            true,
-        );
-        hits.push(rotate, HitTarget::RotateSelected);
-    }
-    p.draw_text(
-        summary.unwrap_or(if count < 2 {
-            "多窗时联动"
-        } else {
-            "排布后联动"
-        }),
-        title,
-        TextStyle::SmallMedium,
-        pal.ink_primary,
-        TextAlign::Left,
-        true,
-    );
-    let track = centered(switch, 36., 20.);
-    let level = p.motion.value(
-        Track::Toggle(0),
-        if state.create_live_group { 1. } else { 0. },
-    );
-    p.fill_capsule(track, pal.border_strong.mix(pal.accent, level));
-    p.fill_rounded_rect(
-        DipRect::new(track.x + 3. + level * 16., track.y + 3., 14., 14.),
-        corner::CONTROL,
-        pal.hud_bg_solid,
-    );
-    hits.push(title, HitTarget::ToggleLiveGroup);
-    hits.push(switch, HitTarget::ToggleLiveGroup);
-}
-
 fn order_list(
     p: &FramePainter<'_>,
     pal: &Palette,
@@ -275,7 +228,7 @@ fn order_list(
     ordered: &[usize],
 ) {
     let stride = if rows.h >= 100. { 34. } else { 28. };
-    let limit = ((rows.h + 1.) / stride).floor() as usize;
+    let limit = (rows.h / stride).floor() as usize;
     state.queue_limit = ordered.len().saturating_sub(limit);
     if let Some(order) = state.reveal_selected.take()
         && limit > 0
@@ -305,7 +258,8 @@ fn order_list(
         let item = &state.candidates()[candidate];
         let width = if i >= 99 { 32. } else { 22. };
         let (index, rest) = row.split_left(width, 8.);
-        let (text, actions) = rest.split_right(84., 4.);
+        let (text, actions) = rest.split_right(if rest.w < 180. { 72. } else { 84. }, 4.);
+        hits.push(text, HitTarget::PreviewWindow(candidate));
         let badge = centered(index, width, 22.);
         crate::badges::order(p, badge, i + 1, pal);
         let title = if item.info.title.is_empty() {
@@ -406,7 +360,11 @@ fn paint_replacement(
         for (i, &r) in windows.iter().enumerate() {
             let selected = i == choices.selected;
             if selected {
-                p.fill_rounded_rect(r, corner::KEY, color(pal.mode, light::TARGET, dark::TARGET));
+                p.fill_rounded_rect(
+                    r,
+                    corner::KEY,
+                    color(pal.mode, light::TARGET, dark::TARGET, paper::TARGET),
+                );
                 p.stroke_rounded_rect(r, corner::KEY, 1.5, pal.accent);
             }
             if r.w >= 16. && r.h >= 16. {

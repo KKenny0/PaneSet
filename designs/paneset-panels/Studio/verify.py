@@ -23,7 +23,7 @@ def readback(script, wasm):
             args=["--disable-background-networking", "--disable-extensions"],
         )
         page = b.new_page(offline=True)
-        page.goto((root / "PaneSet.html").as_uri())
+        page.goto((root / "Workbench.html").as_uri())
         samples = page.evaluate(script)
         values = page.evaluate(
             """async({bytes,samples})=>{

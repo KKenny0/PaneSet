@@ -118,6 +118,8 @@ impl QuickRows {
     }
 }
 struct PopoverInner {
+    #[cfg(feature = "panels-preview")]
+    pressed: Option<HitTarget>,
     quick: QuickRows,
     host_hwnd: HWND,
     graphics: Rc<GraphicsContext>,
@@ -178,6 +180,8 @@ impl TrayPopover {
         let backdrop = apply_window_backdrop(hwnd, theme, resolve_backdrop());
 
         let inner = Box::new(RefCell::new(PopoverInner {
+            #[cfg(feature = "panels-preview")]
+            pressed: None,
             quick: QuickRows::default(),
             host_hwnd,
             graphics,
@@ -256,6 +260,8 @@ impl TrayPopover {
 
         {
             let mut inner = self.inner.borrow_mut();
+            #[cfg(feature = "panels-preview")]
+            panels::cancel_press(self.hwnd, &mut inner);
             inner.showing = true;
             inner.scroll = 0.;
             inner.quick = quick;
@@ -295,6 +301,8 @@ impl TrayPopover {
         if !inner.visible {
             return;
         }
+        #[cfg(feature = "panels-preview")]
+        panels::cancel_press(self.hwnd, &mut inner);
         inner.visible = false;
         inner.state.hovered = None;
         unsafe {
@@ -786,6 +794,8 @@ unsafe extern "system" fn popover_wnd_proc(
         }
         WM_CLOSE => {
             if let Ok(mut inner) = cell.try_borrow_mut() {
+                #[cfg(feature = "panels-preview")]
+                panels::cancel_press(hwnd, &mut inner);
                 inner.visible = false;
                 inner.state.hovered = None;
                 unsafe {
@@ -803,6 +813,8 @@ unsafe extern "system" fn popover_wnd_proc(
                 && inner.visible
                 && !inner.showing
             {
+                #[cfg(feature = "panels-preview")]
+                panels::cancel_press(hwnd, &mut inner);
                 inner.visible = false;
                 inner.state.hovered = None;
                 unsafe {
@@ -816,12 +828,16 @@ unsafe extern "system" fn popover_wnd_proc(
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
             #[cfg(feature = "panels-preview")]
-            if matches!(vk, 0x26 | 0x28 | 0x0d | 0x24 | 0x23)
-                && let Ok(mut inner) = cell.try_borrow_mut()
+            if let Ok(mut inner) = cell.try_borrow_mut()
                 && inner.visible
             {
-                panels::key(hwnd, &mut inner, vk);
-                return LRESULT(0);
+                panels::cancel_press(hwnd, &mut inner);
+                if matches!(vk, 0x09 | 0x0d | 0x20..=0x28) {
+                    if !matches!(vk, 0x0d | 0x20) || lparam.0 & (1 << 30) == 0 {
+                        panels::key(hwnd, &mut inner, vk);
+                    }
+                    return LRESULT(0);
+                }
             }
             let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             if ctrl_down && vk == crate::settings::VK_OEM_COMMA_CODE as u16 {
@@ -870,6 +886,8 @@ unsafe extern "system" fn popover_wnd_proc(
                     .max(0.);
                 let next = (inner.scroll - ((wparam.0 >> 16) as i16 as f32) * 0.4).clamp(0., limit);
                 if next != inner.scroll {
+                    #[cfg(feature = "panels-preview")]
+                    panels::cancel_press(hwnd, &mut inner);
                     inner.scroll = next;
                     inner.state.hovered = None;
                     render_popover(hwnd, &mut inner)
@@ -892,8 +910,30 @@ unsafe extern "system" fn popover_wnd_proc(
             }
             LRESULT(0)
         }
+        #[cfg(feature = "panels-preview")]
+        windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED
+        | windows::Win32::UI::WindowsAndMessaging::WM_CANCELMODE => {
+            if let Ok(mut inner) = cell.try_borrow_mut() {
+                panels::cancel_press(hwnd, &mut inner);
+            }
+            LRESULT(0)
+        }
         windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
             if let Ok(mut inner) = cell.try_borrow_mut() {
+                #[cfg(feature = "panels-preview")]
+                if inner.visible {
+                    let scale = DpiScale::from_dpi(inner.dpi);
+                    inner.pressed = inner.hit_map.hit_test(
+                        scale.to_dip(lparam.0 as i16 as f32),
+                        scale.to_dip((lparam.0 >> 16) as i16 as f32),
+                    );
+                    inner.state.hovered = inner.pressed;
+                    if inner.pressed.is_some() {
+                        unsafe {
+                            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                        }
+                    }
+                }
                 render_popover(hwnd, &mut inner);
             }
             LRESULT(0)
@@ -906,10 +946,12 @@ unsafe extern "system" fn popover_wnd_proc(
                 && inner.visible
             {
                 let scale = DpiScale::from_dpi(inner.dpi);
-                if let Some(target) = inner
+                let pressed = inner.pressed;
+                panels::cancel_press(hwnd, &mut inner);
+                let target = inner
                     .hit_map
-                    .hit_test(scale.to_dip(x_px), scale.to_dip(y_px))
-                {
+                    .hit_test(scale.to_dip(x_px), scale.to_dip(y_px));
+                if let Some(target) = target.filter(|_| target == pressed) {
                     panels::activate(hwnd, &mut inner, target);
                 }
             }
@@ -958,6 +1000,8 @@ unsafe extern "system" fn popover_wnd_proc(
         }
         WM_RBUTTONUP => {
             if let Ok(mut inner) = cell.try_borrow_mut() {
+                #[cfg(feature = "panels-preview")]
+                panels::cancel_press(hwnd, &mut inner);
                 inner.visible = false;
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);

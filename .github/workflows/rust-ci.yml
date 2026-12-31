@@ -52,6 +52,11 @@ jobs:
           python tools/design_system_e2e.py --channel chrome
           python designs/paneset-panels/Studio/verify.py
           python designs/paneset-panels/Studio/flows.py
+          python designs/paneset-panels/Studio/prototype_flows.py --channel msedge
+          $page = Join-Path $env:RUNNER_TEMP 'PaneSet.html'
+          python designs/paneset-panels/Studio/build.py --standalone "$page"
+          python designs/paneset-panels/Studio/build.py --standalone "$page" --check
+          python designs/paneset-panels/Studio/prototype_flows.py --channel chrome --standalone "$page"
 
       - name: Check the optional Windows theme and preview
         run: |

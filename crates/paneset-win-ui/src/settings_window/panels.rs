@@ -1,4 +1,4 @@
-use super::controls::{Keycaps, brand, lines, scroll_thumb, workspace};
+use super::controls::{Keycaps, lines, scroll_thumb};
 use super::*;
 use crate::motion::Track;
 use crate::panels::Relation;
@@ -33,6 +33,10 @@ pub(super) fn scroll(hwnd: HWND, inner: &mut SettingsInner, delta: f32) {
     if next != inner.scroll {
         inner.scroll = next;
         inner.hovered = None;
+        inner.focus = None;
+        if inner.recording_slot.take().is_some() {
+            inner.inline_feedback = Some("已取消录制".into());
+        }
         render_settings(hwnd, inner);
     }
 }
@@ -56,7 +60,7 @@ pub(super) fn shortcut_hint(settings: &AppSettings, combo: HotkeyCombo) -> Optio
     use crate::settings::{MOD_ALT_BIT, MOD_CTRL_BIT, MOD_SHIFT_BIT};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         VIRTUAL_KEY, VK_0, VK_1, VK_2, VK_3, VK_6, VK_DOWN, VK_F, VK_G, VK_L, VK_M, VK_NUMPAD1,
-        VK_NUMPAD6, VK_OEM_COMMA, VK_R, VK_RETURN, VK_S, VK_UP, VK_Z,
+        VK_NUMPAD6, VK_O, VK_OEM_COMMA, VK_R, VK_RETURN, VK_S, VK_UP, VK_Z,
     };
 
     let key = VIRTUAL_KEY(u16::try_from(combo.vk).ok()?);
@@ -71,6 +75,7 @@ pub(super) fn shortcut_hint(settings: &AppSettings, combo: HotkeyCombo) -> Optio
         (MOD_ALT_BIT, VK_2) => Some("用主辅布局"),
         (MOD_ALT_BIT, VK_3) => Some("用网格布局"),
         (MOD_ALT_BIT, VK_UP | VK_DOWN) => Some("调整已选窗口顺序"),
+        (MOD_ALT_BIT, VK_O) => Some("显示或收起排序面板"),
         (MOD_ALT_BIT, VK_S) => Some("轮换已选窗口顺序"),
         (MOD_ALT_BIT, VK_G) => Some("切换联动"),
         (MOD_ALT_BIT, VK_R) => Some("原位换窗"),
@@ -124,7 +129,7 @@ fn nav(
     };
     let step = if side { 46. } else { 36. };
     let strip = if side {
-        DipRect::new(16., 76., SIDEBAR_W_DIP - 16., bounds.h - 96.)
+        DipRect::new(22., 78., SIDEBAR_W_DIP - 30., bounds.h - 98.)
     } else {
         DipRect::new(12., 52., bounds.w - 24., 72.)
     };
@@ -135,16 +140,14 @@ fn nav(
         }
         let active = tab == view.tab;
         let target = HitTarget::SettingsTab(tab);
-        let ink = if active { pal.accent } else { pal.ink_primary };
+        let ink = if active {
+            pal.ink_primary
+        } else {
+            pal.ink_secondary
+        };
         if active {
-            p.fill_rounded_rect(r, corner::TILE, pal.hud_bg_solid);
-            let marker = if side {
-                DipRect::new(r.x + 5., r.y + (r.h - 18.) / 2., 3., 18.)
-            } else {
-                DipRect::new(r.x + (r.w - 16.) / 2., r.bottom() - 4., 16., 2.)
-            };
-            p.fill_capsule(marker, pal.accent);
-        } else if view.hovered == Some(target) {
+            p.fill_rounded_rect(r, corner::TILE, pal.accent_softer);
+        } else if view.hovered == Some(target.into()) {
             p.fill_rounded_rect(r, corner::TILE, pal.elevated_hover);
         }
         let (label, align) = if side {
@@ -196,46 +199,28 @@ fn nav(
         }
         hits.push(r, target);
     }
-    if side && bounds.h >= 578. && view.tab == Shortcuts {
-        let hints = strip.inset(12., 0.);
-        p.draw_text(
-            "选窗时",
-            band(hints, 268., 24.),
-            TextStyle::SmallMedium,
-            pal.ink_primary,
-            TextAlign::Left,
-            true,
-        );
-        for (idx, (key, text)) in [
-            ("Ctrl+F", "搜索"),
-            ("Shift+Enter", "勾选后继续"),
-            ("字母键", "选择窗口"),
-            ("Alt", "查看快捷键"),
-            ("Enter", "排布"),
-            ("Esc", "取消"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = band(hints, 296. + idx as f32 * 24., 24.);
-            p.draw_text(
-                key,
-                r,
-                TextStyle::Caption,
-                pal.ink_secondary,
-                TextAlign::Left,
-                true,
-            );
-            p.draw_text(
-                text,
-                r,
-                TextStyle::Caption,
-                pal.ink_secondary,
-                TextAlign::Right,
-                true,
-            );
-        }
-    }
+}
+
+fn alternative(view: &SettingsView<'_>, slot: HotkeySlot) -> Option<HotkeyCombo> {
+    use crate::settings::{MOD_ALT_BIT, MOD_CTRL_BIT, MOD_SHIFT_BIT};
+    let modifiers = MOD_CTRL_BIT | MOD_SHIFT_BIT | MOD_ALT_BIT;
+    let keys = &view.settings.hotkeys;
+    let old = keys.binding(slot).combo;
+    [
+        HotkeyCombo::ctrl_shift(old.vk),
+        HotkeyCombo::ctrl_alt(old.vk),
+        HotkeyCombo::new(modifiers, old.vk),
+        HotkeyCombo::new(modifiers, b'1' as u32 + slot as u32),
+    ]
+    .into_iter()
+    .find(|&c| {
+        c != old
+            && keys.duplicate_conflict(slot, c).is_none()
+            && !view
+                .os_conflicts
+                .iter()
+                .any(|err| err.shortcut == c.format_label())
+    })
 }
 
 pub(super) fn paint(
@@ -248,7 +233,7 @@ pub(super) fn paint(
 ) -> f32 {
     let bounds = p.bounds_dip;
     let side = bounds.w >= 724. && bounds.h >= 400.;
-    workspace(p, pal, crate::panels::settings_canvas(pal));
+    p.fill_rounded_rect(bounds.inset_all(p.one_px()), corner::WIDE, pal.rail_bg);
     let x = if side { SIDEBAR_W_DIP + 18. } else { 12. };
     let top = if side {
         66.
@@ -276,43 +261,61 @@ pub(super) fn paint(
     let scroll = scroll.min(limit);
     let a = band(body, -scroll, first);
     let b = band(body, first + 8. - scroll, second);
+    let sheet = bounds.inset_all(if side { 9. } else { 5. });
+    let surface = pal.hud_fill(backdrop);
+    let linked = view.tab == Shortcuts && limit <= 0. && b.y > 332. && b.y + 30. < body.bottom();
+    page.p.panel_layer(surface, || {
+        if linked {
+            let (keys, drag) = sheet.split_top(a.bottom() - sheet.y, 8.);
+            page.p.fill_rounded_rect(keys, corner::PANEL, surface);
+            page.p.fill_rounded_rect(drag, corner::PANEL, surface);
+            page.p.panel_joint(keys, drag, Relation::Pair, surface);
+        } else {
+            page.p.fill_rounded_rect(sheet, corner::PANEL, surface);
+        }
+    });
     page.p.push_clip(body);
-    page.p.fill_rounded_rect(a, corner::PANEL, pal.hud_bg_solid);
-    page.p.fill_rounded_rect(b, corner::PANEL, pal.hud_bg_solid);
-    page.p.panel_joint(a, b, Relation::Child, pal.hud_bg_solid);
     let inset = (body.w - width) / 2.;
+    if !linked {
+        page.rule(band(b.inset(inset, 0.), -4., 1.));
+    }
     page.content(a.inset(inset, 0.), b.inset(inset, 0.), backdrop);
     page.p.pop_clip();
     hits.clip(body);
     scroll_thumb(p, pal, body, scroll, limit);
-    brand(
-        p,
-        pal,
-        DipRect::new(20., 0., 188., if side { 66. } else { 52. }),
+    let head = DipRect::new(32., 6., 160., if side { 66. } else { 44. });
+    p.draw_paneset_mark(head.x, head.y + head.h / 2. - 12., 24., pal.accent);
+    p.draw_text(
+        "PaneSet",
+        head.split_left(34., 0.).1,
+        TextStyle::Brand,
+        pal.ink_primary,
+        TextAlign::Left,
+        true,
     );
     if side {
         let title = TABS.iter().find(|(tab, _)| *tab == view.tab).unwrap().1;
         p.draw_text(
             title,
-            DipRect::new(x, 0., 200., 66.),
+            DipRect::new(x + inset, 6., 200., 66.),
             TextStyle::Heading,
             pal.ink_primary,
             TextAlign::Left,
             true,
         );
     }
-    let close = DipRect::new(bounds.w - 54., if side { 15. } else { 8. }, 36., 36.);
-    if view.hovered == Some(HitTarget::SettingsClose) {
+    let close = DipRect::new(bounds.w - 62., if side { 21. } else { 8. }, 36., 36.);
+    if view.hovered == Some(HitTarget::SettingsClose.into()) {
         p.fill_rounded_rect(close, corner::CONTROL, pal.crimson_soft);
     }
     p.draw_icon_close(close.inset_all(11.), pal.ink_primary);
     hits.push(close, HitTarget::SettingsClose);
     nav(p, pal, view, hits, side);
-    let footer = band(body, body.h + 6., 50.);
-    let info = if matches!(view.tab, General | Diagnostics) {
+    let footer = band(body.inset(inset, 0.), body.h + 6., 50.);
+    let mut info = if matches!(view.tab, General | Diagnostics) {
         footer
     } else {
-        let (left, reset) = footer.split_right(if body.w < 460. { 96. } else { 150. }, 10.);
+        let (left, reset) = footer.split_right(if footer.w < 460. { 96. } else { 150. }, 10.);
         let reset = reset.inset(0., 7.);
         p.draw_icon_undo(reset.split_left(28., 0.).0.inset_all(4.), pal.ink_primary);
         p.draw_text(
@@ -330,24 +333,80 @@ pub(super) fn paint(
         hits.push(reset, HitTarget::SettingsResetDefaults);
         left
     };
-    let feedback = view
-        .inline_feedback
-        .unwrap_or(if view.recording_slot.is_some() {
-            "按下组合键，Esc 取消录制"
-        } else if view.tab == Shortcuts && !view.os_conflicts.is_empty() {
-            "快捷键注册失败，可从托盘菜单选窗。"
-        } else if limit > 0. {
-            "滚轮或 PgUp / PgDn 翻页"
+
+    if view.tab == Shortcuts && info.w >= 300. {
+        let (show, rest) = info.split_left(114., 8.);
+        info = rest;
+        let show = show.inset(0., 7.);
+        keyboard(
+            p,
+            DipRect::new(show.x + 4., show.y + 9., 18., 18.),
+            pal.ink_secondary,
+        );
+        p.draw_text(
+            "选窗快捷键",
+            show.split_left(30., 0.).1,
+            TextStyle::Small,
+            pal.ink_secondary,
+            TextAlign::Left,
+            true,
+        );
+        hits.push(show, SettingsAction::ShowKeys);
+    }
+    let hint_visible = hits
+        .bounds_for(SettingsAction::TrySelect)
+        .is_some_and(|r| r.h >= 24.);
+    let row_help = if view.tab == Shortcuts && view.recording_slot.is_none() && !hint_visible {
+        view.shortcut_help()
+    } else {
+        None
+    };
+    let feedback =
+        view.inline_feedback
+            .or(row_help.as_deref())
+            .unwrap_or(if view.recording_slot.is_some() {
+                if hint_visible {
+                    ""
+                } else {
+                    "按下组合键，Esc 取消录制"
+                }
+            } else if view.tab == Shortcuts && !view.os_conflicts.is_empty() {
+                "可改用建议组合。"
+            } else if limit > 0. {
+                "滚轮或 PgUp / PgDn 翻页"
+            } else {
+                ""
+            });
+    if let Some(action) = view.hovered
+        && action.slot().is_none()
+        && !matches!(
+            action,
+            SettingsAction::Control(HitTarget::SettingsClose | HitTarget::SettingsTab(_))
+        )
+        && let Some(r) = hits.bounds_for(action)
+    {
+        p.fill_rounded_rect(r, corner::CONTROL, pal.ink_primary.with_alpha(0.045));
+    }
+    if let Some(r) = view.focus.and_then(|focus| hits.bounds_for(focus)) {
+        let ring = if matches!(
+            view.focus,
+            Some(SettingsAction::Control(HitTarget::SettingsRecordHotkey(_)))
+        ) {
+            r.inset(-7., 2.)
         } else {
-            ""
-        });
+            r.inset_all(1.)
+        };
+        p.stroke_rounded_rect(ring, corner::CONTROL, 1.6, pal.accent_ring);
+    }
     let rows = lines(p.ctx, feedback, TextStyle::Caption, info.w);
-    for (i, t) in rows.iter().take(2).enumerate() {
+    for (i, t) in rows.iter().take(3).enumerate() {
         p.draw_text(
             t,
             band(
                 info,
-                if rows.len() > 1 {
+                if rows.len() > 2 {
+                    16. * i as f32
+                } else if rows.len() > 1 {
                     5. + 20. * i as f32
                 } else {
                     15.
@@ -361,6 +420,25 @@ pub(super) fn paint(
         );
     }
     limit
+}
+
+impl SettingsView<'_> {
+    fn shortcut_help(&self) -> Option<String> {
+        let slot = self
+            .hovered
+            .and_then(SettingsAction::slot)
+            .or_else(|| self.focus.and_then(SettingsAction::slot))?;
+        let binding = self.settings.hotkeys.binding(slot);
+        let desc = if slot == HotkeySlot::ToggleHud {
+            "从所有屏幕选窗，确认后排布"
+        } else {
+            slot.description()
+        };
+        Some(match shortcut_hint(self.settings, binding.combo) {
+            Some(scope) if binding.enabled => format!("{desc}。{scope}"),
+            _ => desc.to_owned(),
+        })
+    }
 }
 
 struct Page<'a, 'ctx> {
@@ -377,19 +455,18 @@ impl Page<'_, '_> {
         match self.view.tab {
             General => (140., 186.),
             Shortcuts => {
-                let fix = if self.view.settings.hotkeys.has_photoshop_undo_conflict() {
-                    if small { 76. } else { 44. }
-                } else {
-                    0.
-                };
+                let rows = HotkeySlot::ALL
+                    .into_iter()
+                    .map(|slot| self.key_height(slot))
+                    .sum::<f32>();
                 (
-                    62. + self.key_height() * HotkeySlot::ALL.len() as f32 + fix,
+                    48. + rows + if small { 74. } else { 42. },
                     self.drag_height(),
                 )
             }
             Layout => (if small { 232. } else { 194. }, self.drag_height() + 44.),
             LiveGroup => (158., 136.),
-            Appearance => (178., 158.),
+            Appearance => (178., 224.),
             Diagnostics => {
                 let path = crate::settings::default_settings_path();
                 let n = lines(
@@ -434,7 +511,7 @@ impl Page<'_, '_> {
         self.p
             .draw_line(r.x, r.y, r.right(), r.y, self.p.one_px(), self.pal.divider);
     }
-    fn switch(&mut self, r: DipRect, on: bool, target: HitTarget, key: usize) {
+    fn switch(&mut self, r: DipRect, on: bool, target: impl Into<SettingsAction>, key: usize) {
         let track = DipRect::new(r.right() - 36., r.y + (r.h - 20.) / 2., 36., 20.);
         let t = self.p.motion.value(Track::Toggle(key), u8::from(on) as f32);
         self.p
@@ -509,185 +586,274 @@ impl Page<'_, '_> {
             Diagnostics => self.diagnostics(a, b),
         }
     }
-    fn key_height(&self) -> f32 {
-        if self.width < 550. { 90. } else { 52. }
+    fn conflict(&self, slot: HotkeySlot) -> Option<&HotkeyConflict> {
+        let binding = self.view.settings.hotkeys.binding(slot);
+        self.view.os_conflicts.iter().find(|c| {
+            binding.enabled
+                && c.action_label == slot.label()
+                && c.shortcut == binding.combo.format_label()
+        })
+    }
+
+    fn key_height(&self, slot: HotkeySlot) -> f32 {
+        let base = if self.width < 458. { 82. } else { 48. };
+        let warning = self.conflict(slot).is_some()
+            || slot == HotkeySlot::Undo && self.view.settings.hotkeys.has_photoshop_undo_conflict();
+        base + if !warning {
+            0.
+        } else if self.width < 458. {
+            70.
+        } else {
+            36.
+        }
+    }
+
+    fn link(&mut self, r: DipRect, text: &str, action: SettingsAction) {
+        let ink = if self.view.hovered == Some(action) || self.view.focus == Some(action) {
+            self.pal.accent
+        } else {
+            self.pal.ink_primary
+        };
+        self.p.draw_text(
+            text,
+            r.split_right(20., 0.).0,
+            TextStyle::SmallMedium,
+            ink,
+            TextAlign::Right,
+            true,
+        );
+        let x = r.right() - 9.;
+        let y = r.y + r.h / 2.;
+        self.p.draw_line_round(x, y - 4., x + 4., y, 1.3, ink);
+        self.p.draw_line_round(x, y + 4., x + 4., y, 1.3, ink);
+        self.hits.push(r, action);
     }
 
     fn shortcuts(&mut self, r: DipRect) {
         let pal = self.pal;
         self.title(r, "键盘选窗");
-        if r.w >= 360. {
-            self.p.draw_text(
-                "点击键位修改快捷键",
-                band(r, 12., 32.).split_right(30., 0.).0,
-                TextStyle::Caption,
-                pal.ink_secondary,
-                TextAlign::Right,
-                true,
-            );
-        }
-        keyboard(
-            self.p,
-            DipRect::new(r.right() - 18., r.y + 19., 18., 18.),
+        self.p.draw_text(
+            "点击键位编辑",
+            band(r, 12., 32.),
+            TextStyle::Caption,
             pal.ink_secondary,
+            TextAlign::Right,
+            true,
         );
-        let h = self.key_height();
-        let stacked = h > 52.;
-        let slots = [
+        let stacked = r.w < 458.;
+        let mut y = 48.;
+        for slot in [
             HotkeySlot::SelectScreen,
             HotkeySlot::ToggleHud,
             HotkeySlot::ArrangeScreen,
             HotkeySlot::ArrangeMru2,
             HotkeySlot::Undo,
-        ];
-        for (i, slot) in slots.into_iter().enumerate() {
-            let row = band(r, 48. + i as f32 * h, h);
-            if i > 0 {
-                self.rule(row);
-            }
+        ] {
+            let row = band(r, y, if stacked { 82. } else { 48. });
+            y += self.key_height(slot);
             let binding = self.view.settings.hotkeys.binding(slot);
             let value = binding.combo.format_label();
             let caps = Keycaps::new(self.p.ctx, &value);
-            let conflict = self
-                .view
-                .os_conflicts
-                .iter()
-                .find(|c| c.action_label == slot.label());
             let recording = self.view.recording_slot == Some(slot);
-            let target = HitTarget::SettingsRecordHotkey(slot);
-            let (left, toggle) = row.split_right(44., 6.);
-            let (caption, edit) = if stacked {
-                (band(left, 4., 44.), band(row, 50., 34.))
-            } else {
-                left.split_right((caps.width + 34.).max(144.), 8.)
-            };
-            let color = if conflict.is_some() {
+            let active = recording
+                || [self.view.focus, self.view.hovered]
+                    .into_iter()
+                    .flatten()
+                    .any(|a| a.slot() == Some(slot));
+            let edit = HitTarget::SettingsRecordHotkey(slot);
+            let conflict = self.conflict(slot).is_some();
+            let ink = if conflict {
                 pal.crimson
             } else {
                 pal.ink_primary
             };
-            self.text(
-                band(caption, (caption.h - 42.) / 2., 21.),
-                slot.label(),
-                TextStyle::BodyMedium,
-                color,
-            );
-            let detail;
-            let (hint, ink) = if recording {
-                detail = format!("原键位 {value}，Esc 取消录制");
-                (detail.as_str(), pal.ink_secondary)
-            } else if let Some(err) = conflict {
-                (err.reason.as_str(), pal.crimson)
-            } else if !binding.enabled {
-                ("已禁用，可点击右侧开关启用", pal.ink_secondary)
-            } else if self.view.hovered == Some(target)
-                && let Some(scope) = shortcut_hint(self.view.settings, binding.combo)
-            {
-                detail = scope;
-                (detail.as_str(), pal.ink_secondary)
+            let caption = if stacked { band(row, 0., 38.) } else { row };
+            let keys = if stacked {
+                band(row, 38., 40.)
             } else {
-                (slot.description(), pal.ink_secondary)
+                row.split_right((caps.width + 4.).max(144.).min(row.w - 180.), 0.)
+                    .1
             };
-            self.text(
-                band(caption, caption.h / 2., 21.),
-                hint,
-                TextStyle::Caption,
-                ink,
-            );
-            let edit = edit.inset(0., (edit.h - 34.) / 2.);
-            if recording {
+            let toggle = if stacked {
+                caption.split_right(52., 0.).1
+            } else {
+                row.split_right(keys.w, 6.)
+                    .0
+                    .split_right(52., 0.)
+                    .1
+                    .inset(0., 6.)
+            };
+            if active {
                 self.p
-                    .fill_rounded_rect(edit, corner::CONTROL, pal.accent_soft);
-                self.p
-                    .stroke_rounded_rect(edit, corner::CONTROL, 1., pal.accent);
+                    .fill_rounded_rect(row.inset(-10., 1.), corner::TILE, pal.accent_softer);
+            }
+            self.text(caption, slot.label(), TextStyle::Body, ink);
+            self.hits.push(row, edit);
+            if active {
                 self.p.draw_text(
-                    "请按下组合键",
-                    edit,
+                    if binding.enabled { "停用" } else { "启用" },
+                    toggle,
                     TextStyle::SmallMedium,
-                    pal.accent_strong,
+                    if self.view.hovered == Some(HitTarget::SettingsToggleHotkey(slot).into()) {
+                        pal.accent
+                    } else {
+                        pal.ink_secondary
+                    },
                     TextAlign::Center,
                     true,
                 );
-            } else {
-                let (keys, pen) = edit.split_right(20., 8.);
-                let keys = keys.split_right(caps.width.min(keys.w), 0.).1;
-                let ink = if binding.enabled {
-                    if conflict.is_some() {
-                        pal.crimson
-                    } else {
-                        pal.kbd_ink
-                    }
+            }
+            self.hits.toggle(toggle, slot, active);
+            if recording {
+                let (prompt, close) = keys.split_right(32., 6.);
+                let prompt = prompt.inset(0., (prompt.h - 32.) / 2.);
+                self.p
+                    .fill_rounded_rect(prompt, corner::CONTROL, pal.hud_bg_solid);
+                self.p.draw_text(
+                    "请按组合键",
+                    prompt,
+                    TextStyle::SmallMedium,
+                    pal.accent,
+                    TextAlign::Center,
+                    true,
+                );
+                self.p
+                    .draw_icon_close(close.inset(11., (close.h - 10.) / 2.), pal.ink_primary);
+            } else if binding.enabled || active {
+                let mut colors = *pal;
+                colors.kbd_bg = if active {
+                    pal.hud_bg_solid
                 } else {
-                    pal.ink_tertiary
+                    pal.accent_softer
                 };
+                colors.kbd_border = colors.kbd_bg;
                 caps.draw(
                     self.p,
-                    pal,
-                    if stacked {
-                        DipRect::new(edit.x, edit.y, keys.w, edit.h)
+                    &colors,
+                    keys,
+                    if binding.enabled {
+                        ink
                     } else {
-                        keys
+                        pal.ink_secondary
                     },
-                    ink,
                 );
-                let x = pen.x + 4.;
-                let y = pen.y + 11.;
-                let c = if self.view.hovered == Some(target) {
-                    pal.accent
+            } else {
+                self.p.draw_text(
+                    "已停用",
+                    keys,
+                    TextStyle::Small,
+                    pal.ink_secondary,
+                    TextAlign::Right,
+                    true,
+                );
+            }
+            let photoshop = slot == HotkeySlot::Undo
+                && self.view.settings.hotkeys.has_photoshop_undo_conflict();
+            if conflict || photoshop {
+                let area = band(r, row.bottom() - r.y, 36.);
+                let (reason, fix) = if stacked {
+                    (band(area, 0., 32.), band(area, 32., 34.))
                 } else {
-                    pal.ink_secondary
+                    area.split_right(190., 6.)
                 };
-                for (a, b) in [
-                    ((0., 12.), (1., 8.)),
-                    ((1., 8.), (9., 0.)),
-                    ((9., 0.), (12., 3.)),
-                    ((12., 3.), (4., 11.)),
-                    ((4., 11.), (0., 12.)),
-                    ((7., 2.), (10., 5.)),
-                ] {
-                    self.p
-                        .draw_line_round(x + a.0, y + a.1, x + b.0, y + b.1, 1.1, c);
+                self.text(
+                    reason,
+                    self.conflict(slot)
+                        .map(|c| c.reason.as_str())
+                        .unwrap_or("Ctrl+Alt+Z 可能与 Photoshop 冲突"),
+                    TextStyle::Caption,
+                    if conflict {
+                        pal.crimson
+                    } else {
+                        pal.ink_secondary
+                    },
+                );
+                if let Some(combo) = alternative(self.view, slot) {
+                    let action = if photoshop && combo == HotkeyCombo::ctrl_shift(b'Z' as u32) {
+                        HitTarget::SettingsFixPhotoshopUndo.into()
+                    } else {
+                        SettingsAction::Suggest(slot, combo)
+                    };
+                    self.p.draw_text(
+                        &format!("改用 {}", combo.format_label()),
+                        fix,
+                        TextStyle::SmallMedium,
+                        pal.accent,
+                        TextAlign::Right,
+                        true,
+                    );
+                    self.hits.push(fix, action);
                 }
             }
-            self.hits.push(edit, target);
-            self.switch(
-                band(toggle, if stacked { 7. } else { (h - 36.) / 2. }, 36.),
-                binding.enabled,
-                HitTarget::SettingsToggleHotkey(slot),
-                i,
-            );
         }
-        if self.view.settings.hotkeys.has_photoshop_undo_conflict() {
-            let area = band(r, 48. + h * HotkeySlot::ALL.len() as f32, 40.);
-            let (caption, fix) = if self.width < 458. {
-                (band(area, 0., 30.), band(area, 32., 34.))
-            } else {
-                area.split_right(156., 6.)
-            };
-            self.text(
-                caption,
-                "Ctrl+Alt+Z 可能与 Photoshop 冲突",
-                TextStyle::Small,
-                pal.amber,
-            );
-            self.p.fill_rounded_rect(fix, corner::CONTROL, pal.inset);
+        let strip = band(r, y, 42.);
+        let (hint, trial) = if stacked {
+            (strip, band(strip, 40., 32.).split_right(88., 0.).1)
+        } else {
+            strip.split_right(88., 8.)
+        };
+        let message = if self.view.recording_slot.is_some() {
+            "按下新的组合键，按 Esc 取消。".to_owned()
+        } else if let Some(help) = self.view.shortcut_help() {
+            help
+        } else if self.view.settings.hotkeys.screen_select.enabled {
+            format!(
+                "按 {} 选窗，再按字母加选。",
+                self.view
+                    .settings
+                    .hotkeys
+                    .screen_select
+                    .combo
+                    .format_label()
+            )
+        } else {
+            "本屏选窗已停用，可从托盘菜单选窗。".to_owned()
+        };
+        let icon = DipRect::new(hint.x, hint.y + 12., 18., 18.);
+        if self.width < 406. {
+            self.hits
+                .push(icon.inset_all(-4.), SettingsAction::ShowKeys);
+        }
+        if self.view.recording_slot.is_some() {
+            keyboard(self.p, icon, pal.ink_secondary);
+        } else {
+            self.p
+                .stroke_circle(icon.x + 9., icon.y + 9., 6.5, 1., pal.ink_secondary);
             self.p.draw_text(
-                "改用 Ctrl+Shift+Z",
-                fix,
-                TextStyle::SmallMedium,
-                pal.accent,
+                "i",
+                icon,
+                TextStyle::Caption,
+                pal.ink_secondary,
                 TextAlign::Center,
                 true,
             );
-            self.hits.push(fix, HitTarget::SettingsFixPhotoshopUndo);
         }
+        let text = hint.split_left(25., 0.).1;
+        let hint_lines = lines(self.p.ctx, &message, TextStyle::Caption, text.w);
+        for (i, line) in hint_lines.iter().take(2).enumerate() {
+            self.text(
+                band(
+                    text,
+                    if hint_lines.len() > 1 {
+                        1. + i as f32 * 19.
+                    } else {
+                        11.
+                    },
+                    20.,
+                ),
+                line,
+                TextStyle::Caption,
+                pal.ink_secondary,
+            );
+        }
+        self.link(trial, "试选窗口", SettingsAction::TrySelect);
     }
 
     fn drag_height(&self) -> f32 {
-        if self.width < 420. {
-            216.
-        } else if self.width < 500. {
-            182.
+        if self.width < 374. {
+            238.
+        } else if self.width < 510. {
+            190.
         } else {
             150.
         }
@@ -698,93 +864,121 @@ impl Page<'_, '_> {
         let pal = self.pal;
         let layout = self.view.tab == Layout;
         self.title(r, "拖动排布");
-        let row = band(r, 10., 36.).split_right(148., 0.).1;
-        self.text(row, "显示投放分区", TextStyle::Small, pal.ink_secondary);
+        let row = band(r, 10., 36.)
+            .split_right(if layout { 146. } else { 48. }, 0.)
+            .1;
+        if layout {
+            self.text(row, "显示投放分区", TextStyle::Small, pal.ink_secondary);
+        }
         self.switch(row, s.drag_enabled, HitTarget::SettingsToggleDragEnabled, 6);
-        let wide = self.width >= 500.;
-        let key_y = if layout {
+        let stacked = self.width < 374.;
+        let y = if self.width < 510. || layout {
             96.
-        } else if wide {
-            52.
         } else {
-            78.
+            74.
         };
-        let row = band(r, key_y, 36.);
-        let keys = if layout && wide {
+        let row = band(r, y, 34.);
+        let keys = if layout && !stacked {
             row.split_right(244., 0.).1
         } else {
-            row.split_left(280., 0.).0
+            row.split_left(258., 0.).0
         };
-        let label = format!("修饰键  ·  {}", s.drag_modifier.label());
-        let caption = if layout && wide {
-            row.split_right(254., 0.).0
-        } else if wide {
-            row.split_left(280., 18.).1
+        let trial = if stacked {
+            band(r, y + 40., 34.).split_right(90., 0.).1
+        } else if layout {
+            row.split_left(96., 0.).0
         } else {
-            band(r, key_y - 29., 24.)
+            row.split_right(90., 0.).1
         };
-        self.text(caption, &label, TextStyle::SmallMedium, pal.ink_secondary);
-        for (idx, key) in DragModifier::KEYS.into_iter().enumerate() {
-            let cell = keys.grid_cell(4, 8., 0., 36., idx);
-            let t = self.p.motion.value(
-                Track::Toggle(20 + idx),
-                u8::from(s.drag_modifier.contains(key)) as f32,
-            );
-            self.p.fill_rounded_rect(
-                cell,
-                corner::CONTROL,
-                pal.hud_bg_solid.mix(pal.accent_soft, t),
-            );
-            self.p
-                .stroke_rounded_rect(cell, corner::CONTROL, 1., pal.border.mix(pal.accent, t));
-            self.p.draw_text(
-                key.label(),
-                cell,
-                TextStyle::SmallMedium,
-                pal.ink_primary.mix(pal.accent_strong, t),
-                TextAlign::Center,
-                true,
-            );
-            self.hits.push(cell, HitTarget::SettingsDragModifier(key));
-        }
-        if layout {
-            self.note(
-                band(r, 46., 42.),
-                if wide {
-                    "按住修饰键拖动标题栏，松开鼠标投放。"
+        let practice = self.view.practice != Practice::Off;
+        let label = s.drag_modifier.label();
+        let description = if !s.drag_enabled {
+            format!("投放分区已关闭，仍保留修饰键 {label}。")
+        } else if practice {
+            format!("按住 {label} 拖动示例窗口，或聚焦分区后按 {label}+Enter。")
+        } else {
+            format!("按住 {label} 拖动标题栏。先松鼠标投放，先松修饰键继续移动。")
+        };
+        self.note(band(r, 45., 48.), &description);
+        if s.drag_enabled {
+            self.link(
+                trial,
+                if practice {
+                    "结束试拖"
                 } else {
-                    "按住修饰键拖动标题栏。"
+                    "试拖窗口"
                 },
+                SettingsAction::TryDrag,
             );
         }
-        let hint = if !s.drag_enabled {
-            "投放分区已关闭，所选修饰键仍会保留。"
+        if practice {
+            for (i, title) in ["左侧", "右侧"].into_iter().enumerate() {
+                let zone = keys.grid_cell(2, 6., 0., keys.h, i);
+                let action = SettingsAction::Zone(i);
+                let placed = self.view.practice == Practice::Placed(i)
+                    || (self.view.practice == Practice::Ready && i == 0);
+                let hot = self.view.hovered == Some(action);
+                self.p.fill_rounded_rect(
+                    zone,
+                    corner::CONTROL,
+                    if placed || hot {
+                        pal.accent_soft
+                    } else {
+                        pal.accent_softer
+                    },
+                );
+                self.p.draw_text(
+                    if placed { "示例窗口" } else { title },
+                    zone,
+                    TextStyle::SmallMedium,
+                    pal.ink_primary,
+                    TextAlign::Center,
+                    true,
+                );
+                self.hits.push(zone, action);
+            }
+        } else {
+            for (idx, key) in DragModifier::KEYS.into_iter().enumerate() {
+                let cell = keys.grid_cell(4, 6., 0., keys.h, idx);
+                let t = self.p.motion.value(
+                    Track::Toggle(20 + idx),
+                    u8::from(s.drag_modifier.contains(key)) as f32,
+                );
+                self.p.fill_rounded_rect(
+                    cell,
+                    corner::CONTROL,
+                    pal.accent_softer.mix(pal.ink_primary, t),
+                );
+                self.p.draw_text(
+                    key.label(),
+                    cell,
+                    TextStyle::SmallMedium,
+                    pal.ink_primary.mix(pal.hud_bg_solid, t),
+                    TextAlign::Center,
+                    true,
+                );
+                self.hits.push(cell, HitTarget::SettingsDragModifier(key));
+            }
+        }
+        let hint = if practice {
+            "试拖只移动示例窗口。按 Esc 退出。"
+        } else if !s.drag_enabled {
+            "开启投放分区后可试拖。"
         } else if s.drag_modifier.contains(DragModifier::Win) {
             "含 Win 时，数字键由系统处理。用滚轮或划过模板切换布局。"
         } else if s.drag_modifier.is_fancyzones_conflict_risk() {
-            "拖动时 1–6 只切换模板。Shift 可能与 FancyZones 冲突。"
+            "拖动时按 1–6 切换模板。Shift 可能与 FancyZones 冲突。"
         } else {
             "拖动时按 1–6、滚动滚轮或划过模板切换布局。"
         };
-        self.note(
-            band(r, key_y + 47., 52.),
-            if layout {
-                "多按或少按修饰键时，窗口照常移动。"
-            } else {
-                "按住所选修饰键拖动标题栏。多按或少按修饰键时，窗口照常移动。"
-            },
-        );
-        self.note(
-            band(r, key_y + if self.width < 420. { 91. } else { 70. }, 44.),
-            hint,
-        );
+        self.note(band(r, y + if stacked { 80. } else { 42. }, 44.), hint);
     }
 
     fn layout(&mut self, r: DipRect) {
         use ArrangementKind::*;
         let pal = self.pal;
         let s = self.view.settings;
-        self.title(r, "窗口排布");
+        self.title(r, "布局与间距");
         let narrow = r.w < 458.;
         for (i, label) in ["默认布局", &format!("窗口间距   {} px", s.gap_px)]
             .into_iter()
@@ -865,7 +1059,11 @@ impl Page<'_, '_> {
             TextAlign::Right,
             true,
         );
-        let light = Palette::for_mode(ThemeMode::Light);
+        let light = Palette::for_mode(if self.view.settings.paper_white {
+            ThemeMode::Paper
+        } else {
+            ThemeMode::Light
+        });
         let dark = Palette::for_mode(ThemeMode::Dark);
         for (i, (pref, name)) in [
             (ThemePreference::System, "跟随系统"),
@@ -985,6 +1183,21 @@ impl Page<'_, '_> {
             } else {
                 "系统透明效果不可用，当前使用不透明背景。"
             },
+        );
+        let paper = band(b, 154., 48.);
+        self.rule(paper);
+        self.text(paper, "纸白", TextStyle::BodyMedium, pal.ink_primary);
+        self.text(
+            paper.split_left(52., 0.).1.split_right(44., 0.).0,
+            "仅用于浅色主题",
+            TextStyle::Small,
+            pal.ink_secondary,
+        );
+        self.switch(
+            paper,
+            self.view.settings.paper_white,
+            SettingsAction::TogglePaperWhite,
+            8,
         );
     }
     fn diagnostics(&self, a: DipRect, b: DipRect) {

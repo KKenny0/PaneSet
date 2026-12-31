@@ -1,7 +1,8 @@
+pub(super) mod guide;
 use super::*;
 use crate::panels::{
     color,
-    paneset_tokens::{dark, light, radius},
+    paneset_tokens::{dark, light, paper, radius},
 };
 
 pub(super) fn draw(
@@ -25,26 +26,13 @@ pub(super) fn draw(
     } else {
         local(frame.view.toolbar.bounds)
     };
-    let hint = if replacement.is_some() {
-        replacement_hint(p, shortcuts, &frame.modifier_label)
-    } else {
-        drag_hint(
-            p.ctx,
-            p.bounds_dip,
-            shortcuts,
-            &frame.modifier_label,
-            frame.hit_zone.is_some(),
-        )
-    }
-    .filter(|(_, rect)| rect.y >= dock.bottom() + dim::SPACE_8);
-    let footer = hint.as_ref().map(|(_, r)| *r).unwrap_or_default();
     let zones = replacement.map_or(&frame.view.zones, |r| &r.members);
     for (index, &zone) in zones.iter().enumerate() {
         let rect = local(zone).inset_all(dim::DRAG_ZONE_INSET);
         if rect.is_empty() {
             continue;
         }
-        let label = label_area(rect, dock, footer);
+        let label = label_area(rect, dock, DipRect::default());
         if let Some(choice) = replacement {
             if index == choice.index {
                 replace(p, pal, frame, rect, label, dock);
@@ -68,23 +56,36 @@ pub(super) fn draw(
             continue;
         }
         let hit = frame.hit_zone == Some(index);
-        let corner = radius::RADIUS_PANEL as f32;
+        let corner = radius::RADIUS_CONTROL as f32;
         if hit {
-            p.fill_rounded_rect(rect, corner, pal.accent.with_alpha(0.18));
+            p.fill_rounded_rect(rect, corner, pal.accent.with_alpha(0.14));
             p.stroke_rounded_rect(rect, corner, 2., pal.accent);
         } else {
             p.fill_rounded_rect(rect, corner, pal.hud_bg_solid.with_alpha(0.32));
-            p.stroke_rounded_rect_dashed(
-                rect,
-                corner,
-                p.one_px(),
-                pal.ink_secondary.with_alpha(0.60),
-            );
+            p.stroke_rounded_rect(rect, corner, p.one_px(), pal.hud_bg_solid.with_alpha(0.88));
         }
         let Some(area) = label else { continue };
         let title = drag_zone_label(frame.active_template, index);
+        let style = if hit {
+            TextStyle::BodySemiBold
+        } else {
+            TextStyle::SmallMedium
+        };
         let details = hit && area.h >= dim::DRAG_LABEL_HEIGHT && area.w >= 126.;
-        let w = area.w.min(if details { 156. } else { 84. });
+        let desired = if details {
+            156.
+        } else {
+            p.ctx
+                .measure_text_width(title, style, dim::DRAG_LABEL_WIDTH)
+                .ceil()
+                + 24.
+        };
+        let w = area.w.min(desired);
+        let title = if w < desired && !details {
+            title.split_once(" · ").map_or(title, |(name, _)| name)
+        } else {
+            title
+        };
         let h = if details { area.h } else { area.h.min(30.) };
         let note = DipRect::new(
             area.x + (area.w - w) * 0.5,
@@ -110,19 +111,14 @@ pub(super) fn draw(
         p.draw_text(
             title,
             caption,
-            if hit {
-                TextStyle::BodySemiBold
-            } else {
-                TextStyle::SmallMedium
-            },
+            style,
             pal.ink_primary,
             TextAlign::Center,
             true,
         );
     }
     if !dock.is_empty() {
-        p.fill_rounded_rect(dock, radius::RADIUS_PANEL as f32, pal.hud_bg_solid);
-        p.stroke_rounded_rect(dock, radius::RADIUS_PANEL as f32, p.one_px(), pal.border);
+        guide::toolbar(p, pal, dock, frame, shortcuts, replacement.is_some());
         for slot in &frame.view.toolbar.slots {
             let r = local(slot.rect);
             let selected = replacement.is_none() && slot.template == frame.active_template;
@@ -134,10 +130,11 @@ pub(super) fn draw(
             if selected {
                 p.fill_rounded_rect(r, radius::RADIUS_TILE as f32, pal.primary);
             }
+            let glyph_width = (r.w - 2. * dim::DRAG_ICON_INSET).clamp(18., 40.);
             let glyph = DipRect::new(
-                r.x + dim::DRAG_ICON_INSET,
+                r.x + (r.w - glyph_width) * 0.5,
                 r.y + dim::DRAG_ICON_TOP,
-                r.w - 2. * dim::DRAG_ICON_INSET,
+                glyph_width,
                 dim::DRAG_ICON_HEIGHT,
             );
             p.draw_drag_template_glyph(glyph, slot.template, ink);
@@ -163,37 +160,6 @@ pub(super) fn draw(
             );
         }
     }
-    if let Some((text, pill)) = hint {
-        p.fill_rounded_rect(pill, radius::RADIUS_TRAY as f32, pal.hud_bg_solid);
-        p.stroke_rounded_rect(pill, radius::RADIUS_TRAY as f32, p.one_px(), pal.border);
-        p.draw_text(
-            &text,
-            pill.inset(dim::DRAG_HINT_INSET, 0.),
-            TextStyle::SmallMedium,
-            pal.ink_primary,
-            TextAlign::Center,
-            true,
-        );
-    }
-}
-
-fn replacement_hint(
-    p: &FramePainter<'_>,
-    shortcuts: TemplateShortcuts,
-    modifier: &str,
-) -> Option<(String, DipRect)> {
-    let switch = match shortcuts {
-        TemplateShortcuts::DigitsAndWheel => "1–6 或滚轮切换为分区投放",
-        TemplateShortcuts::Wheel => "滚轮切换为分区投放",
-        TemplateShortcuts::Hover => "划过模板切换为分区投放",
-    };
-    let fit = |s| fit_hint(p.ctx, p.bounds_dip, s);
-    fit(format!(
-        "原窗口将回到排布前的位置  ·  {switch}  ·  松开 {modifier} 继续移动  ·  Esc 取消"
-    ))
-    .or_else(|| fit(format!("原窗口归位  ·  {switch}  ·  Esc 取消")))
-    .or_else(|| fit("原窗口归位  ·  Esc 取消".into()))
-    .or_else(|| fit("Esc 取消".into()))
 }
 
 fn replace(
@@ -204,7 +170,7 @@ fn replace(
     label: Option<DipRect>,
     dock: DipRect,
 ) {
-    let fill = color(pal.mode, light::TARGET, dark::TARGET);
+    let fill = color(pal.mode, light::TARGET, dark::TARGET, paper::TARGET);
     p.fill_rounded_rect(rect, radius::RADIUS_PANEL as f32, fill);
     p.stroke_rounded_rect(rect, radius::RADIUS_PANEL as f32, 2., pal.accent);
     let Some(area) = label else {

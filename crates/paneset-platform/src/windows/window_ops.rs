@@ -333,6 +333,22 @@ pub fn apply_batch(ops: &[WindowOp]) -> Vec<WindowOpResult> {
             }
         }
 
+        if ops.len() == 1 {
+            let actual = visible_bounds(hwnd);
+            let maximized = unsafe { IsZoomed(hwnd) != 0 };
+            // 贴靠窗口的还原位置可能与可见边框不同，仅在恢复最大化时校验还原位置。
+            let normal_matches = !op.restore_maximized
+                || op.normal_bounds.is_none()
+                || normal_placement_bounds(hwnd) == op.normal_bounds;
+            let matches = actual == Some(op.target_bounds)
+                && maximized == op.restore_maximized
+                && normal_matches;
+            if ok && !matches {
+                ok = false;
+                err_msg = "窗口位置、大小或显示状态与目标不符。".into();
+            }
+        }
+
         results.push(WindowOpResult {
             window_id: op.window_id,
             success: ok,

@@ -7,7 +7,7 @@ pub mod joint {
 
 use crate::theme::{Palette, Rgba, ThemeMode};
 pub use joint::Relation;
-use paneset_tokens::{dark, light};
+use paneset_tokens::{dark, light, paper};
 
 pub(crate) mod corner {
     use super::paneset_tokens::radius::*;
@@ -20,28 +20,36 @@ pub(crate) mod corner {
     pub const WIDE: f32 = RADIUS_WIDE as f32;
 }
 
-pub const fn color(mode: ThemeMode, day: u32, night: u32) -> Rgba {
+pub const fn color(mode: ThemeMode, day: u32, night: u32, warm: u32) -> Rgba {
     let value = match mode {
         ThemeMode::Dark => night,
         ThemeMode::Light => day,
+        ThemeMode::Paper => warm,
     };
     Rgba::from_hex(value >> 8, (value & 255) as f32 / 255.)
 }
 
 pub const fn settings_canvas(pal: &Palette) -> Rgba {
-    color(pal.mode, light::SETTINGS_CANVAS, dark::SETTINGS_CANVAS).with_alpha(pal.rail_bg.a)
+    color(
+        pal.mode,
+        light::SETTINGS_CANVAS,
+        dark::SETTINGS_CANVAS,
+        paper::SETTINGS_CANVAS,
+    )
+    .with_alpha(pal.rail_bg.a)
 }
 
 pub const fn for_mode(mode: ThemeMode) -> Palette {
     macro_rules! token {
         ($id:ident) => {
-            color(mode, light::$id, dark::$id)
+            color(mode, light::$id, dark::$id, paper::$id)
         };
     }
     let mut p = match mode {
         ThemeMode::Dark => Palette::obsidian(),
-        ThemeMode::Light => Palette::alabaster(),
+        ThemeMode::Light | ThemeMode::Paper => Palette::alabaster(),
     };
+    p.mode = mode;
     p.hud_bg_translucent = token!(GLASS);
     p.hud_bg_solid = token!(SURFACE);
     p.rail_bg = token!(WORKSPACE);
@@ -73,7 +81,7 @@ pub const fn for_mode(mode: ThemeMode) -> Palette {
     p.crimson_soft = token!(ALERT_SOFT);
     p.crimson_ring = token!(ALERT);
     p.kbd_bg = token!(HINT_BG);
-    p.kbd_border = token!(RULE);
+    p.kbd_border = token!(HAIRLINE);
     p.kbd_ink = token!(HINT_FG);
     p.scrollbar_thumb = token!(EDGE);
     p

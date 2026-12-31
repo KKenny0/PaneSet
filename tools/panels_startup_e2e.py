@@ -80,7 +80,12 @@ def launch(exe, env):
         except Exception:
             win32process.TerminateProcess(process, 1)
             raise
-        yield job, process, pid
+        try:
+            yield job, process, pid
+        finally:
+            if counts(job)[1]:
+                win32job.TerminateJobObject(job, 1)
+                wait(lambda: counts(job)[1] == 0)
 
 
 def counts(job):
@@ -153,7 +158,7 @@ def check_files(folder, version):
 def check_profile(temp):
     assert not (temp / "PaneSet").exists()
     assert not (temp / "PaneSet-Paper-Preview").exists()
-    settings = list(temp.rglob("*settings.json*"))
+    settings = list(temp.rglob("*settings*.json*"))
     assert not settings, settings
 
 
@@ -289,6 +294,38 @@ def check_tamper(exe, env, version, temp):
     print("等长篡改后显示预览版错误框，启动器返回 1，未创建子进程")
 
 
+def check_previous_settings(exe, env, temp):
+    from panels_keyboard import click, reveal, saved, settings_tab
+
+    root = temp / "migration"
+    folder = root / "PaneSet-Panels-Preview"
+    folder.mkdir(parents=True)
+    old = folder / "settings.json"
+    target = folder / "settings-v2.json"
+    data = b'{"drag_modifier":"ctrl-shift","gap_px":16}'
+    old.write_bytes(data)
+    isolated = dict(env, LOCALAPPDATA=str(root), APPDATA=str(root))
+    for paper in (True, False):
+        with launch(exe, isolated) as (job, launcher, _):
+            expect_exit(launcher, 0)
+            host = wait(lambda: gui.FindWindow(HOST, None))
+            pid = owner(host)
+            hide_hud(locate(pid, HUD), pid)
+            assert target.exists() != paper
+            send(host, pid, wc.WM_APP + 0x54)
+            panel = locate(pid, "PaneSetSettingsWindow")
+            wait(lambda: gui.IsWindowVisible(panel))
+            _, top, right, bottom = settings_tab(panel, 4)
+            click(panel, right - 16, reveal(panel, top, bottom, 364))
+            wait(target.exists)
+            saved(target, paper_white=paper, gap_px=16, drag_modifier="ctrl-shift")
+            assert old.read_bytes() == data
+            gui.PostMessage(host, wc.WM_APP + 0x52, 0, 0)
+            wait(lambda: counts(job)[1] == 0)
+    assert old.read_bytes() == data
+    print("继承上版设置，纸白开关重启后保持，旧配置字节不变")
+
+
 def check(folder, temp):
     check_desktop()
     exe = folder / "PaneSet-Preview.exe"
@@ -317,6 +354,7 @@ def check(folder, temp):
                 check_alternate = held and available
             version = start_and_reopen(exe, env, temp, samples, check_alternate)
         check_tamper(exe, env, version, temp)
+        check_previous_settings(exe, env, temp)
     finally:
         for hwnd in reversed(samples):
             if gui.IsWindow(hwnd) and owner(hwnd) == os.getpid():

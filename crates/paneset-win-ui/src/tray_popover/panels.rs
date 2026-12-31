@@ -150,6 +150,19 @@ pub(super) fn paint_popover(
         let row = DipRect::new(action.x + 8., y, action.w - 16., h);
         y += h;
         let selected = state.hovered == Some(target);
+        if matches!(target, TrayArrangeScreen | TrayUndoLatest)
+            && !selected
+            && state.hovered != Some(ACTIONS[idx - 1].1)
+        {
+            p.draw_line(
+                row.x + 10.,
+                row.y,
+                row.right() - 10.,
+                row.y,
+                p.one_px(),
+                pal.divider,
+            );
+        }
         if selected {
             p.fill_rounded_rect(row, corner::CONTROL, pal.accent_soft);
         }
@@ -274,7 +287,7 @@ pub(super) fn paint_popover(
         44.,
     );
     p.draw_text(
-        "最近排布",
+        "恢复窗口",
         title,
         TextStyle::BodySemiBold,
         pal.ink_primary,
@@ -282,7 +295,7 @@ pub(super) fn paint_popover(
         true,
     );
     p.draw_text(
-        &format!("{} 步", state.snapshots.len()),
+        &format!("{} 条记录", state.snapshots.len()),
         title,
         TextStyle::Caption,
         pal.ink_secondary,
@@ -300,6 +313,8 @@ pub(super) fn paint_popover(
             true,
         );
     }
+    let titles =
+        crate::d2d::titles::Titles::new(state.snapshots.iter().map(|s| ("", s.label.as_str())));
     for (idx, snap) in state.snapshots.iter().enumerate() {
         let row = DipRect::new(
             history.x + 8.,
@@ -324,16 +339,10 @@ pub(super) fn paint_popover(
                 pal.divider,
             );
         }
-        let (left, restore) = row.inset(10., 5.).split_right(56., 6.);
+        let (left, restore) = row.inset(10., 5.).split_right(80., 6.);
         let (label, detail) = left.split_top(23., 0.);
         p.draw_text(
-            &crate::d2d::titles::Titles::new(std::iter::once(("", snap.label.as_str()))).label(
-                p.ctx,
-                0,
-                &snap.label,
-                TextStyle::SmallMedium,
-                label.w,
-            ),
+            &titles.label(p.ctx, idx, &snap.label, TextStyle::SmallMedium, label.w),
             label,
             TextStyle::SmallMedium,
             pal.ink_primary,
@@ -341,12 +350,7 @@ pub(super) fn paint_popover(
             true,
         );
         p.draw_text(
-            &format!(
-                "回退 {} 步 · {} 窗 · #{}",
-                idx + 1,
-                snap.window_count,
-                snap.id
-            ),
+            &format!("{} 个窗口 · 记录 #{}", snap.window_count, snap.id),
             detail,
             TextStyle::Caption,
             pal.ink_secondary,
@@ -360,7 +364,7 @@ pub(super) fn paint_popover(
             if selected { pal.primary } else { pal.inset },
         );
         p.draw_text(
-            "恢复",
+            &format!("回退 {} 步", idx + 1),
             restore,
             TextStyle::SmallMedium,
             if selected {
@@ -407,8 +411,17 @@ pub(super) fn paint_popover(
     }
 }
 
+pub(super) fn cancel_press(hwnd: HWND, inner: &mut PopoverInner) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
+    if inner.pressed.take().is_some() && unsafe { GetCapture() } == hwnd {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
+}
+
 pub(super) fn key(hwnd: HWND, inner: &mut PopoverInner, vk: u16) {
-    if vk == 0x0d {
+    if matches!(vk, 0x0d | 0x20) {
         if let Some(target) = inner.state.hovered {
             activate(hwnd, inner, target);
         }
@@ -437,17 +450,46 @@ pub(super) fn key(hwnd: HWND, inner: &mut PopoverInner, vk: u16) {
     let pos = rows
         .iter()
         .position(|(target, _, _)| Some(*target) == state.hovered);
+    let footer = n - FOOTER.len();
+    let previous = (pos.unwrap_or(0) + n - 1) % n;
     let idx = match vk {
         0x24 => 0,
         0x23 => n - 1,
-        0x26 => (pos.unwrap_or(0) + n - 1) % n,
+        0x26 => previous,
+        0x09 if unsafe {
+            GetKeyState(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0 as i32)
+        } < 0 =>
+        {
+            previous
+        }
+        0x25 | 0x27 => {
+            let Some(i) = pos.filter(|&i| i >= footer) else {
+                return;
+            };
+            let delta = if vk == 0x25 { FOOTER.len() - 1 } else { 1 };
+            footer + (i - footer + delta) % FOOTER.len()
+        }
+        0x21 | 0x22 => {
+            let i = pos.unwrap_or(0).min(footer - 1);
+            let page = visible.max(ENTRY_H);
+            if vk == 0x21 {
+                (0..i)
+                    .rev()
+                    .find(|&j| rows[i].1 - rows[j].1 >= page)
+                    .unwrap_or(0)
+            } else {
+                (i + 1..footer)
+                    .find(|&j| rows[j].1 - rows[i].1 >= page)
+                    .unwrap_or(footer - 1)
+            }
+        }
         _ => pos.map_or(0, |i| (i + 1) % n),
     };
     let (target, top, h) = rows[idx];
     let max_scroll = (compute_popover_height(state, quick) - surface.bounds_dip().h).max(0.);
     if idx == 0 {
         inner.scroll = 0.;
-    } else if idx >= n - 3 {
+    } else if idx >= footer {
         inner.scroll = max_scroll;
     } else {
         inner.scroll = inner.scroll.min(top).max(top + h - visible).min(max_scroll);

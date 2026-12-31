@@ -269,7 +269,7 @@ fn vk_label(vk: u32) -> String {
         0xDC => "\\".into(),
         0xC0 => "`".into(),
         0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
-        0x70..=0x7B => format!("F{}", vk - 0x6F),
+        0x70..=0x87 => format!("F{}", vk - 0x6F),
         other => format!("VK_{other:02X}"),
     }
 }
@@ -399,6 +399,8 @@ impl HotkeyConfig {
 pub struct AppSettings {
     pub version: u32,
     pub theme: ThemePreference,
+    #[cfg(feature = "panels-preview")]
+    pub paper_white: bool,
     pub transparency: Option<u8>,
     pub gap_px: i32,
     pub default_layout: ArrangementKind,
@@ -414,12 +416,14 @@ impl Default for AppSettings {
         Self {
             version: 1,
             theme: ThemePreference::System,
+            #[cfg(feature = "panels-preview")]
+            paper_white: false,
             transparency: None,
             gap_px: DEFAULT_GAP,
             default_layout: ArrangementKind::Automatic,
             drag_enabled: true,
             drag_modifier: if cfg!(feature = "panels-preview") {
-                DragModifier::CtrlShift
+                DragModifier::Alt
             } else {
                 DragModifier::Shift
             },
@@ -572,6 +576,15 @@ impl SettingsFile {
 }
 
 impl AppSettings {
+    pub fn resolved_theme(&self, system: ThemeMode) -> ThemeMode {
+        let resolved = self.theme.resolve(system);
+        #[cfg(feature = "panels-preview")]
+        if self.paper_white && resolved == ThemeMode::Light {
+            return ThemeMode::Paper;
+        }
+        resolved
+    }
+
     pub fn sanitize(&mut self) -> Option<String> {
         self.transparency = self
             .transparency
@@ -749,12 +762,26 @@ pub(crate) fn preview_directory() -> PathBuf {
         })
 }
 
+#[cfg(all(windows, feature = "panels-preview"))]
+pub(crate) fn preview_settings_source(target: &Path, explicit: bool) -> PathBuf {
+    if !explicit && matches!(target.try_exists(), Ok(false)) {
+        let previous = target.with_file_name("settings.json");
+        if !matches!(previous.try_exists(), Ok(false)) {
+            return previous;
+        }
+    }
+    target.to_owned()
+}
+
 pub fn default_settings_path() -> PathBuf {
     if let Some(override_path) = std::env::var_os("PANESET_SETTINGS_PATH") {
         return PathBuf::from(override_path);
     }
     #[cfg(windows)]
     {
+        if cfg!(feature = "panels-preview") {
+            return preview_directory().join("settings-v2.json");
+        }
         if cfg!(feature = "paper-preview") {
             return preview_directory().join("settings.json");
         }
@@ -877,6 +904,44 @@ pub mod startup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "panels-preview"))]
+    #[test]
+    fn preview_reads_previous_preferences_without_overwriting_them() {
+        let dir = std::env::temp_dir().join(format!("paneset-profiles-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("settings.json");
+        let target = dir.join("settings-v2.json");
+        let bytes = br#"{"drag_modifier":"ctrl-shift","gap_px":16}"#;
+        fs::write(&old, bytes).unwrap();
+        assert!(matches!(target.try_exists(), Ok(false)));
+        assert_eq!(preview_settings_source(&target, true), target);
+        let (defaults, _) = AppSettings::load_or_default(&target);
+        assert_eq!(defaults.drag_modifier, DragModifier::Alt);
+        let path = preview_settings_source(&target, false);
+        assert_eq!(path, old);
+        let (mut settings, warn) = AppSettings::load_or_default(&path);
+        assert_eq!(warn, None);
+        assert_eq!(settings.gap_px, 16);
+        assert_eq!(settings.drag_modifier, DragModifier::CtrlShift);
+        assert!(!settings.paper_white);
+        settings.paper_white = true;
+        settings.drag_modifier = DragModifier::AltWin;
+        settings.save_atomic(&target).unwrap();
+        assert_eq!(preview_settings_source(&target, false), target);
+        let (loaded, warn) = AppSettings::load_or_default(&target);
+        assert_eq!(warn, None);
+        assert_eq!(loaded, settings);
+        assert_eq!(loaded.resolved_theme(ThemeMode::Light), ThemeMode::Paper);
+        assert_eq!(loaded.resolved_theme(ThemeMode::Dark), ThemeMode::Dark);
+        fs::write(&target, "{").unwrap();
+        let (broken, warn) = AppSettings::load_or_default(&preview_settings_source(&target, false));
+        assert!(warn.is_some() && !broken.drag_enabled);
+        assert_eq!(fs::read(&old).unwrap(), bytes);
+        fs::remove_file(&old).unwrap();
+        fs::remove_file(&target).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
 
     #[test]
     fn settings_json_roundtrip_and_corrupt_fallback() {

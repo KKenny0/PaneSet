@@ -361,6 +361,8 @@
         "removed"
       ],
       "actions": [
+        "ToggleOrder",
+        "PreviewWindow",
         "RotateSelected",
         "MoveSelected",
         "RemoveSelected"

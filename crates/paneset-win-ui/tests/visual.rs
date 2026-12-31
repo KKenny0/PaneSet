@@ -1,7 +1,4 @@
 #[cfg(all(windows, feature = "panels-preview"))]
-#[path = "visual/compact.rs"]
-mod compact;
-#[cfg(all(windows, feature = "panels-preview"))]
 #[path = "visual/panel_pixels.rs"]
 mod panel_pixels;
 #[cfg(feature = "panels-preview")]
@@ -175,7 +172,25 @@ fn capture(hwnd: HWND, name: &str) {
         GetWindowRect(hwnd, &mut r).unwrap();
         let (width, height) = (r.right - r.left, r.bottom - r.top);
         assert!(width > 0 && height > 0 && IsWindowVisible(hwnd).as_bool());
-        let Some(folder) = std::env::var_os("PANESET_CAPTURE_DIR") else {
+        #[cfg(feature = "panels-preview")]
+        if name.starts_with("hud_")
+            && let Some(dir) = std::env::var_os("PANESET_HUD_FRAMES")
+        {
+            let path = std::path::PathBuf::from(dir).join(format!("{name}_{width}x{height}.bgra"));
+            let frame = std::fs::read(&path).unwrap_or_else(|e| panic!("{} {e}", path.display()));
+            assert_eq!(frame.len(), (width * height * 4) as usize);
+            panel_pixels::record(name, &frame, width, height);
+        }
+        let folder = std::env::var_os("PANESET_CAPTURE_DIR");
+        #[cfg(feature = "panels-preview")]
+        let folder = folder.or_else(|| {
+            if name.starts_with("hud_") || name.starts_with("group_") {
+                None
+            } else {
+                std::env::var_os("PANESET_PRINT_DIR")
+            }
+        });
+        let Some(folder) = folder else {
             return;
         };
         let info = BITMAPINFO {
@@ -292,11 +307,7 @@ fn capture(hwnd: HWND, name: &str) {
         )
         .unwrap();
         #[cfg(feature = "panels-preview")]
-        if name.starts_with("hud_compact_") {
-            compact::pixels(name, &pixels, width, height);
-        } else {
-            panel_pixels::record(name, &pixels, width, height);
-        }
+        panel_pixels::record(name, &pixels, width, height);
     }
 }
 
@@ -665,9 +676,9 @@ fn windows_review() {
     };
     #[cfg(feature = "panels-preview")]
     let (short_hud, tall_hud, badge) = (
-        Rect::new(313, 265, 1294, 590),
+        Rect::new(483, 217, 953, 686),
         Rect::new(313, 160, 1294, 800),
-        (292, 103),
+        (302, 103),
     );
     #[cfg(not(feature = "panels-preview"))]
     let (short_hud, tall_hud, badge) = (
@@ -767,10 +778,12 @@ fn windows_review() {
             assert!(read.as_bool());
             assert_eq!(candidate.dwStyle, CFS_CANDIDATEPOS);
             let pt = candidate.ptCurrentPos;
-            assert!(
-                (100..600).contains(&pt.x) && (40..90).contains(&pt.y),
-                "{pt:?}"
-            );
+            let field = if cfg!(feature = "panels-preview") {
+                671..915
+            } else {
+                100..600
+            };
+            assert!(field.contains(&pt.x) && (40..90).contains(&pt.y), "{pt:?}");
             for vk in [VK_RETURN, VK_ESCAPE] {
                 keyboard::press(hwnd, 0, vk);
                 assert!(hud.is_visible() && actions.borrow().is_empty());
@@ -783,13 +796,25 @@ fn windows_review() {
         capture(hud.hwnd(), &format!("hud_reordered_{suffix}"));
         #[cfg(feature = "panels-preview")]
         {
-            click(hud.hwnd(), 1137, 297);
-            click(hud.hwnd(), 1224, 360);
+            click(hud.hwnd(), 207, 578);
+            capture(hud.hwnd(), &format!("hud_sidebar_{suffix}"));
+            click(hud.hwnd(), 861, 303);
+            click(hud.hwnd(), 739, 238);
+            click(hud.hwnd(), 277, 578);
+            click(hud.hwnd(), 502, 578);
+            click(hud.hwnd(), 738, 578);
             capture(hud.hwnd(), &format!("hud_linked_{suffix}"));
             assert!(matches!(
                 actions.borrow_mut().pop_front(),
                 Some(HudAction::SetDefaultLiveGroup(true))
             ));
+            keyboard::press(
+                hud.hwnd(),
+                paneset_win_ui::settings::MOD_ALT_BIT,
+                windows::Win32::UI::Input::KeyboardAndMouse::VK_O,
+            );
+            capture(hud.hwnd(), &format!("hud_sidebar_linked_{suffix}"));
+            click(hud.hwnd(), 739, 238);
         }
         unsafe { DestroyWindow(backing).unwrap() };
         keyboard::press(hud.hwnd(), 0, VK_RETURN);
@@ -880,7 +905,7 @@ fn windows_review() {
             #[cfg(feature = "panels-preview")]
             {
                 expected_scroll =
-                    (expected_scroll + if sign < 0 { 56. } else { -56. }).clamp(0., 1510.);
+                    (expected_scroll + if sign < 0 { 56. } else { -56. }).clamp(0., 920.);
                 assert_eq!(hud.scroll_position(), Some(expected_scroll), "frame {i}");
             }
             #[cfg(not(feature = "panels-preview"))]
@@ -1068,7 +1093,21 @@ fn windows_review() {
         wheel(120);
         finish_scroll(&hud);
         assert_eq!(hud.scroll_position(), Some(112.));
+        #[cfg(feature = "panels-preview")]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{VK_Q, VK_Z};
+            keyboard::press(hud.hwnd(), 0, VK_Q);
+            keyboard::press(hud.hwnd(), paneset_win_ui::settings::MOD_CTRL_BIT, VK_Z);
+            assert_eq!(hud.scroll_position(), Some(112.));
+        }
         capture(hud.hwnd(), &format!("hud_scroll_{suffix}"));
+        #[cfg(feature = "panels-preview")]
+        {
+            click(hud.hwnd(), 207, 692);
+            capture(hud.hwnd(), &format!("hud_sidebar_scroll_{suffix}"));
+            click(hud.hwnd(), 1020, 286);
+            assert_eq!(hud.scroll_position(), Some(112.));
+        }
         wheel(-120);
         hud.hide();
         assert_eq!(hud.scroll_position(), None);
@@ -1110,7 +1149,18 @@ fn windows_review() {
         wheel(120);
         finish_scroll(&hud);
         assert_eq!(hud.scroll_position(), Some(0.));
+        #[cfg(feature = "panels-preview")]
+        keyboard::press(
+            hud.hwnd(),
+            0,
+            windows::Win32::UI::Input::KeyboardAndMouse::VK_UP,
+        );
         capture(hud.hwnd(), &format!("hud_ten_{suffix}"));
+        #[cfg(feature = "panels-preview")]
+        {
+            click(hud.hwnd(), 207, 692);
+            capture(hud.hwnd(), &format!("hud_sidebar_ten_{suffix}"));
+        }
         hud.hide();
         unsafe {
             DestroyWindow(backing).unwrap();
@@ -1149,7 +1199,7 @@ fn windows_review() {
             assert_eq!(hud.active_thumbnail_count(), 0, "{situation}");
             if situation != "empty" {
                 #[cfg(feature = "panels-preview")]
-                click(hud.hwnd(), 468, 358);
+                click(hud.hwnd(), 476, 359);
                 #[cfg(not(feature = "panels-preview"))]
                 click(hud.hwnd(), 440, 499);
                 pump(240);
@@ -1163,7 +1213,7 @@ fn windows_review() {
         keyboard::check(&hud, &windows, &display, &actions);
         #[cfg(feature = "panels-preview")]
         {
-            compact::check(&hud, &windows, &display, &actions, suffix);
+            keyboard::compact(&hud, &windows, &display, &actions, suffix);
             let mut stage = Surface1State::new(
                 vec![display.clone()],
                 windows[..6].to_vec(),
@@ -1183,7 +1233,7 @@ fn windows_review() {
             hud.show(stage, Instant::now());
             finish_scroll(&hud);
             capture(hud.hwnd(), &format!("hud_stage_{suffix}"));
-            click(hud.hwnd(), 1200, 606);
+            click(hud.hwnd(), 871, 706);
             assert!(
                 matches!(actions.borrow_mut().pop_front(), Some(HudAction::Stage(Command::StageEnter{allow}))
                 if allow==[windows[0].identity.id,windows[1].identity.id])
@@ -1200,15 +1250,17 @@ fn windows_review() {
         }
         click(settings.hwnd(), 90, 189);
         #[cfg(feature = "panels-preview")]
-        assert_eq!(
-            settings.current_settings().drag_modifier.label(),
-            "Ctrl+Shift"
-        );
-        #[cfg(feature = "panels-preview")]
         {
-            click(settings.hwnd(), 630, 378);
-            assert_eq!(settings.current_settings().drag_modifier.label(), "Shift");
+            assert_eq!(settings.current_settings().drag_modifier.label(), "Alt");
+            for x in [630, 690, 750] {
+                click(settings.hwnd(), x, 378);
+            }
+            assert_eq!(
+                settings.current_settings().drag_modifier.label(),
+                "Ctrl+Shift"
+            );
         }
+        #[cfg(not(feature = "panels-preview"))]
         click(settings.hwnd(), 630, 378);
         click(settings.hwnd(), 690, 378);
         click(settings.hwnd(), 750, 378);
@@ -1274,10 +1326,7 @@ fn windows_review() {
         click(settings.hwnd(), 90, 189);
         click(settings.hwnd(), 750, 620);
         #[cfg(feature = "panels-preview")]
-        assert_eq!(
-            settings.current_settings().drag_modifier.label(),
-            "Ctrl+Shift"
-        );
+        assert_eq!(settings.current_settings().drag_modifier.label(), "Alt");
         #[cfg(not(feature = "panels-preview"))]
         assert_eq!(settings.current_settings().drag_modifier.label(), "Shift");
         for y in [95, 143, 281, 189, 235] {

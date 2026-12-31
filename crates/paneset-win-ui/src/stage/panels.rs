@@ -2,7 +2,7 @@ use super::*;
 use crate::panels::corner;
 use crate::panels::{
     Relation, color,
-    paneset_tokens::{dark, light},
+    paneset_tokens::{dark, light, paper},
 };
 use crate::state::NoticeSeverity;
 
@@ -32,6 +32,15 @@ fn button(
             p.stroke_rounded_rect(rect.inset_all(1.), corner::CONTROL, 1.5, ink);
         }
     }
+    if matches!(target, Some(HitTarget::StageSelect(_))) {
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        let dx = if label == "‹" { -2. } else { 2. };
+        for dy in [-4., 4.] {
+            p.draw_line_round(cx - dx, cy + dy, cx + dx, cy, 1.5, ink);
+        }
+        return;
+    }
     p.draw_text(
         label,
         rect,
@@ -54,7 +63,9 @@ pub(crate) fn entry(
     let (hint, start) = row.split_right(140., 12.);
     if hint.w >= 106. {
         p.draw_text(
-            if hint.w >= 168. {
+            if hint.w >= 276. {
+                "将隐藏其他窗口，仅共享「PaneSet 演示输出」"
+            } else if hint.w >= 168. {
                 "隐藏其他窗口，仅共享输出"
             } else {
                 "将隐藏其他窗口"
@@ -130,24 +141,20 @@ fn paint_summary(
     let active = state.stage_output_active;
     let (phase, color) = if pending {
         ("待恢复", pal.crimson)
-    } else if !status.blocked.is_empty() {
-        (
-            if active {
-                "输出风险"
-            } else {
-                "保护失败"
-            },
-            pal.crimson,
-        )
     } else if active && state.stage_output_paused {
         ("已暂停", pal.amber)
     } else if active {
         (
             "正在输出",
-            color(pal.mode, light::STAGE_LIVE, dark::STAGE_LIVE),
+            color(
+                pal.mode,
+                light::STAGE_LIVE,
+                dark::STAGE_LIVE,
+                paper::STAGE_LIVE,
+            ),
         )
     } else {
-        ("演示中", pal.ink_primary)
+        ("未输出", pal.ink_secondary)
     };
     let (line, detail) = summary
         .inset(if compact { 6. } else { 10. }, 4.)
@@ -156,8 +163,15 @@ fn paint_summary(
     p.fill_capsule(DipRect::new(dot.x, dot.y + 7., 6., 6.), color);
     let count = if pending {
         format!("剩余 {} 窗", status.hidden.len())
+    } else if !status.blocked.is_empty() {
+        format!("未保护 {} 窗", status.blocked.len())
     } else {
-        format!("已授权 {} 窗", status.allowed.len())
+        format!("已放行 {} 窗", status.allowed.len())
+    };
+    let count_ink = if status.blocked.is_empty() {
+        pal.ink_secondary
+    } else {
+        pal.crimson
     };
     let (phase_rect, count_rect) = text.split_left(58., 6.);
     p.draw_text(
@@ -173,7 +187,7 @@ fn paint_summary(
             &count,
             count_rect,
             TextStyle::Small,
-            pal.ink_secondary,
+            count_ink,
             TextAlign::Left,
             true,
         );
@@ -182,14 +196,20 @@ fn paint_summary(
         count.as_str()
     } else if pending {
         "停止共享后重试恢复"
+    } else if !status.blocked.is_empty() {
+        "请暂停共享并检查桌面"
     } else {
-        "仅共享「PaneSet 演示输出」"
+        SHARE_TARGET
     };
     p.draw_text(
         detail_text,
         detail,
         TextStyle::Caption,
-        pal.ink_secondary,
+        if compact || pending || !status.blocked.is_empty() {
+            count_ink
+        } else {
+            pal.accent_strong
+        },
         TextAlign::Left,
         true,
     );
@@ -238,13 +258,11 @@ fn paint_actions(
         },
         6.,
     );
-    let output_label = match (active, compact) {
-        (true, true) if output.w >= 44. => "关输出",
-        (true, true) => "关闭",
-        (true, false) => "关闭输出",
-        (false, true) if output.w >= 44. => "开输出",
-        (false, true) => "输出",
-        (false, false) => "打开输出",
+    let output_label = match (active, output.w >= 58.) {
+        (true, true) => "关闭输出",
+        (true, false) => "关闭",
+        (false, true) => "打开输出",
+        (false, false) => "打开",
     };
     let exit_label = match (pending, compact) {
         (true, true) => "重试",
@@ -295,7 +313,11 @@ fn paint_picker(
     let count = status.hidden.len();
     if pending || count == 0 {
         let message = if pending {
-            "部分窗口尚未恢复，请重试恢复"
+            if compact {
+                "请先停止共享，再重试恢复窗口"
+            } else {
+                "部分窗口尚未恢复，请重试恢复"
+            }
         } else {
             "当前没有隐藏窗口"
         };
@@ -351,9 +373,68 @@ fn paint_picker(
             hits,
             state,
             release,
-            "放行",
+            if compact { "放行" } else { "放行窗口" },
             index.map(|i| HitTarget::ReleaseStage(status.hidden[i])),
         );
+    }
+}
+
+const SHARE_TARGET: &str = "仅共享「PaneSet 演示输出」";
+
+fn guidance(
+    state: &Surface1State,
+    status: &StageStatus,
+    compact: bool,
+) -> (String, NoticeSeverity) {
+    use NoticeSeverity::*;
+    if !status.blocked.is_empty() {
+        return (
+            format!("{} 个窗口未能保护，请暂停共享", status.blocked.len()),
+            Error,
+        );
+    }
+    if let Some(notice) = &state.notice
+        && notice.severity != Info
+    {
+        return (notice.text.clone(), Error);
+    }
+    if status.phase == StagePhase::RecoveryPending {
+        return ("请先停止共享，再恢复窗口".into(), Warning);
+    }
+    let paused = state.stage_output_active && state.stage_output_paused;
+    if !state.stage_capture_excluded {
+        let message = if compact {
+            format!("控制栏可能被录制  {SHARE_TARGET}")
+        } else if paused {
+            "输出已暂停，画面全黑。控制栏可能被录制，已隐藏窗口标题".into()
+        } else {
+            "控制栏可能被录制，已隐藏窗口标题。请勿共享桌面".into()
+        };
+        return (message, Warning);
+    }
+    if status.allowed.is_empty() {
+        return ("暂无可输出的窗口，请先放行窗口".into(), Warning);
+    }
+    if paused {
+        return (
+            if compact {
+                format!("暂停时黑屏，{SHARE_TARGET}")
+            } else {
+                "输出已暂停，画面全黑。继续前将重新核验放行窗口".into()
+            },
+            Warning,
+        );
+    }
+    if compact {
+        return (format!("{SHARE_TARGET}，勿共享桌面"), Info);
+    }
+    if state.stage_output_active {
+        ("请勿共享整个桌面，以免显示其他窗口和通知".into(), Warning)
+    } else {
+        (
+            "先打开输出，再在会议软件中选择该窗口。请勿共享桌面".into(),
+            Warning,
+        )
     }
 }
 
@@ -365,69 +446,28 @@ fn paint_notice(
     state: &Surface1State,
     status: &StageStatus,
 ) {
-    let pending = status.phase == StagePhase::RecoveryPending;
-    let active = state.stage_output_active;
-    let (message, ink, bg) = if !status.blocked.is_empty() {
-        (
-            format!(
-                "{} 个窗口未能保护，请暂停共享并检查桌面",
-                status.blocked.len()
-            ),
-            pal.crimson,
-            pal.crimson_soft,
-        )
-    } else if let Some(notice) = &state.notice
-        && notice.severity != NoticeSeverity::Info
-    {
-        (notice.text.clone(), pal.crimson, pal.crimson_soft)
-    } else if pending {
-        ("请先停止共享，再恢复窗口".into(), pal.amber, pal.amber_soft)
-    } else if !state.stage_capture_excluded {
-        (
-            if compact {
-                "标题已隐藏，仅共享「PaneSet 演示输出」"
-            } else if active && state.stage_output_paused {
-                "输出已暂停，画面全黑。控制栏可能被录制，已隐藏窗口标题"
-            } else {
-                "控制栏可能被录制，已隐藏窗口标题"
-            }
-            .into(),
-            pal.amber,
-            pal.amber_soft,
-        )
-    } else if status.allowed.is_empty() {
-        (
-            "暂无授权窗口，请先放行窗口".into(),
-            pal.amber,
-            pal.amber_soft,
-        )
-    } else if compact {
-        (
-            "仅共享「PaneSet 演示输出」，勿共享桌面".into(),
-            pal.amber,
-            pal.amber_soft,
-        )
-    } else if active && state.stage_output_paused {
-        (
-            "输出已暂停，画面全黑。继续前将重新核验授权窗口。".into(),
-            pal.amber,
-            pal.amber_soft,
-        )
-    } else if active {
-        (
-            "仅输出已授权窗口。共享整个桌面可能显示弹窗和通知。".into(),
-            pal.amber,
-            pal.amber_soft,
-        )
-    } else {
-        (
-            "仅输出已授权窗口。请先打开输出，勿共享整个桌面。".into(),
-            pal.amber,
-            pal.amber_soft,
-        )
+    let (message, severity) = guidance(state, status, compact);
+    let (ink, bg) = match severity {
+        NoticeSeverity::Error => (pal.crimson, pal.crimson_soft),
+        NoticeSeverity::Warning => (pal.amber, pal.amber_soft),
+        NoticeSeverity::Info => (pal.accent_strong, pal.accent_soft),
     };
     p.fill_rounded_rect(footer, corner::CONTROL, bg);
-    let (warning, text) = footer.inset(10., 0.).split_left(14., 6.);
+    let row = footer.inset(if compact { 6. } else { 10. }, 0.);
+    if severity == NoticeSeverity::Info
+        || p.measure_text_width(&message, TextStyle::Caption, 1024.) > row.w - 20.
+    {
+        p.draw_text(
+            &message,
+            row,
+            TextStyle::Caption,
+            ink,
+            TextAlign::Center,
+            true,
+        );
+        return;
+    }
+    let (warning, text) = row.split_left(14., 6.);
     let x = warning.x + 7.;
     let y = warning.y + warning.h * 0.5;
     p.draw_line_round(x - 6.5, y + 5., x, y - 6., 1., ink);
@@ -443,4 +483,48 @@ fn paint_notice(
         TextAlign::Left,
         true,
     );
+}
+
+#[cfg(test)]
+#[test]
+fn stage_guidance_fits_the_narrow_control_bar_and_prioritizes_risks() {
+    use paneset_protocol::ArrangementKind;
+    let ctx = crate::d2d::GraphicsContext::warp().unwrap();
+    let mut state =
+        Surface1State::new(vec![], vec![], None, None, vec![], ArrangementKind::Columns);
+    let mut status = StageStatus {
+        phase: StagePhase::Active,
+        allowed: vec![WindowId(11)],
+        hidden: vec![],
+        sources: vec![],
+        blocked: vec![],
+    };
+    for active in [false, true] {
+        for excluded in [false, true] {
+            for paused in [false, true] {
+                if paused && !active {
+                    continue;
+                }
+                state.stage_output_active = active;
+                state.stage_capture_excluded = excluded;
+                state.stage_output_paused = paused;
+                let (message, _) = guidance(&state, &status, true);
+                assert!(message.contains("仅共享「PaneSet 演示输出」"));
+                assert!(
+                    ctx.measure_text_width(&message, TextStyle::Caption, 1024.) <= 260.,
+                    "{message}"
+                );
+                if !excluded {
+                    assert!(message.contains("可能被录制"));
+                }
+            }
+        }
+    }
+    status.blocked.push(WindowId(22));
+    let (risk, severity) = guidance(&state, &status, true);
+    assert_eq!(severity, NoticeSeverity::Error);
+    assert!(risk.contains("暂停共享"));
+    status.blocked.clear();
+    status.phase = StagePhase::RecoveryPending;
+    assert!(guidance(&state, &status, false).0.contains("停止共享"));
 }

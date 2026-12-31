@@ -169,10 +169,10 @@ impl HostApp {
         } else {
             String::new()
         };
-        self.undo_toast.show(
+        self.undo_toast.show_notice(
             crate::d2d::rect_to_protocol(info.rcWork),
             dx,
-            notice.text.clone(),
+            notice,
             shortcut,
         );
     }

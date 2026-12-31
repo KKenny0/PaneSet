@@ -7,6 +7,19 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 
 impl FramePainter<'_> {
+    pub(crate) fn panel_layer(&self, fill: Rgba, paint: impl FnOnce()) {
+        if fill.a >= 1. {
+            paint();
+            return;
+        }
+        // 相邻面板和连接处共用一次透明度，避免窗口底色在重叠处加深。
+        use windows::Win32::Graphics::Direct2D::D2D1_PRIMITIVE_BLEND_COPY;
+        let blend = unsafe { self.dc.GetPrimitiveBlend() };
+        unsafe { self.dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY) };
+        paint();
+        unsafe { self.dc.SetPrimitiveBlend(blend) };
+    }
+
     pub fn panel_joint(&self, first: DipRect, second: DipRect, relation: Relation, color: Rgba) {
         self.panel_joint_at(first, second, relation, color, 0.);
     }
@@ -184,7 +197,7 @@ impl FramePainter<'_> {
     pub fn panel_scene(&self, rect: DipRect, mode: crate::theme::ThemeMode) {
         use crate::panels::{
             color,
-            paneset_tokens::{dark, light},
+            paneset_tokens::{dark, light, paper},
         };
         if rect.is_empty() {
             return;
@@ -196,7 +209,12 @@ impl FramePainter<'_> {
         self.fill_rounded_rect(
             rect,
             corner::CONTROL,
-            color(mode, light::PREVIEW_CLOUD, dark::PREVIEW_CLOUD),
+            color(
+                mode,
+                light::PREVIEW_CLOUD,
+                dark::PREVIEW_CLOUD,
+                paper::PREVIEW_CLOUD,
+            ),
         );
     }
 

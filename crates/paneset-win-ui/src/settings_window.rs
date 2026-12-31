@@ -38,11 +38,19 @@ mod panels;
 use crate::settings::{
     AppSettings, DragModifier, HotkeyCombo, HotkeySlot, ThemePreference, is_modifier_vk,
 };
-use crate::state::{HitMap, HitTarget, HotkeyConflict, SettingsTab};
+#[cfg(not(feature = "panels-preview"))]
+use crate::state::{HitMap, HitTarget as SettingsAction};
+use crate::state::{HitTarget, HotkeyConflict, SettingsTab};
+#[cfg(feature = "panels-preview")]
+mod interaction;
 use crate::theme::{BackdropKind, Palette, ThemeMode};
+#[cfg(feature = "panels-preview")]
+use interaction::{HitMap, Practice, SettingsAction};
 
 pub const SETTINGS_WINDOW_CLASS: windows::core::PCWSTR = w!("PaneSetSettingsWindow");
 pub const WM_APP_SETTINGS_CHANGED: u32 = 0x8000 + 0x45;
+#[cfg(feature = "panels-preview")]
+const WM_MOUSELEAVE: u32 = 0x02a3;
 
 const SETTINGS_W_DIP: f32 = 880.0;
 const SETTINGS_H_DIP: f32 = 660.0;
@@ -67,7 +75,11 @@ struct SettingsInner {
     os_conflicts: Vec<HotkeyConflict>,
     recording_slot: Option<HotkeySlot>,
     inline_feedback: Option<String>,
-    hovered: Option<HitTarget>,
+    hovered: Option<SettingsAction>,
+    #[cfg(feature = "panels-preview")]
+    focus: Option<SettingsAction>,
+    #[cfg(feature = "panels-preview")]
+    practice: Practice,
     hit_map: HitMap,
     #[cfg(feature = "panels-preview")]
     scroll: f32,
@@ -137,6 +149,10 @@ impl SettingsWindow {
             recording_slot: None,
             inline_feedback: None,
             hovered: None,
+            #[cfg(feature = "panels-preview")]
+            focus: None,
+            #[cfg(feature = "panels-preview")]
+            practice: Practice::Off,
             hit_map: HitMap::default(),
             #[cfg(feature = "panels-preview")]
             scroll: 0.,
@@ -167,6 +183,8 @@ impl SettingsWindow {
         inner.tab = tab;
         #[cfg(feature = "panels-preview")]
         {
+            inner.focus = None;
+            inner.practice = Practice::Off;
             inner.scroll = 0.;
             inner.hovered = None;
         }
@@ -253,6 +271,8 @@ impl SettingsWindow {
             let mut inner = self.inner.borrow_mut();
             #[cfg(feature = "panels-preview")]
             {
+                inner.focus = None;
+                inner.practice = Practice::Off;
                 inner.scroll = 0.;
                 inner.hovered = None;
             }
@@ -309,6 +329,13 @@ fn hide_settings_inner(hwnd: HWND, inner: &mut SettingsInner) {
         return;
     }
     inner.visible = false;
+    #[cfg(feature = "panels-preview")]
+    if inner.practice.dragging() {
+        inner.practice = Practice::Off;
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
     if inner.preview.take().is_some() {
         unsafe {
             let _ = ReleaseCapture();
@@ -363,7 +390,11 @@ struct SettingsView<'a> {
     os_conflicts: &'a [HotkeyConflict],
     recording_slot: Option<HotkeySlot>,
     inline_feedback: Option<&'a str>,
-    hovered: Option<HitTarget>,
+    hovered: Option<SettingsAction>,
+    #[cfg(feature = "panels-preview")]
+    focus: Option<SettingsAction>,
+    #[cfg(feature = "panels-preview")]
+    practice: Practice,
 }
 
 fn render_settings(_hwnd: HWND, inner: &mut SettingsInner) {
@@ -382,6 +413,10 @@ fn render_settings(_hwnd: HWND, inner: &mut SettingsInner) {
         recording_slot: inner.recording_slot,
         inline_feedback: inner.inline_feedback.as_deref(),
         hovered: inner.hovered,
+        #[cfg(feature = "panels-preview")]
+        focus: inner.focus,
+        #[cfg(feature = "panels-preview")]
+        practice: inner.practice,
     };
     let hit_map = &mut inner.hit_map;
     hit_map.clear();
@@ -398,6 +433,7 @@ fn render_settings(_hwnd: HWND, inner: &mut SettingsInner) {
             inner.limit = panels::paint(p, &palette, backdrop, &view, hit_map, inner.scroll);
             inner.scroll = inner.scroll.min(inner.limit);
         }
+        #[cfg(not(feature = "panels-preview"))]
         hit_map.feedback(p, view.hovered, &palette);
     });
 }
@@ -1291,6 +1327,10 @@ fn request_replacement(
 ) -> bool {
     if let Some(existing) = inner.settings.hotkeys.duplicate_conflict(slot, combo) {
         inner.recording_slot = Some(slot);
+        #[cfg(feature = "panels-preview")]
+        {
+            inner.focus = Some(HitTarget::SettingsRecordHotkey(slot).into());
+        }
         inner.inline_feedback = Some(format!(
             "{} 已被「{}」占用，请换一个组合键",
             combo.format_label(),
@@ -1302,7 +1342,17 @@ fn request_replacement(
     false
 }
 
-fn try_capture_key(hwnd: HWND, inner: &mut SettingsInner, vk: u32) -> bool {
+fn modifiers() -> u32 {
+    let down = |key: u16| unsafe { GetKeyState(key as i32) < 0 };
+    crate::settings::modifier_bits(
+        down(VK_CONTROL.0),
+        down(VK_MENU.0),
+        down(VK_SHIFT.0),
+        down(VK_LWIN.0) || down(VK_RWIN.0),
+    )
+}
+
+fn try_capture_key(hwnd: HWND, inner: &mut SettingsInner, vk: u32, mods: u32) -> bool {
     let Some(slot) = inner.recording_slot else {
         return false;
     };
@@ -1315,13 +1365,8 @@ fn try_capture_key(hwnd: HWND, inner: &mut SettingsInner, vk: u32) -> bool {
     if is_modifier_vk(vk) {
         return true;
     }
-    let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
-    let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
-    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-    let win = unsafe { GetKeyState(VK_LWIN.0 as i32) } < 0
-        || unsafe { GetKeyState(VK_RWIN.0 as i32) } < 0;
-
-    let Some(combo) = HotkeyCombo::from_capture(ctrl, alt, shift, win, vk) else {
+    let combo = HotkeyCombo::new(mods, vk);
+    if !combo.is_valid() {
         inner.inline_feedback = Some(
             if vk == 0x7b {
                 "F12 为系统保留键，请换一个按键"
@@ -1425,6 +1470,7 @@ unsafe extern "system" fn settings_wnd_proc(
             if let Ok(mut inner) = cell.try_borrow_mut()
                 && inner.visible
                 && inner.preview.is_none()
+                && !inner.practice.dragging()
             {
                 panels::scroll(hwnd, &mut inner, -((wparam.0 >> 16) as i16 as f32) * 0.45);
             }
@@ -1449,6 +1495,15 @@ unsafe extern "system" fn settings_wnd_proc(
                 false
             };
             LRESULT(if is_caption { HTCAPTION } else { HTCLIENT } as isize)
+        }
+        #[cfg(feature = "panels-preview")]
+        WM_MOUSELEAVE => {
+            if let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.hovered.take().is_some()
+            {
+                render_settings(hwnd, &mut inner);
+            }
+            LRESULT(0)
         }
         WM_NCMOUSEMOVE => {
             if let Ok(mut inner) = cell.try_borrow_mut()
@@ -1496,7 +1551,20 @@ unsafe extern "system" fn settings_wnd_proc(
                     }
                     return LRESULT(0);
                 }
-                if try_capture_key(hwnd, &mut inner, vk) {
+                #[cfg(feature = "panels-preview")]
+                if !inner.visible
+                    || interaction::keydown(
+                        hwnd,
+                        &mut inner,
+                        vk,
+                        lparam.0 & (1 << 30) != 0,
+                        modifiers(),
+                    )
+                {
+                    return LRESULT(0);
+                }
+                #[cfg(not(feature = "panels-preview"))]
+                if try_capture_key(hwnd, &mut inner, vk, modifiers()) {
                     return LRESULT(0);
                 }
                 #[cfg(feature = "panels-preview")]
@@ -1510,6 +1578,7 @@ unsafe extern "system" fn settings_wnd_proc(
                     panels::scroll(hwnd, &mut inner, delta);
                     return LRESULT(0);
                 }
+                #[cfg(not(feature = "panels-preview"))]
                 if msg == WM_KEYDOWN && vk == VK_ESCAPE.0 as u32 {
                     hide_settings_inner(hwnd, &mut inner);
                     return LRESULT(0);
@@ -1543,6 +1612,21 @@ unsafe extern "system" fn settings_wnd_proc(
                 let hit = inner
                     .hit_map
                     .hit_test(scale.to_dip(x_px), scale.to_dip(y_px));
+                #[cfg(feature = "panels-preview")]
+                if hit.is_some() && inner.hovered.is_none() {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+                    };
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        ..Default::default()
+                    };
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut track);
+                    }
+                }
                 if hit != inner.hovered {
                     inner.hovered = hit;
                     render_settings(hwnd, &mut inner);
@@ -1557,7 +1641,25 @@ unsafe extern "system" fn settings_wnd_proc(
                 let scale = DpiScale::from_dpi(inner.dpi);
                 let x = scale.to_dip(lparam.0 as i16 as f32);
                 let y = scale.to_dip((lparam.0 >> 16) as i16 as f32);
-                if inner.hit_map.hit_test(x, y) == Some(HitTarget::SettingsTransparency) {
+                #[cfg(feature = "panels-preview")]
+                if matches!(inner.hit_map.hit_test(x, y), Some(SettingsAction::Zone(_))) {
+                    inner.practice = Practice::Dragging;
+                    inner.inline_feedback = None;
+                    render_settings(hwnd, &mut inner);
+                    drop(inner);
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
+                    return LRESULT(0);
+                }
+                let slider = HitTarget::SettingsTransparency;
+                #[cfg(feature = "panels-preview")]
+                let slider = SettingsAction::Control(slider);
+                if inner.hit_map.hit_test(x, y) == Some(slider) {
+                    #[cfg(feature = "panels-preview")]
+                    {
+                        inner.focus = None;
+                    }
                     inner.preview = slider_value(&inner, x);
                     inner.inline_feedback = None;
                     render_settings(hwnd, &mut inner);
@@ -1572,10 +1674,15 @@ unsafe extern "system" fn settings_wnd_proc(
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
-            if let Ok(mut inner) = cell.try_borrow_mut()
-                && inner.preview.take().is_some()
-            {
-                render_settings(hwnd, &mut inner);
+            if let Ok(mut inner) = cell.try_borrow_mut() {
+                #[cfg(feature = "panels-preview")]
+                if inner.practice.dragging() {
+                    inner.practice = Practice::Ready;
+                    render_settings(hwnd, &mut inner);
+                }
+                if inner.preview.take().is_some() {
+                    render_settings(hwnd, &mut inner);
+                }
             }
             LRESULT(0)
         }
@@ -1601,11 +1708,24 @@ unsafe extern "system" fn settings_wnd_proc(
                 let hit = inner
                     .hit_map
                     .hit_test(scale.to_dip(x_px), scale.to_dip(y_px));
+                #[cfg(feature = "panels-preview")]
+                if inner.practice.dragging() {
+                    interaction::drop_sample(hwnd, &mut inner, hit, modifiers());
+                    drop(inner);
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    return LRESULT(0);
+                }
                 if let Some(target) = hit {
+                    #[cfg(feature = "panels-preview")]
+                    interaction::activate(hwnd, &mut inner, target, false);
+                    #[cfg(not(feature = "panels-preview"))]
                     handle_settings_click(hwnd, &mut inner, target);
                 }
                 #[cfg(feature = "panels-preview")]
                 if hit.is_none() && inner.recording_slot.take().is_some() {
+                    inner.focus = None;
                     inner.inline_feedback = None;
                     render_settings(hwnd, &mut inner);
                 }
@@ -1618,7 +1738,9 @@ unsafe extern "system" fn settings_wnd_proc(
 
 fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarget) {
     #[cfg(feature = "panels-preview")]
-    if !matches!(target, HitTarget::SettingsRecordHotkey(_)) {
+    if matches!(target, HitTarget::SettingsRecordHotkey(_)) {
+        inner.practice = Practice::Off;
+    } else {
         inner.recording_slot = None;
     }
     let mut changed = false;
@@ -1627,6 +1749,7 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
             inner.tab = tab;
             #[cfg(feature = "panels-preview")]
             {
+                inner.practice = Practice::Off;
                 inner.scroll = 0.;
                 inner.hovered = None;
             }
@@ -1791,6 +1914,10 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
                 }
                 SettingsTab::Appearance => {
                     inner.settings.theme = defaults.theme;
+                    #[cfg(feature = "panels-preview")]
+                    {
+                        inner.settings.paper_white = defaults.paper_white;
+                    }
                     inner.settings.transparency = defaults.transparency
                 }
                 SettingsTab::Diagnostics => return,

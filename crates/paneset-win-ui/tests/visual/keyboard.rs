@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "panels-preview")]
+use paneset_win_ui::settings::MOD_WIN_BIT as WIN;
 use paneset_win_ui::settings::{MOD_ALT_BIT as ALT, MOD_CTRL_BIT as CTRL, MOD_SHIFT_BIT as SHIFT};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
@@ -18,7 +20,13 @@ fn key_down(hwnd: HWND, mods: u32, key: VIRTUAL_KEY, repeat: bool) {
     let mut old = ThreadKeys([0; 256]);
     unsafe { GetKeyboardState(&mut old.0) }.unwrap();
     let mut pressed = [0; 256];
-    for (bit, vk) in [(ALT, VK_MENU), (CTRL, VK_CONTROL), (SHIFT, VK_SHIFT)] {
+    for (bit, vk) in [
+        (ALT, VK_MENU),
+        (CTRL, VK_CONTROL),
+        (SHIFT, VK_SHIFT),
+        #[cfg(feature = "panels-preview")]
+        (WIN, VK_LWIN),
+    ] {
         if mods & bit != 0 {
             pressed[vk.0 as usize] = 128;
         }
@@ -161,6 +169,11 @@ pub(super) fn check(
     press(hwnd, ALT, VK_L);
     press(hwnd, ALT, VK_M);
     press(hwnd, ALT, VK_2);
+    #[cfg(feature = "panels-preview")]
+    {
+        press(hwnd, 0, VK_RETURN);
+        untouched();
+    }
     commit(&[id(0), id(1), id(2)], ArrangementKind::MainAndOthers, 2);
 
     let mut view = state(6);
@@ -224,14 +237,23 @@ pub(super) fn check(
             Some(112.),
             "Space 不应返回离屏的旧候选"
         );
-        commit(&[id(0), id(3)], ArrangementKind::Automatic, 1);
+        let first = if cfg!(feature = "panels-preview") {
+            4
+        } else {
+            3
+        };
+        commit(&[id(0), id(first)], ArrangementKind::Automatic, 1);
 
         show(state(30));
         scroll();
         press(hwnd, 0, VK_Q);
         press(hwnd, 0, VK_W);
         press(hwnd, ALT, VK_1);
-        commit(&[id(0), id(3), id(4)], ArrangementKind::Columns, 1);
+        commit(
+            &[id(0), id(first), id(first + 1)],
+            ArrangementKind::Columns,
+            1,
+        );
 
         show(state(6));
         let mut refreshed = windows[..7].to_vec();
@@ -260,6 +282,36 @@ pub(super) fn check(
         press(hwnd, ALT, VK_L);
         press(hwnd, 0, VK_W);
         commit(&[id(0), id(2), id(1)], ArrangementKind::Automatic, 1);
+    }
+    #[cfg(feature = "panels-preview")]
+    {
+        for _ in 0..2 {
+            show(state(6));
+            press(hwnd, 0, VK_W);
+            for extra in [CTRL, SHIFT, WIN] {
+                for key in [VK_O, VK_S, VK_UP, VK_G, VK_3, VK_RETURN] {
+                    press(hwnd, ALT | extra, key);
+                    untouched();
+                }
+            }
+            press(hwnd, ALT, VK_O);
+            key_down(hwnd, ALT, VK_O, true);
+            click(hwnd, 861, 303);
+            press(hwnd, ALT, VK_O);
+            click(hwnd, 450, 578);
+            commit(&[id(1), id(0)], ArrangementKind::Columns, 1);
+            assert!(actions.borrow().is_empty());
+        }
+        show(state(6));
+        press(hwnd, CTRL, VK_F);
+        text(hwnd, "浏览器");
+        press(hwnd, 0, VK_RETURN);
+        untouched();
+        press(hwnd, 0, VK_ESCAPE);
+        press(hwnd, 0, VK_W);
+        press(hwnd, 0, VK_TAB);
+        press(hwnd, SHIFT, VK_TAB);
+        commit(&[id(0), id(1)], ArrangementKind::Automatic, 1);
     }
     show(state(6));
     press(hwnd, CTRL, VK_F);
@@ -315,5 +367,114 @@ fn check_registration(hwnd: HWND) {
         manager.rebind(&config);
         assert_eq!(manager.registered_count(), 5);
         assert!(manager.conflicts().is_empty());
+    }
+}
+
+#[cfg(feature = "panels-preview")]
+pub(super) fn compact(
+    hud: &OverviewHud,
+    windows: &[WindowInfo],
+    display: &DisplayArea,
+    actions: &RefCell<VecDeque<HudAction>>,
+    suffix: &str,
+) {
+    let hwnd = hud.hwnd();
+    for (width, height, key, x, y) in [(608, 304, VK_Q, 287, 198), (736, 348, VK_W, 342, 242)] {
+        let work = Rect::new(320, 220, width + 32, height + 16);
+        let mut state = Surface1State::new(
+            vec![DisplayArea {
+                bounds: work,
+                work_area: work,
+                ..display.clone()
+            }],
+            windows[..2].to_vec(),
+            None,
+            Some(display.id),
+            vec![],
+            ArrangementKind::Automatic,
+        );
+        state.stage = Some(StageStatus {
+            phase: StagePhase::Idle,
+            sources: vec![],
+            allowed: vec![],
+            hidden: vec![],
+            blocked: vec![],
+        });
+        let first = usize::from(key == VK_Q);
+        state.toggle_candidate(first);
+        assert!(actions.borrow().is_empty());
+        hud.show(state, Instant::now());
+        finish_scroll(hud);
+        pump(100);
+        assert!(hud.is_visible());
+        press(hwnd, 0, key);
+        click(hwnd, x, y);
+        capture(hwnd, &format!("hud_compact_{width}_{suffix}"));
+        assert!(actions.borrow().is_empty());
+        press(hwnd, 0, VK_RETURN);
+        assert!(
+            !hud.is_visible(),
+            "compact {width} {suffix} {key:?} actions {:?}",
+            actions.borrow()
+        );
+        let expected = [windows[first].identity.id, windows[1 - first].identity.id];
+        let action = actions.borrow_mut().pop_front();
+        assert!(
+            matches!(&action, Some(HudAction::CommitArrange {
+            window_ids, kind: ArrangementKind::Columns, ..
+        }) if window_ids == &expected),
+            "{action:?}"
+        );
+    }
+
+    for width in [480, 608, 736] {
+        let work = Rect::new(320, 220, width + 32, 320);
+        let mut view = Surface1State::new(
+            vec![DisplayArea {
+                bounds: work,
+                work_area: work,
+                ..display.clone()
+            }],
+            windows.to_vec(),
+            Some(windows[0].identity.id),
+            None,
+            vec![],
+            ArrangementKind::Columns,
+        );
+        view.stage = Some(StageStatus {
+            phase: StagePhase::Idle,
+            sources: vec![],
+            allowed: vec![],
+            hidden: vec![],
+            blocked: vec![],
+        });
+        hud.show(view, Instant::now());
+        finish_scroll(hud);
+        assert_eq!(hud.scroll_position(), Some(0.));
+        let cols = if width == 736 { 3 } else { 2 };
+        for i in 1..=2 {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_MOUSEWHEEL,
+                    Some(WPARAM(((-120i16) as u16 as usize) << 16)),
+                    Some(LPARAM(0)),
+                );
+            }
+            finish_scroll(hud);
+            assert_eq!(hud.scroll_position(), Some(128. * i as f32));
+        }
+        press(hwnd, 0, VK_W);
+        press(hwnd, ALT, VK_O);
+        press(hwnd, ALT, VK_UP);
+        press(hwnd, ALT, VK_O);
+        press(hwnd, 0, VK_RETURN);
+        assert!(!hud.is_visible(), "窄屏 {width} 未确认排布");
+        let action = actions.borrow_mut().pop_front();
+        assert!(
+            matches!(&action, Some(HudAction::CommitArrange{window_ids,kind:ArrangementKind::Columns,..}) if window_ids==&[windows[2*cols+1].identity.id,windows[0].identity.id]),
+            "{width} {action:?}"
+        );
+        assert!(actions.borrow().is_empty());
     }
 }

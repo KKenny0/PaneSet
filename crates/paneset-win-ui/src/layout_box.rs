@@ -260,6 +260,15 @@ pub fn anchor_popover(
     )
 }
 
+#[cfg(feature = "panels-preview")]
+pub(crate) fn drag_guide_height(work: Rect, scale: DpiScale) -> f32 {
+    if scale.to_dip(work.height as f32) < 370. {
+        32.
+    } else {
+        42.
+    }
+}
+
 pub fn compute_drag_toolbar(work_area: Rect, scale: DpiScale) -> DragToolbar {
     let order = ZoneTemplateCatalog::ORDER;
     let pad_x = scale.to_px_i32(controls::DRAG_DOCK_PADDING_X);
@@ -268,7 +277,12 @@ pub fn compute_drag_toolbar(work_area: Rect, scale: DpiScale) -> DragToolbar {
     let available = work_area.width - 2 * pad_x;
     let width = |columns| (available + gap) / columns - gap;
     let full = order.len() as i32;
-    let cols = if width(full) >= scale.to_px_i32(controls::SIZE_64) {
+    let min_width = if cfg!(feature = "panels-preview") {
+        54.
+    } else {
+        controls::SIZE_64
+    };
+    let cols = if width(full) >= scale.to_px_i32(min_width) {
         full
     } else {
         full / 2
@@ -278,6 +292,12 @@ pub fn compute_drag_toolbar(work_area: Rect, scale: DpiScale) -> DragToolbar {
     let slot_h = scale.to_px_i32(controls::DRAG_TEMPLATE_HEIGHT);
     let total_w = cols * (slot_w + gap) - gap;
     let total_h = rows * (slot_h + gap) - gap;
+    #[cfg(feature = "panels-preview")]
+    let total_h = total_h
+        + scale.to_px_i32(
+            drag_guide_height(work_area, scale)
+                + crate::panels::paneset_tokens::shape::JOINT_TIGHT as f32,
+        );
     let x = work_area.x + (work_area.width - total_w) / 2;
     let y = work_area.y + scale.to_px_i32(controls::DRAG_TEMPLATE_TOP);
     if slot_w <= 0 || y as i64 + i64::from(total_h + pad_y) > work_area.bottom() {

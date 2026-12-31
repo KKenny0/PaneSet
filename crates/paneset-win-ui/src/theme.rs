@@ -3,6 +3,8 @@ pub const MAX_TRANSPARENCY: u8 = 40;
 pub enum ThemeMode {
     Dark,
     Light,
+    #[cfg(feature = "panels-preview")]
+    Paper,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,7 +234,7 @@ impl Palette {
             BackdropKind::Win11Acrylic => self.hud_bg_translucent.with_alpha(0.80),
             BackdropKind::Win10DComp => match self.mode {
                 ThemeMode::Dark => self.hud_bg_translucent.with_alpha(0.94),
-                ThemeMode::Light => self.hud_bg_translucent.with_alpha(0.96),
+                _ => self.hud_bg_translucent.with_alpha(0.96),
             },
         }
     }

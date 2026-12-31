@@ -1,0 +1,520 @@
+.outside {
+  color: var(--accent);
+  flex: none;
+  font-size: 12px;
+}
+.touchTemplates {
+  display: none;
+}
+#view {
+  flex: 1 0 auto;
+  min-width: 0;
+}
+#handle {
+  touch-action: none;
+}
+.phone {
+  width: min(390px, 100vw - 20px);
+}
+.refPair.tail .apart button {
+  min-height: 44px;
+  color: var(--accent);
+}
+@media (hover: none), (max-width: 760px) {
+  .order .line:not(:hover):not(:focus-within) .reorder {
+    position: static;
+    pointer-events: auto;
+    width: auto;
+    opacity: 1;
+  }
+  .order .line {
+    gap: 5px;
+    min-height: 42px;
+  }
+  .line .iconBtn {
+    height: 36px;
+    width: 32px;
+  }
+  .order .winList {
+    max-height: 132px;
+  }
+  .floatingTools:not(:hover):not(:focus-within) button {
+    position: static;
+    clip-path: none;
+  }
+  .floatingTools:not(:hover):not(:focus-within) {
+    opacity: 1;
+  }
+  .refPair {
+    padding: 18px;
+  }
+  .refPair.first {
+    height: clamp(138px, 24svh, 200px);
+  }
+  .refPair.second {
+    height: clamp(112px, 20svh, 170px);
+  }
+  .refPair.tail {
+    height: auto;
+    gap: 6px;
+    padding-bottom: 12px;
+  }
+  .refPair.tail .apart {
+    flex-wrap: wrap;
+  }
+}
+@media (min-width: 761px) and (max-height: 720px) {
+  .settings:is(.variant0, .variant1) .prefFrame {
+    min-height: 0;
+  }
+  .settings:is(.variant0, .variant1) .navigation {
+    padding-block: 16px;
+  }
+  .settings:is(.variant0, .variant1) .navigation .brand {
+    margin-bottom: 18px;
+  }
+  .settings .prefTop {
+    height: 45px;
+  }
+  .settings .prefHead {
+    min-height: 34px;
+    padding-top: 0;
+  }
+  .settings .fields .settingRow {
+    min-height: 38px;
+  }
+  .settings .hints {
+    min-height: 36px;
+    padding-block: 3px;
+  }
+  .settings .prefFoot {
+    min-height: 44px;
+    padding-block: 4px;
+  }
+  .settings .prefBottom {
+    padding-block: 5px;
+  }
+}
+@media (min-width: 761px) and (max-width: 910px) {
+  .variant0 .keytips {
+    padding-inline: 12px;
+    gap: 14px;
+    min-height: 43px;
+    height: auto;
+  }
+  .variant0 .tips {
+    flex-wrap: wrap;
+    gap: 5px 9px;
+    padding-block: 6px;
+  }
+  .variant0 .keytips .iconBtn {
+    margin-left: 0;
+  }
+}
+@media (max-width: 760px) {
+  #tools {
+    padding: 8px 6px;
+    gap: 6px;
+  }
+  #tools nav button,
+  #tools a {
+    min-height: 40px;
+  }
+  #tools .palette {
+    gap: 18px;
+    padding-inline: 6px;
+  }
+  #tools .palette button {
+    width: 24px;
+    height: 24px;
+  }
+  #tools .segment button,
+  #guide .segment button {
+    height: 35px;
+  }
+  #view {
+    padding: 6px 8px;
+  }
+  #guide {
+    padding: 10px;
+    gap: 8px;
+  }
+  #guide span {
+    text-align: center;
+  }
+  #guide .dragActions button,
+  #guide .touchTemplates button {
+    min-height: 40px;
+    font-size: 13px;
+  }
+  #guide .touchTemplates {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    width: 100%;
+    max-width: 400px;
+  }
+  .touchTemplates button {
+    background: var(--paper);
+  }
+  #guide .touchTemplates button.on {
+    background: var(--accent);
+    color: var(--paper);
+  }
+  #product:is(.overview, .settings, .system, .linked) {
+    width: calc(100vw - 20px);
+    min-width: 0;
+  }
+  .oFrame {
+    display: flex;
+    flex-direction: column;
+  }
+  .overview .entry {
+    padding: 12px;
+    height: auto;
+  }
+  .overview .titlebar {
+    gap: 3px;
+    min-height: 0;
+  }
+  .titlebar .brand {
+    gap: 4px;
+    margin: 0;
+  }
+  .titlebar .logo {
+    width: 19px;
+    height: 19px;
+  }
+  .titlebar h1 {
+    font-size: 15px;
+  }
+  .titlebar button {
+    font-size: 12px;
+    gap: 2px;
+    padding-inline: 2px;
+  }
+  .titlebar .input {
+    width: 100%;
+    margin-top: 6px;
+  }
+  .titlebar input {
+    font-size: 16px;
+  }
+  .overview .tiles {
+    height: clamp(204px, 36svh, 355px);
+    flex: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .blank {
+    min-height: 180px;
+  }
+  .winLabel {
+    margin-top: 5px;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .token,
+  .thumb .orderNo {
+    top: 4px;
+  }
+  .token {
+    left: 4px;
+  }
+  .thumb .orderNo {
+    right: 4px;
+  }
+  .traybar {
+    padding: 10px 13px;
+    flex-wrap: wrap;
+    gap: 7px;
+    height: auto;
+    justify-content: space-between;
+  }
+  .traybar .spacer {
+    display: none;
+  }
+  .traybar .iconBtn {
+    margin: 0;
+    width: 38px;
+    height: 40px;
+  }
+  .traybar .layoutChoices {
+    width: 100%;
+  }
+  .traybar .miniToggle,
+  .traybar .target {
+    min-height: 32px;
+  }
+  .traybar .primary {
+    padding-inline: 10px;
+  }
+  .keytips,
+  .variant1 .keytips {
+    padding: 6px 12px;
+    height: auto;
+    gap: 14px;
+  }
+  .tips {
+    white-space: normal;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .tips .shortcut:not(:first-child) {
+    display: none;
+  }
+  .keytips .iconBtn {
+    margin: 0;
+  }
+  .overview .applied {
+    height: 55svh;
+  }
+  .overview .toast {
+    white-space: normal;
+    width: max-content;
+    max-width: 98%;
+    padding-inline: 12px;
+    font-size: 12px;
+  }
+  #product.settings .prefFrame {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+  }
+  #product.settings .navigation {
+    padding: 8px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-radius: 17px 17px 0 0;
+  }
+  .navigation .brand,
+  .navigation .spacer,
+  .navBtn.on:after {
+    display: none;
+  }
+  #product.settings .navBtn {
+    padding: 0;
+    justify-content: center;
+    font-size: 12px;
+    gap: 3px;
+    min-height: 38px;
+  }
+  .settings .navBtn .icon {
+    display: none;
+  }
+  #product.settings .prefBody {
+    --left: 14px;
+    --right: 14px;
+  }
+  .settings .prefTop {
+    height: 50px;
+  }
+  .prefTop .iconBtn {
+    margin: 0;
+  }
+  .prefHead {
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 0;
+    min-height: 38px;
+  }
+  .settingRow {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .settingRow .act .icon {
+    display: none;
+  }
+  .settingRow .act span:first-child {
+    font-size: 13px;
+  }
+  .recordBtn {
+    min-width: 0;
+  }
+  .settingRow .combo {
+    gap: 2px;
+    flex-wrap: wrap;
+  }
+  .settingRow .combo kbd {
+    font-size: 11px;
+    padding-inline: 4px;
+    min-width: 18px;
+  }
+  .settings .hints,
+  .settings .conflict,
+  .settings .undoAdvice,
+  .settings .dragControls,
+  .settings .prefFoot {
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-block: 7px;
+  }
+  .settings .keyhint {
+    flex: 1 1 180px;
+  }
+  .settings .prefFoot button {
+    font-size: 12px;
+    gap: 3px;
+    padding: 6px 0;
+    min-height: 40px;
+  }
+  .modKeys button,
+  .layoutDrag .modKeys button {
+    min-width: 52px;
+    height: 38px;
+  }
+  .settings .dragControls {
+    margin: 6px 0;
+  }
+  .settings .layoutOptions .settingRow,
+  .settings .backgroundPrefs .settingRow:first-child,
+  .diagnostics .settingRow {
+    padding-block: 10px;
+  }
+  .settings .layoutOptions .segment,
+  .transparency {
+    max-width: 100%;
+  }
+  .settings .layoutOptions .segment button {
+    gap: 4px;
+  }
+  .settings .themeChoices {
+    gap: 6px;
+  }
+  .settings .themeChoice {
+    padding: 5px;
+    font-size: 12px;
+    height: 100px;
+  }
+  .samplePane {
+    padding-inline: 5px;
+  }
+  .settings .backgroundPrefs > p {
+    padding-bottom: 20px;
+  }
+  .settings .backgroundPrefs .settingRow {
+    gap: 6px;
+  }
+  .settings .layoutDrag .prefHead {
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+  .diagnostics p {
+    min-width: 0;
+    flex: 1 1 185px;
+  }
+  @media (max-width: 510px) {
+    .settings .fields .settingRow {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 0 6px;
+      padding-block: 4px;
+      border-top: 1px solid var(--line);
+    }
+    .fields .settingRow .recordBtn {
+      justify-self: start;
+      grid-column: 1;
+      grid-row: 2;
+      min-height: 38px;
+    }
+    .fields .settingRow :is(.keyToggle, .flip) {
+      grid-column: 2;
+      grid-row: 1;
+      justify-self: end;
+    }
+    .settings .layoutOptions .segment,
+    .transparency {
+      width: 100%;
+    }
+    .settings .layoutOptions svg {
+      display: none;
+    }
+    .settings .prefBottom .row {
+      gap: 7px;
+    }
+  }
+
+  #guide .flag,
+  #guide .toast {
+    position: static;
+    transform: none;
+    white-space: normal;
+    width: 100%;
+    font-size: 13px;
+    justify-content: center;
+    box-shadow: none;
+    gap: 8px;
+    padding: 10px;
+  }
+  #guide .toast .icon {
+    flex: none;
+  }
+  #guide .toast button {
+    min-height: 40px;
+    color: var(--accent);
+  }
+  .surfaces {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px;
+    gap: 16px;
+  }
+  .outputPane {
+    padding: 14px;
+  }
+  .outputPane .apart,
+  .pairFoot {
+    flex-wrap: wrap;
+  }
+  .outputPane .row {
+    gap: 6px;
+  }
+  .viewer {
+    height: 160px;
+  }
+  .desktopPair {
+    height: 190px;
+    padding: 55px 6px 6px;
+    gap: 6px;
+  }
+  .floatingTools {
+    gap: 3px;
+    padding: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .floatingTools .chip {
+    padding: 0 5px;
+    height: 38px;
+  }
+  .pairWrap {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .pairWrap .leftDoc,
+  .pairWrap .rightDoc,
+  .pairFoot {
+    padding: 15px;
+  }
+  .pairWrap h1 {
+    font-size: 18px;
+  }
+  .pairWrap .docLine {
+    margin: 0;
+  }
+  .pairWrap .rowMode {
+    padding-top: 8px;
+  }
+  .pairWrap .quoteLine {
+    padding: 6px 0;
+  }
+  .pairWrap .sum {
+    margin-top: 4px;
+  }
+  .pairWrap .crossJoin {
+    display: none;
+  }
+  .pairFoot .row button,
+  .pairFoot .row .primary {
+    height: 44px;
+    padding-inline: 8px;
+  }
+}

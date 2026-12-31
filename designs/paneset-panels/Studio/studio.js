@@ -25,7 +25,8 @@ const changetheme=()=>{
  const th=ib(dark?'sun':'moon',next,()=>{theme=dark?'light':'dark';changetheme();onTheme?.();tools.firstElementChild.focus({preventScroll:true})});
  const mo=toggle(ib(motion==='reduce'?'play':'pause','减少动效',()=>{motion=motion==='reduce'?'full':'reduce';changetheme();tools.lastElementChild.focus({preventScroll:true})}),motion==='reduce');
  mo.title=motion==='reduce'?'恢复动效':'减少动效';
- tools.replaceChildren(th,mo)
+ const back=attr(h('a','prototype-link','交互原型'),{href:'PaneSet.html'});
+ tools.replaceChildren(th,back,mo)
 }
 function startup(){
  const logo=attr(h('a','home',P.Brand()),{href:'#shape','aria-label':'PaneSet 形态'});
@@ -271,8 +272,8 @@ function drawComparison(){
  }
  range.oninput=()=>split(range.valueAsNumber);
  split(controlGutter);
- const help=attr(small('左侧为原版，右侧为新版。拖动分界线，或用左右方向键调整。'),{id:'compare-help'});
- const intro=div('compare-intro',tag('Windows 实拍'),h('h1','','快捷键设置'),modes,help,swatches,jump('keys','返回交互设置'));
+ const help=attr(small('左侧为上一版，右侧为新版。拖动分界线，或用左右方向键调整。'),{id:'compare-help'});
+ const intro=div('compare-intro',tag('Windows 原生截图'),h('h1','','快捷键设置'),modes,help,swatches,jump('keys','返回交互设置'));
  main.append(div('native-compare',intro,image));
  onTheme=async()=>{
   const current=theme;
@@ -286,7 +287,7 @@ function drawComparison(){
   if(!ctx||!before.naturalWidth||!after.naturalWidth)return;
   [[before,186,46],[after,186,46],[after,645,88]].forEach(([img,x,y],i)=>ctx.drawImage(img,x,y,1,1,i,0,1,1));
   const pixels=ctx.getImageData(0,0,3,1).data;
-  ['原窗口背景','新窗口背景','设置区背景'].forEach((name,i)=>{
+  ['上一版导航区','新版导航区','新版设置区'].forEach((name,i)=>{
    const hex='#'+[...pixels.slice(4*i,4*i+3)].map(n=>n.toString(16).padStart(2,'0')).join('').toUpperCase();
    const chip=span('compare-chip');chip.style.backgroundColor=hex;
    swatches.append(div('compare-tone',chip,span('',name),h('code','',hex)))

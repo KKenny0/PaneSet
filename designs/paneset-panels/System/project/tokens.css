@@ -19,37 +19,37 @@
   --blue-4: #233d58; /* 深底选中 */
   --night-1: #101416; /* 深色窗口底 */
   --screen-0: #000000; /* 演示清屏 */
-  --canvas: var(--paper-2); /* 主窗口外底 */
-  --workspace: var(--paper-3); /* 工作区与画布 */
-  --surface: var(--paper-1); /* 同一内容连续底面 */
+  --canvas: #f4f5f7; /* 主窗口外底 */
+  --workspace: #e9ebef; /* 工作区与画布 */
+  --surface: #fefefe; /* 同一内容连续底面 */
   --surface-raised: var(--paper-0); /* 浮层与独立操作 */
-  --surface-subtle: var(--paper-2); /* 当前分区内的非交互衬底 */
-  --settings-canvas: var(--surface-subtle); /* 设置窗口的连续底色。默认不叠加桌面，按用户指定的透明度调整。 */
-  --surface-hover: #e9ece8; /* 可操作项悬停 */
-  --surface-press: #dde1dd; /* 按下即时响应 */
-  --fg: var(--ink-1); /* 主要文字和图标 */
-  --fg-soft: var(--slate-1); /* 次要文字 */
-  --fg-note: var(--slate-2); /* 说明和时间 */
-  --fg-inactive: #727a7a; /* 不可用输入的辅助标签 */
-  --rule: #d3d8d5; /* 装饰性分隔 */
-  --edge: #727c80; /* 表单轮廓 */
-  --brand: var(--blue-1); /* 品牌色 */
-  --focus: #185da0; /* 输入焦点 */
-  --accent: var(--blue-1); /* 主要交互与键盘焦点 */
+  --surface-subtle: var(--canvas); /* 当前分区内的非交互衬底 */
+  --settings-canvas: var(--surface); /* 导航与内容共用同一底色，外缘仅保留窄边。 */
+  --surface-hover: #edf0f4; /* 可操作项悬停 */
+  --surface-press: #e2e6ec; /* 按下即时响应 */
+  --fg: #15171c; /* 主要文字和图标 */
+  --fg-soft: #5d636f; /* 次要文字 */
+  --fg-note: #616774; /* 说明和时间 */
+  --fg-inactive: #747982; /* 不可用输入的辅助标签 */
+  --rule: #dde0e5; /* 装饰性分隔 */
+  --edge: #747d8b; /* 表单轮廓 */
+  --brand: #245298; /* 品牌色 */
+  --focus: #235cb6; /* 输入焦点 */
+  --accent: #245298; /* 主要交互与键盘焦点 */
   --accent-fg: var(--paper-0); /* 强调色上的文字 */
-  --selected: var(--blue-3); /* 已选择的背景 */
-  --selected-fg: #143d69; /* 选中前景 */
-  --action: var(--ink-1); /* 确认与主要动作 */
-  --on-action: var(--paper-1); /* 确认按钮文字 */
-  --target: #f8fcff; /* 放入目标 */
+  --selected: #edf1ff; /* 已选择的背景 */
+  --selected-fg: #1d467e; /* 选中前景 */
+  --action: #17191e; /* 确认与主要动作 */
+  --on-action: var(--paper-0); /* 确认按钮文字 */
+  --target: #f8fbff; /* 放入目标 */
   --ok: #246143; /* 已授权状态 */
   --ok-soft: #e1f1e5; /* 已授权状态底 */
   --warning: #79430a; /* 等待和只读 */
   --warning-soft: #faefd9; /* 待处理底色 */
   --alert: #9b2f28; /* 风险与停止操作 */
   --alert-soft: #f8e8e4; /* 受阻状态背景 */
-  --glass: #f9faf7f2; /* 只在外部标题条使用 */
-  --shade: #14191b26; /* 浮层遮罩 */
+  --glass: #fefefef2; /* 只在外部标题条使用 */
+  --shade: #15171c24; /* 浮层遮罩 */
   --blackout: var(--screen-0); /* 暂停与换源时的独立输出 */
   --preview-title: var(--ink-1); /* 固定的模拟窗口字色 */
   --preview-ui: var(--paper-1); /* 固定的模拟文档底色 */
@@ -62,11 +62,11 @@
   --panel-fill: var(--surface); /* 窗口段的实色底 */
   --joint-fill: var(--panel-fill); /* 两段间的连接与两段严格同色 */
   --panel-ink: var(--fg); /* 共同内容文字色 */
-  --hint-bg: var(--surface-raised); /* 窗口左上角快捷键 */
+  --hint-bg: #f3f4f7; /* 窗口左上角快捷键 */
   --hint-fg: var(--fg); /* 快捷键文字 */
-  --index-bg: var(--accent); /* 右上角顺序标记 */
-  --index-fg: var(--accent-fg); /* 排布序号 */
-  --tile-ring: var(--accent); /* 已选轮廓 */
+  --index-bg: var(--action); /* 右上角顺序标记 */
+  --index-fg: var(--on-action); /* 排布序号 */
+  --tile-ring: var(--focus); /* 已选轮廓 */
   --aim-bg: var(--selected); /* 悬停投放 */
   --aim-fg: var(--selected-fg); /* 投放说明 */
   --handle-fg: var(--fg-soft); /* 中缝拖柄 */
@@ -75,42 +75,50 @@
   --stage-stop: var(--alert); /* 停止输出 */
   --phone-active: var(--action); /* 移动端主要操作 */
   --phone-idle: var(--fg-note); /* 固定参考的时间戳 */
+  --backdrop: #f6f7f9; /* 原型窗口外部底色 */
+  --fg-middle: #3e434e; /* 控件辅助标题 */
+  --hairline: #171d2919; /* 内容区弱分隔线 */
+  --field-wash: #171d290d; /* 次级控件衬底 */
+  --hover-wash: #171d2909; /* 悬停反馈层 */
+  --window-rim: #17191e19; /* 窗口外缘 */
+  --zone-wash: #24529822; /* 目标分区提示 */
+  --index-halo: #bdccf8; /* 选择序号外缘 */
   --shadow-none: none; /* 共面内容不投影 */
   --shadow-window: 0 12px 52px #16273518; /* 模拟窗口外框 */
   --shadow-float: 0 4px 18px #16273522; /* 浮动工具条或提示框 */
   --shadow-key: 0 1px 2px #1627351c; /* 快捷键与图像分离 */
 }
 [data-theme="dark"] {
-  --canvas: var(--night-1);
-  --workspace: var(--ink-2);
-  --surface: var(--ink-3);
-  --surface-raised: var(--ink-4);
-  --surface-subtle: var(--ink-2);
-  --settings-canvas: var(--surface-subtle);
-  --surface-hover: #363f42;
-  --surface-press: #454e51;
-  --fg: var(--paper-1);
-  --fg-soft: var(--slate-4);
-  --fg-note: var(--slate-3);
-  --fg-inactive: #9ca5a9;
-  --rule: #444e51;
-  --edge: #94a2a8;
-  --brand: var(--blue-2);
-  --focus: #9ec9fe;
-  --accent: var(--blue-2);
-  --accent-fg: var(--night-1);
-  --selected: var(--blue-4);
-  --selected-fg: #deedff;
-  --action: var(--paper-1);
-  --on-action: var(--ink-1);
-  --target: #1d344c;
+  --canvas: #30333b;
+  --workspace: #17191e;
+  --surface: #25272d;
+  --surface-raised: #353841;
+  --surface-subtle: var(--canvas);
+  --settings-canvas: var(--surface);
+  --surface-hover: #3a3e49;
+  --surface-press: #444955;
+  --fg: #f7f8fa;
+  --fg-soft: #b3bac5;
+  --fg-note: #afb7c4;
+  --fg-inactive: #9ea6b2;
+  --rule: #444750;
+  --edge: #959faf;
+  --brand: #adbdff;
+  --focus: #acc6ff;
+  --accent: #a3bcff;
+  --accent-fg: #15171c;
+  --selected: #334267;
+  --selected-fg: #e4eaff;
+  --action: #f3f5fa;
+  --on-action: #17181d;
+  --target: #24304b;
   --ok: #9dd6b6;
   --ok-soft: #1e3a2d;
   --warning: #f4c38a;
   --warning-soft: #422f19;
   --alert: #ffada1;
   --alert-soft: #4d2624;
-  --glass: #202629f5;
+  --glass: #25272df5;
   --shade: #00000050;
   --blackout: var(--screen-0);
   --preview-title: var(--ink-1);
@@ -118,11 +126,11 @@
   --panel-fill: var(--surface);
   --joint-fill: var(--panel-fill);
   --panel-ink: var(--fg);
-  --hint-bg: var(--surface-raised);
+  --hint-bg: #353841;
   --hint-fg: var(--fg);
-  --index-bg: var(--accent);
-  --index-fg: var(--accent-fg);
-  --tile-ring: var(--accent);
+  --index-bg: var(--action);
+  --index-fg: var(--on-action);
+  --tile-ring: var(--focus);
   --aim-bg: var(--selected);
   --aim-fg: var(--selected-fg);
   --handle-fg: var(--fg-soft);
@@ -131,9 +139,70 @@
   --stage-stop: var(--alert);
   --phone-active: var(--action);
   --phone-idle: var(--fg-note);
+  --backdrop: #121317;
+  --fg-middle: #d7dbe4;
+  --hairline: #e5ebff22;
+  --field-wash: #d9e0f213;
+  --hover-wash: #e3eaff0d;
+  --window-rim: #ffffff1c;
+  --zone-wash: #789dff40;
+  --index-halo: #6c89dc;
   --shadow-window: 0 16px 64px #00000040;
   --shadow-float: 0 4px 20px #0000004d;
   --shadow-key: 0 1px 2px #00000040;
+}
+[data-theme="paper"] {
+  --canvas: #f0f2ee;
+  --workspace: var(--paper-3);
+  --surface: var(--paper-1);
+  --surface-raised: var(--paper-0);
+  --surface-subtle: var(--canvas);
+  --settings-canvas: var(--surface);
+  --surface-hover: #ebeee8;
+  --surface-press: #e2e6de;
+  --fg: var(--ink-1);
+  --fg-soft: #576360;
+  --fg-note: #596664;
+  --fg-inactive: #697473;
+  --rule: #d9deda;
+  --edge: #737d7b;
+  --brand: var(--blue-1);
+  --focus: #185da0;
+  --accent: var(--blue-1);
+  --accent-fg: var(--paper-0);
+  --selected: #e5eef6;
+  --selected-fg: #143d69;
+  --action: var(--ink-1);
+  --on-action: var(--paper-0);
+  --target: #f8fcff;
+  --glass: #fafbf8f2;
+  --shade: #14191b26;
+  --blackout: var(--screen-0);
+  --preview-title: var(--ink-1);
+  --preview-ui: var(--paper-1);
+  --panel-fill: var(--surface);
+  --joint-fill: var(--panel-fill);
+  --panel-ink: var(--fg);
+  --hint-bg: #eef1ec;
+  --hint-fg: var(--fg);
+  --index-bg: var(--action);
+  --index-fg: var(--on-action);
+  --tile-ring: var(--focus);
+  --aim-bg: var(--selected);
+  --aim-fg: var(--selected-fg);
+  --handle-fg: var(--fg-soft);
+  --stage-live: var(--ok);
+  --stage-idle: var(--warning);
+  --stage-stop: var(--alert);
+  --phone-active: var(--action);
+  --phone-idle: var(--fg-note);
+  --backdrop: #f5f6f2;
+  --fg-middle: #414f50;
+  --hairline: #14191b1a;
+  --field-wash: #14191b0c;
+  --hover-wash: #14191b09;
+  --zone-wash: #204f8221;
+  --index-halo: #bdcadd;
 }
 :root {
   --space-0: 0; /* 紧贴 */

@@ -287,6 +287,7 @@ fn render_overlay(inner: &mut OverlayInner) -> bool {
         .is_ok()
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn fit_hint(ctx: &GraphicsContext, bounds: DipRect, text: String) -> Option<(String, DipRect)> {
     let width = ctx.measure_text_width(&text, TextStyle::SmallMedium, dim::SIZE_960);
     let w = width.ceil() + 2. * (dim::DRAG_HINT_INSET + dim::SPACE_2);
@@ -302,6 +303,7 @@ fn fit_hint(ctx: &GraphicsContext, bounds: DipRect, text: String) -> Option<(Str
     Some((text, pill))
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn drag_hint(
     ctx: &GraphicsContext,
     bounds: DipRect,
@@ -337,7 +339,14 @@ fn label_area(zone: DipRect, dock: DipRect, hint: DipRect) -> Option<DipRect> {
     let mut top = zone.y;
     let mut bottom = zone.bottom();
     if zone.intersect(dock).is_some() {
-        top = top.max(dock.bottom() + dim::SPACE_8);
+        let gap = if cfg!(feature = "panels-preview")
+            && bottom - dock.bottom() < dim::DRAG_LABEL_TITLE_HEIGHT + dim::SPACE_8
+        {
+            dim::SPACE_2
+        } else {
+            dim::SPACE_8
+        };
+        top = top.max(dock.bottom() + gap);
     }
     if zone.intersect(hint).is_some() {
         bottom = bottom.min(hint.y - dim::SPACE_8);
@@ -711,18 +720,43 @@ mod tests {
             ] {
                 let keys = DragTemplateInput::shortcuts(modifier, ime);
                 for hit in [false, true] {
-                    let (text, hint) =
-                        drag_hint(&ctx, bounds, keys, modifier.label(), hit).unwrap();
-                    let width = ctx.measure_text_width(&text, TextStyle::SmallMedium, bounds.w);
-                    assert!(width + 2. * dim::DRAG_HINT_INSET <= hint.w, "{text}");
-                    assert!(text.contains("Esc") && text.contains("松开鼠标"), "{text}");
-                    assert_eq!(
-                        text.contains("1–6"),
-                        keys == TemplateShortcuts::DigitsAndWheel
-                    );
-                    assert_eq!(text.contains("滚轮"), keys != TemplateShortcuts::Hover);
-                    assert!(hint.x >= 0. && hint.right() <= bounds.w);
-                    assert!(hint.y >= dock.bottom() && hint.bottom() <= bounds.h);
+                    #[cfg(not(feature = "panels-preview"))]
+                    let hint = {
+                        let (text, hint) =
+                            drag_hint(&ctx, bounds, keys, modifier.label(), hit).unwrap();
+                        let width = ctx.measure_text_width(&text, TextStyle::SmallMedium, bounds.w);
+                        assert!(width + 2. * dim::DRAG_HINT_INSET <= hint.w, "{text}");
+                        assert!(text.contains("Esc") && text.contains("松开鼠标"), "{text}");
+                        assert_eq!(
+                            text.contains("1–6"),
+                            keys == TemplateShortcuts::DigitsAndWheel
+                        );
+                        assert_eq!(text.contains("滚轮"), keys != TemplateShortcuts::Hover);
+                        assert!(hint.x >= 0. && hint.right() <= bounds.w);
+                        assert!(hint.y >= dock.bottom() && hint.bottom() <= bounds.h);
+
+                        hint
+                    };
+                    #[cfg(feature = "panels-preview")]
+                    let hint = {
+                        assert!(dock.h > 0. && dock.w > 0. && dock.bottom() < bounds.bottom());
+                        let guide = panels::guide::Guide::fit(
+                            &ctx,
+                            dock.w,
+                            modifier.label(),
+                            keys,
+                            hit,
+                            false,
+                        );
+                        assert!(guide.width > 0. && guide.width + 16. <= dock.w);
+                        let probe = paneset_protocol::Point::new(
+                            toolbar.bounds.x + toolbar.bounds.width / 2,
+                            toolbar.bounds.y + toolbar.bounds.height - 1,
+                        );
+                        assert!(toolbar.bounds.contains(probe));
+                        assert!(toolbar.slots.iter().all(|slot| !slot.rect.contains(probe)));
+                        DipRect::default()
+                    };
 
                     let template = ZoneTemplate::MainAndSide;
                     overlay.show_with_shortcuts(

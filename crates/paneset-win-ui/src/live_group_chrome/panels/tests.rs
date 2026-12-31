@@ -92,6 +92,7 @@ fn live_panels_toolbar_hits_and_position() {
         (252., 120, ThemeMode::Dark),
         (252., 144, ThemeMode::Light),
         (192., 192, ThemeMode::Dark),
+        (160., 288, ThemeMode::Light),
     ] {
         let scale = DpiScale::from_dpi(dpi);
         let w = scale.to_px_i32(width);
@@ -99,7 +100,7 @@ fn live_panels_toolbar_hits_and_position() {
         let x = compute_capsule_x(&info, w);
         let y = compute_capsule_y(&info, h);
         assert_eq!(x + w / 2, -800);
-        assert_eq!(y + h, 880 - scale.to_px_i32(16.));
+        assert_eq!(y + h, 880 - scale.to_px_i32(56.));
         assert_eq!(
             clamp_position(info.work_area, 100, 1200, w, h),
             (-w, 880 - h)
@@ -120,8 +121,8 @@ fn live_panels_toolbar_hits_and_position() {
             .unwrap();
         let toolbar = Toolbar::new(surface.bounds_dip());
         assert!(!toolbar.contains(1., 1.));
-        assert!(toolbar.contains(12., 24.));
-        assert_eq!(hits.hit_test(12., 24.), None);
+        assert!(toolbar.contains(8., 24.));
+        assert_eq!(hits.hit_test(8., 24.), None);
         if width == 252. {
             assert!(!toolbar.contains(161., 3.));
             assert!(toolbar.contains(161., 24.));
@@ -145,4 +146,87 @@ fn live_panels_toolbar_hits_and_position() {
             );
         }
     }
+}
+
+#[test]
+fn live_panels_native_drag_keeps_actions_separate_and_seam_accessible() {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SendMessageW, WM_CANCELMODE};
+    let queue = Rc::new(RefCell::new(VecDeque::new()));
+    let chrome = LiveGroupChrome::create(
+        HWND::default(),
+        Rc::new(GraphicsContext::warp().unwrap()),
+        queue.clone(),
+        ThemeMode::Light,
+    )
+    .unwrap();
+    let mut group = columns(2).to_info(&[]);
+    let bar = chrome.owned_hwnds()[4];
+    let rect = || {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        unsafe { GetWindowRect(bar, &mut r).unwrap() };
+        r
+    };
+    let send = |msg, x: i32, y: i32| unsafe {
+        let point = LPARAM(x as u16 as isize | ((y as u16 as isize) << 16));
+        SendMessageW(
+            bar,
+            msg,
+            Some(WPARAM(usize::from(msg == WM_MOUSEMOVE))),
+            Some(point),
+        )
+    };
+    {
+        let mut inner = chrome.inner.borrow_mut();
+        inner.dpi = 96;
+        inner.group = Some(group.clone());
+        layout_and_show(&mut inner);
+    }
+    let start = rect();
+    send(WM_LBUTTONDOWN, 12, 24);
+    send(WM_MOUSEMOVE, -88, -36);
+    send(WM_LBUTTONUP, 228, 24);
+    let moved = rect();
+    assert_eq!((moved.left, moved.top), (start.left - 100, start.top - 60));
+    send(WM_LBUTTONDOWN, 188, 24);
+    send(WM_CANCELMODE, 0, 0);
+    send(WM_LBUTTONUP, 188, 24);
+    assert!(queue.borrow().is_empty());
+    send(WM_LBUTTONDOWN, 12, 24);
+    send(
+        WM_MOUSEMOVE,
+        112,
+        group.seams[0].y + group.seams[0].height / 2 - moved.top,
+    );
+    send(WM_LBUTTONUP, 12, 24);
+    let r = rect();
+    assert!(r.bottom <= 380 || r.top >= 420);
+    send(WM_LBUTTONDOWN, 12, 24);
+    send(WM_MOUSEMOVE, -288, 400 - r.top);
+    send(WM_LBUTTONUP, 12, 24);
+    assert_eq!(rect().top, 376);
+    let mut resized = columns(2);
+    resized.resize_seam(0, 3100, 1).unwrap();
+    chrome.sync_fast_resize(resized.to_info(&[]));
+    let adjusted = rect();
+    assert_eq!(adjusted.left, r.left - 300);
+    assert!(adjusted.bottom <= 380 || adjusted.top >= 420);
+    group.work_area = Rect::new(-480, 0, 480, 360);
+    group.bounding_box = group.work_area;
+    group.seams.clear();
+    {
+        let mut inner = chrome.inner.borrow_mut();
+        inner.dpi = 96;
+        inner.capsule_moved = false;
+        inner.group = Some(group);
+        layout_and_show(&mut inner);
+    }
+    let narrow = rect();
+    assert_eq!(narrow.right - narrow.left, 192);
+    assert!(narrow.left >= -480 && narrow.right <= 0 && narrow.bottom <= 304);
+    send(WM_LBUTTONDOWN, 170, 24);
+    send(WM_LBUTTONUP, 170, 24);
+    assert!(matches!(
+        queue.borrow_mut().pop_front(),
+        Some(LiveGroupAction::Dissolve { restore: true })
+    ));
 }

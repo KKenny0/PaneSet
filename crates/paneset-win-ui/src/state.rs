@@ -20,6 +20,8 @@ pub enum FocusZone {
     Initial,
     Search,
     Grid,
+    #[cfg(feature = "panels-preview")]
+    Control(HitTarget),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +83,10 @@ pub enum HitTarget {
     DismissNotice,
     DisplayTile(DisplayId),
     LayoutKind(ArrangementKind),
+    #[cfg(feature = "panels-preview")]
+    ToggleOrder,
+    #[cfg(feature = "panels-preview")]
+    PreviewWindow(usize),
     RotateSelected,
     MoveSelected(usize, isize),
     RemoveSelected(usize),
@@ -171,6 +177,11 @@ impl HitMap {
             }
         }
     }
+    #[cfg(all(windows, feature = "panels-preview"))]
+    pub(crate) fn targets(&self) -> impl Iterator<Item = HitTarget> + '_ {
+        self.regions.iter().map(|region| region.target)
+    }
+
     pub fn bounds_for(&self, target: HitTarget) -> Option<DipRect> {
         self.regions
             .iter()
@@ -205,6 +216,8 @@ pub struct Surface1State {
     pub focused_filtered_idx: usize,
     pub scroll_y: f32,
     pub max_scroll_y: f32,
+    #[cfg(feature = "panels-preview")]
+    pub(crate) order_expanded: bool,
     pub queue_offset: usize,
     pub queue_limit: usize,
     pub(crate) reveal_selected: Option<usize>,
@@ -287,6 +300,8 @@ impl Surface1State {
             focused_filtered_idx: 0,
             scroll_y: 0.0,
             max_scroll_y: 0.0,
+            #[cfg(feature = "panels-preview")]
+            order_expanded: false,
             queue_offset: 0,
             queue_limit: 0,
             reveal_selected: None,
@@ -420,7 +435,7 @@ impl Surface1State {
     pub fn can_quick_arrange(&self) -> bool {
         !self.selection_edited
             && self.search.is_empty()
-            && self.focus_zone != FocusZone::Search
+            && matches!(self.focus_zone, FocusZone::Initial | FocusZone::Grid)
             && self.scope == WindowScope::AllScreens
     }
 

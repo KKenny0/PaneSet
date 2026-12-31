@@ -139,12 +139,13 @@ def check_layout(host, panel, settings):
         settings,
         default_layout="main-and-others",
         drag_enabled=True,
-        drag_modifier="ctrl-shift",
+        drag_modifier="alt",
     )
     key_y = reveal(panel, top, bottom, (240 if narrow else 202) + 114)
     x, span = (right - 244, 244) if width >= 500 else (left, min(280, width))
     for index, expected in [
-        (1, "ctrl-alt-shift"),
+        (0, "ctrl-alt"),
+        (2, "ctrl-alt-shift"),
         (3, "ctrl-alt-shift-win"),
         (1, "ctrl-shift-win"),
         (3, "ctrl-shift"),
@@ -163,7 +164,7 @@ def check_defaults(host, panel, settings):
     click(panel, right - 25, bottom + 31)
     data = saved(
         settings,
-        drag_modifier="ctrl-shift",
+        drag_modifier="alt",
         default_layout="main-and-others",
         hotkeys=default_hotkeys(),
     )
@@ -188,24 +189,21 @@ def default_hotkeys():
     }
 
 
-def select_columns(hud, w, h, pad):
-    gap = max(8, pad - 4)
-    top = pad + 40 + gap
-    height = h - 2 * (pad + gap) - 76
-    body = w - 2 * pad
-    if body < 760:
-        rail = min(266, max(212, body * 0.4), body * 0.55)
-    elif body < 980:
-        rail = 282
-    else:
-        rail = max(308, min(362, round(body * 0.27)))
-    compact = height < 398 or rail < 278
-    inset = 8 if compact else 14
-    inside = height - 2 * inset
-    preview = min(int(inside * 0.59), 198 if compact else 230, max(64, inside - 72))
-    x = w - pad - 2 * inset - (rail - 4 * inset) * 5 / 8
-    y = top + inset + preview - (18 if preview < 140 else inset + 17)
-    click(hud, x, y)
+def tray_points(w, h):
+    compact = h < 480 or w < 760
+    tight = h < 600 or compact
+    shell = 5 if compact else 10
+    pad = 8 if compact else 16 if tight else 28
+    row = w - 2 * (shell + pad)
+    small = row < 650
+    gap = 4 if small else 12
+    button, toggle, layout = (82, 68, 136) if small else (126, 78, 208)
+    left = min(max((row - layout) / 2, 186), row - button - toggle - layout - 3 * gap)
+    y = h - shell - (32 if tight else 48) - (4 if compact else 8)
+    y -= (50 if compact else 62 if tight else 84) / 2
+    columns = shell + pad + left + layout * 3 / 8
+    confirm = w - shell - pad - button / 2
+    return (columns, y), (confirm, y)
 
 
 def check_selection(pipe, hud, windows, hotkey, key, restore, moved, expect_focus):
@@ -238,17 +236,17 @@ def check_selection(pipe, hud, windows, hotkey, key, restore, moved, expect_focu
         expect_focus(hud)
         w, h = size(hud)
         assert w <= 1295 and h <= 801, (w, h)
-        if w >= 1100:
-            assert h <= 591, (w, h)
+        if w >= 706:
+            assert w <= 954 and h <= 687, (w, h)
         gui.SendMessage(hud, wc.WM_CHAR, ord("空"), 1)
         press(hud, wc.VK_ESCAPE)
         assert gui.IsWindowVisible(hud) and not moved()
-        pad = 10 if h < 480 or w < 760 else 16 if w < 1100 else 24
+        columns, confirm = tray_points(w, h)
         if not undo:
-            select_columns(hud, w, h, pad)
+            click(hud, *columns)
         if previous not in windows:
             key(ord("Q"))
-        if w >= 1100:
+        if w >= 706:
             key(ord("W"))
         else:
             key(wc.VK_RIGHT)
@@ -267,9 +265,8 @@ def check_selection(pipe, hud, windows, hotkey, key, restore, moved, expect_focu
         gui.PostMessage(hud, wc.WM_IME_STARTCOMPOSITION, 0, 0)
         hotkey(3)
         gui.PostMessage(hud, wc.WM_IME_ENDCOMPOSITION, 0, 0)
-        key(wc.VK_ESCAPE)
         if undo:
-            click(hud, w - pad - 66, h - pad - 18, send=gui.PostMessage)
+            click(hud, *confirm, send=gui.PostMessage)
         else:
             key(wc.VK_RETURN)
         wait(lambda: not gui.IsWindowVisible(hud))

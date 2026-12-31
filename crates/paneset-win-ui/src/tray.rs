@@ -36,7 +36,7 @@ use crate::daemon_host::{
     DEFAULT_SINGLE_INSTANCE_MUTEX, DaemonHost, DaemonHostError, SingleInstanceGuard,
 };
 use crate::drag_monitor::{
-    DragDropRequest, DragMonitor, TIMER_DRAG_TICK, WM_APP_DRAG_END, WM_APP_DRAG_START,
+    DragDropRequest, DragMonitor, DragOutcome, TIMER_DRAG_TICK, WM_APP_DRAG_END, WM_APP_DRAG_START,
 };
 use crate::hotkeys::HotkeyManager;
 use crate::hud_overview::{HudAction, OverviewHud, WM_APP_HUD_ACTION};
@@ -188,8 +188,15 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
         Err(err) => return Err(err.to_string()),
     };
 
+    #[cfg(feature = "panels-preview")]
+    let explicit =
+        options.settings_path.is_some() || std::env::var_os("PANESET_SETTINGS_PATH").is_some();
     let settings_path = options.settings_path.unwrap_or_else(default_settings_path);
-    let (mut settings, settings_warn) = AppSettings::load_or_default(&settings_path);
+    #[cfg(feature = "panels-preview")]
+    let source = crate::settings::preview_settings_source(&settings_path, explicit);
+    #[cfg(not(feature = "panels-preview"))]
+    let source = &settings_path;
+    let (mut settings, settings_warn) = AppSettings::load_or_default(source.as_path());
     if let Some(msg) = &settings_warn {
         tracing::warn!("{msg}");
     }
@@ -233,14 +240,13 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     };
 
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    let theme = settings.theme.resolve(query_system_theme());
+    let theme = settings.resolved_theme(query_system_theme());
     let tray_icon = build_tray_icon();
     let tray_added = register_tray_icon(hwnd, tray_icon, NIM_ADD);
     #[cfg(not(feature = "panels-preview"))]
     let hotkeys = HotkeyManager::register_from_config(hwnd, &settings.hotkeys);
     #[cfg(feature = "panels-preview")]
-    let (hotkeys, first_notice) =
-        preview::initial_keys(hwnd, &mut settings, !settings_path.exists());
+    let (hotkeys, first_notice) = preview::initial_keys(hwnd, &mut settings, !source.exists());
     let hud_actions = Rc::new(RefCell::new(VecDeque::new()));
     graphics.set_transparency(settings.transparency);
     let hud = OverviewHud::create(hwnd, Rc::clone(&graphics), Rc::clone(&hud_actions), theme)
@@ -721,7 +727,7 @@ impl HostApp {
         self.drag_monitor
             .update_config(next.drag_enabled, next.drag_modifier, next.gap_px);
 
-        let resolved_theme = next.theme.resolve(query_system_theme());
+        let resolved_theme = next.resolved_theme(query_system_theme());
         if resolved_theme != self.theme || next.transparency != prev.transparency {
             self.graphics.set_transparency(next.transparency);
             self.refresh_appearance(resolved_theme);
@@ -1149,13 +1155,47 @@ impl HostApp {
                     (NoticeSeverity::Warning, err.to_string(), String::new())
                 }
             };
-        self.undo_toast.show(work_area, dpi, text.clone(), shortcut);
-        self.last_notice = Some(HudNotice { severity, text });
+        self.show_drag_notice(work_area, dpi, HudNotice { severity, text }, shortcut);
+    }
+
+    #[cfg(feature = "panels-preview")]
+    fn show_drag_notice(
+        &mut self,
+        area: paneset_protocol::Rect,
+        dpi: u32,
+        notice: HudNotice,
+        shortcut: String,
+    ) {
+        self.undo_toast.show_notice(area, dpi, &notice, shortcut);
+        self.last_notice = Some(notice);
+    }
+
+    fn complete_drag(&mut self, outcome: DragOutcome) {
+        match outcome {
+            DragOutcome::Submit(request) => self.commit_drag_drop(request),
+            #[cfg(feature = "panels-preview")]
+            DragOutcome::Blocked {
+                reason,
+                work_area,
+                dpi,
+            } => {
+                let notice = HudNotice {
+                    severity: NoticeSeverity::Warning,
+                    text: reason.message().into(),
+                };
+                self.show_drag_notice(work_area, dpi, notice, String::new());
+            }
+        }
     }
 
     fn commit_drag_drop(&mut self, req: DragDropRequest) {
         #[cfg(feature = "panels-preview")]
         if preview::drag_in_use(&self.settings) {
+            let notice = HudNotice {
+                severity: NoticeSeverity::Warning,
+                text: "另一个 PaneSet 正在使用相同的拖动修饰键".into(),
+            };
+            self.show_drag_notice(req.work_area, req.dpi, notice, String::new());
             return;
         }
         #[cfg(not(feature = "panels-preview"))]
@@ -1180,33 +1220,84 @@ impl HostApp {
             )
         }) {
             Ok(op) => {
-                let msg = if op.all_succeeded() {
+                let success = op.all_succeeded();
+                let message = if success {
+                    #[cfg(feature = "panels-preview")]
+                    {
+                        format!("已投放至{zone_label}")
+                    }
+                    #[cfg(not(feature = "panels-preview"))]
                     if req.window_title.is_empty() {
                         format!("已投放至 {zone_label}")
                     } else {
                         format!("已投放「{}」至 {zone_label}", req.window_title)
                     }
                 } else {
-                    op.notice.clone()
+                    #[cfg(feature = "panels-preview")]
+                    {
+                        if op.snapshot_id.is_some() {
+                            op.notice.clone()
+                        } else {
+                            op.outcomes
+                                .iter()
+                                .find(|o| !o.success && !o.message.is_empty())
+                                .map_or_else(|| op.notice.clone(), |o| o.message.clone())
+                        }
+                    }
+                    #[cfg(not(feature = "panels-preview"))]
+                    {
+                        op.notice.clone()
+                    }
                 };
-                self.last_notice = Some(HudNotice {
-                    severity: if op.all_succeeded() {
+                let notice = HudNotice {
+                    severity: if success {
                         NoticeSeverity::Info
                     } else {
                         NoticeSeverity::Warning
                     },
-                    text: msg.clone(),
-                });
-                if op.all_succeeded() {
-                    self.undo_toast
-                        .show(req.work_area, req.dpi, msg, self.undo_shortcut());
+                    text: message,
+                };
+                #[cfg(feature = "panels-preview")]
+                {
+                    let undo = if op.snapshot_id.is_some() {
+                        self.undo_shortcut()
+                    } else {
+                        String::new()
+                    };
+                    self.show_drag_notice(req.work_area, req.dpi, notice, undo);
+                }
+                #[cfg(not(feature = "panels-preview"))]
+                {
+                    if success {
+                        self.undo_toast.show(
+                            req.work_area,
+                            req.dpi,
+                            notice.text.clone(),
+                            self.undo_shortcut(),
+                        );
+                    }
+                    self.last_notice = Some(notice);
                 }
             }
             Err(err) => {
-                self.last_notice = Some(HudNotice {
+                #[cfg(feature = "panels-preview")]
+                let text = match err {
+                    IpcError::Daemon { message, .. } => message,
+                    IpcError::Transport(_) => "未连接到窗口服务，未排布".into(),
+                    _ => "未收到排布结果，请核对窗口位置".into(),
+                };
+                #[cfg(not(feature = "panels-preview"))]
+                let text = err.to_string();
+                let notice = HudNotice {
                     severity: NoticeSeverity::Error,
-                    text: err.to_string(),
-                });
+                    text,
+                };
+                #[cfg(feature = "panels-preview")]
+                self.show_drag_notice(req.work_area, req.dpi, notice, String::new());
+                #[cfg(not(feature = "panels-preview"))]
+                {
+                    self.last_notice = Some(notice);
+                }
             }
         }
         if self.live_group_chrome.is_active() {
@@ -1311,7 +1402,7 @@ impl HostApp {
         self.live_group_chrome.set_theme(next_theme);
     }
     fn on_theme_change(&mut self) {
-        let next_theme = self.settings.theme.resolve(query_system_theme());
+        let next_theme = self.settings.resolved_theme(query_system_theme());
         self.refresh_appearance(next_theme);
         let next_icon = build_tray_icon();
         if !next_icon.0.is_null() {
@@ -1553,7 +1644,7 @@ unsafe extern "system" fn host_wnd_proc(
                     .drag_monitor
                     .on_move_size_end(HWND(wparam.0 as *mut core::ffi::c_void))
                 {
-                    app.commit_drag_drop(req);
+                    app.complete_drag(req);
                 }
                 return LRESULT(0);
             }
@@ -1563,7 +1654,9 @@ unsafe extern "system" fn host_wnd_proc(
                     return LRESULT(0);
                 }
                 if wparam.0 == TIMER_DRAG_TICK {
-                    app.drag_monitor.on_tick();
+                    if let Some(outcome) = app.drag_monitor.on_tick() {
+                        app.complete_drag(outcome);
+                    }
                     #[cfg(feature = "panels-preview")]
                     if app.undo_toast.is_visible() && app.drag_monitor.overlay().is_visible() {
                         app.undo_toast.hide();

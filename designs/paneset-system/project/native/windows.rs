@@ -3,8 +3,8 @@ use crate::theme::{BackdropKind, Palette, Rgba, ThemeMode};
 
 pub const fn rgba(pair: tokens::ThemePair, mode: ThemeMode) -> Rgba {
     let value = match mode {
-        ThemeMode::Light => pair[0],
         ThemeMode::Dark => pair[1],
+        _ => pair[0],
     };
     Rgba::from_hex(value >> 8, (value & 255) as f32 / 255.)
 }
@@ -16,7 +16,7 @@ pub fn palette(mode: ThemeMode, transparency: Option<u8>, backdrop: BackdropKind
 pub const fn for_mode(mode: ThemeMode) -> Palette {
     let mut p = match mode {
         ThemeMode::Dark => Palette::obsidian(),
-        ThemeMode::Light => Palette::alabaster(),
+        _ => Palette::alabaster(),
     };
     p.hud_bg_translucent = rgba(tokens::CANVAS, mode);
     p.hud_bg_solid = rgba(tokens::CANVAS, mode);

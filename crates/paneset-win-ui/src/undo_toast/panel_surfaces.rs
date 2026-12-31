@@ -19,6 +19,11 @@ fn undo_and_dismiss_remain_distinct_at_high_dpi_with_long_and_unavailable_shortc
                     .unwrap();
             let view = ToastView {
                 message,
+                severity: if undo_label.is_empty() {
+                    crate::state::NoticeSeverity::Warning
+                } else {
+                    crate::state::NoticeSeverity::Info
+                },
                 undo_label,
                 remaining_frac: 0.5,
                 hovered: Some(HitTarget::ToastUndo),

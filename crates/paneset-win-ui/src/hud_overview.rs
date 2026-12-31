@@ -47,6 +47,7 @@ use crate::d2d::{
 #[cfg(not(feature = "panels-preview"))]
 use crate::layout_box::controls as dim;
 use crate::layout_box::{DipRect, DpiScale, project_rect_into};
+#[cfg(not(feature = "panels-preview"))]
 use crate::motion::Track;
 use crate::state::{
     FocusZone, HitMap, HitTarget, HudNotice, NoticeSeverity, Surface1State, WindowScope,
@@ -152,6 +153,8 @@ struct HudInner {
     pending_scroll: Option<f32>,
     #[cfg(feature = "panels-preview")]
     row_wheel: std::cell::Cell<i32>,
+    #[cfg(feature = "panels-preview")]
+    focus_before_ime: Option<FocusZone>,
 }
 
 pub struct OverviewHud {
@@ -227,6 +230,8 @@ impl OverviewHud {
             pending_scroll: None,
             #[cfg(feature = "panels-preview")]
             row_wheel: std::cell::Cell::new(0),
+            #[cfg(feature = "panels-preview")]
+            focus_before_ime: None,
         }));
         let ptr = (&*inner as *const RefCell<HudInner>) as isize;
         unsafe {
@@ -599,6 +604,10 @@ impl Drop for OverviewHud {
 
 fn hide_hud_inner(hwnd: HWND, inner: &mut HudInner) {
     inner.visible = false;
+    #[cfg(feature = "panels-preview")]
+    {
+        inner.focus_before_ime = None;
+    }
     inner.preview_started = None;
     inner.pending_scroll = None;
     inner.showing = false;
@@ -2620,6 +2629,10 @@ unsafe extern "system" fn hud_wnd_proc(
         WM_IME_STARTCOMPOSITION => {
             if let Ok(mut inner) = cell.try_borrow_mut() {
                 let caret = inner.search_caret_px;
+                #[cfg(feature = "panels-preview")]
+                {
+                    inner.focus_before_ime = inner.state.as_ref().map(|s| s.focus_zone);
+                }
                 if let Some(state) = &mut inner.state
                     && !state.stage_controls()
                 {
@@ -2674,8 +2687,16 @@ unsafe extern "system" fn hud_wnd_proc(
         }
         WM_IME_ENDCOMPOSITION => {
             if let Ok(mut inner) = cell.try_borrow_mut() {
+                #[cfg(feature = "panels-preview")]
+                let previous = inner.focus_before_ime.take();
                 if let Some(state) = &mut inner.state {
                     state.search.end_composition();
+                    #[cfg(feature = "panels-preview")]
+                    if state.search.is_empty()
+                        && let Some(zone) = previous
+                    {
+                        state.focus_zone = zone;
+                    }
                 }
                 if inner.visible {
                     render_and_sync_hud(hwnd, &mut inner);
@@ -2726,7 +2747,10 @@ unsafe extern "system" fn hud_wnd_proc(
                     #[cfg(feature = "panels-preview")]
                     {
                         inner.state.as_ref().is_some_and(|s| {
-                            x >= panels_preview::Layout::new(v.bounds_dip(), s).rail.x
+                            let y = DpiScale::from_dpi(inner.dpi).to_dip(cursor.y as f32);
+                            panels_preview::Layout::new(v.bounds_dip(), s)
+                                .rail
+                                .is_some_and(|rail| rail.contains(x, y))
                         })
                     }
                     #[cfg(not(feature = "panels-preview"))]
@@ -2814,6 +2838,12 @@ unsafe extern "system" fn hud_wnd_proc(
                     .hit_map
                     .hit_test(scale.to_dip(x_px), scale.to_dip(y_px));
                 if let Some(target) = hit {
+                    #[cfg(feature = "panels-preview")]
+                    if let Some(state) = &mut inner.state
+                        && matches!(state.focus_zone, FocusZone::Control(_))
+                    {
+                        state.focus_zone = FocusZone::Grid;
+                    }
                     handle_hud_click(hwnd, &mut inner, target);
                 }
             }
@@ -2851,6 +2881,39 @@ fn handle_hud_click(hwnd: HWND, inner: &mut HudInner, target: HitTarget) {
         panels_preview::clear_hint(state);
     }
     match target {
+        #[cfg(feature = "panels-preview")]
+        HitTarget::ToggleOrder | HitTarget::PreviewWindow(_) => {
+            if let Some(state) = inner.state.as_mut() {
+                panels_preview::clear_hint(state);
+                if let HitTarget::PreviewWindow(index) = target {
+                    if state.order_expanded {
+                        state.focus_candidate(index);
+                        if state.focused_candidate() != Some(index) {
+                            state.notice = Some(HudNotice {
+                                severity: NoticeSeverity::Info,
+                                text: "该窗口在当前范围外，仍保留选择".into(),
+                            });
+                        }
+                    } else {
+                        state.order_expanded = true;
+                        state.reveal_selected = state.order_of(index);
+                        state.focus_zone = FocusZone::Control(target);
+                    }
+                } else {
+                    state.order_expanded = !state.order_expanded;
+                    if matches!(state.focus_zone, FocusZone::Control(_)) {
+                        state.focus_zone = FocusZone::Control(HitTarget::ToggleOrder);
+                    }
+                }
+                state.hovered = None;
+                if let Some(surface) = &inner.surface {
+                    let grid = panels_preview::Layout::new(surface.bounds_dip(), state).grid;
+                    grid_geometry(grid, state, state.filtered_candidate_indices().len());
+                    ensure_focused_card_visible(state, grid);
+                }
+            }
+            render_and_sync_hud(hwnd, inner);
+        }
         #[cfg(feature = "panels-preview")]
         HitTarget::BeginReplacement => {
             if let Some(state) = &mut inner.state {
@@ -3015,14 +3078,27 @@ fn handle_hud_click(hwnd: HWND, inner: &mut HudInner, target: HitTarget) {
         }
         HitTarget::MoveSelected(cand_idx, delta) => {
             if let Some(state) = &mut inner.state {
+                #[cfg(feature = "panels-preview")]
+                let in_queue =
+                    state.order_expanded && matches!(state.focus_zone, FocusZone::Control(_));
                 state.focus_candidate(cand_idx);
                 state.move_selected(cand_idx, delta);
+                #[cfg(feature = "panels-preview")]
+                if in_queue {
+                    state.focus_zone = FocusZone::Control(HitTarget::PreviewWindow(cand_idx));
+                } else {
+                    ensure_focused_card_visible(state, inner.cards_viewport_dip);
+                }
             }
             render_and_sync_hud(hwnd, inner);
         }
         HitTarget::RemoveSelected(cand_idx) => {
             if let Some(state) = &mut inner.state {
                 state.toggle_candidate(cand_idx);
+                #[cfg(feature = "panels-preview")]
+                if matches!(state.focus_zone, FocusZone::Control(_)) {
+                    state.focus_zone = FocusZone::Control(HitTarget::ToggleOrder);
+                }
             }
             render_and_sync_hud(hwnd, inner);
         }
@@ -3044,7 +3120,15 @@ fn handle_hud_click(hwnd: HWND, inner: &mut HudInner, target: HitTarget) {
                 if !preview.can_confirm {
                     state.notice = Some(HudNotice {
                         severity: NoticeSeverity::Info,
-                        text: preview.message,
+                        text: if cfg!(feature = "panels-preview")
+                            && state.search.is_empty()
+                            && state.selected().len() < 2
+                            && state.selected().iter().all(|item| item.valid)
+                        {
+                            "请至少选择 2 扇窗口".into()
+                        } else {
+                            preview.message
+                        },
                     });
                     render_and_sync_hud(hwnd, inner);
                 } else {

@@ -19,6 +19,7 @@ pub(super) fn cancel_gesture(inner: &mut ChromeInner) {
     inner.capsule_drag = None;
     inner.capsule_hovered = None;
     inner.capsule_tracking_leave = false;
+    inner.capsule_mouse_inside = false;
     unsafe {
         if GetCapture() == inner.capsule_hwnd {
             let _ = ReleaseCapture();
@@ -26,14 +27,23 @@ pub(super) fn cancel_gesture(inner: &mut ChromeInner) {
     }
 }
 
-pub(super) fn compute_capsule_x(group: &LiveGroupInfo, width: i32) -> i32 {
+fn compute_capsule_x(group: &LiveGroupInfo, width: i32) -> i32 {
     group.work_area.x + group.work_area.width / 2 - width / 2
 }
 
-pub(super) fn compute_capsule_y(group: &LiveGroupInfo, height: i32) -> i32 {
+fn compute_capsule_y(group: &LiveGroupInfo, height: i32) -> i32 {
     let work = group.work_area;
-    let margin = (height / 3).min((work.height - height).max(0));
-    work.y + (work.height - height - margin).max(0)
+    let frame = group.bounding_box;
+    let gap = height / 6;
+    let bottom = work.y + work.height;
+    if frame.y + frame.height + gap + height <= bottom {
+        return frame.y + frame.height + gap;
+    }
+    if frame.y - gap - height >= work.y {
+        return frame.y - gap - height;
+    }
+    let margin = (height + gap).min((work.height - height).max(0) / 2);
+    bottom - height - margin
 }
 
 pub(super) fn clamp_position(area: Rect, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
@@ -41,6 +51,61 @@ pub(super) fn clamp_position(area: Rect, x: i32, y: i32, w: i32, h: i32) -> (i32
         x.clamp(area.x, area.x + (area.width - w).max(0)),
         y.clamp(area.y, area.y + (area.height - h).max(0)),
     )
+}
+
+pub(super) fn position(
+    group: &LiveGroupInfo,
+    bar: Rect,
+    moved: bool,
+    scale: DpiScale,
+) -> (i32, i32) {
+    let (x, y) = if moved {
+        (bar.x, bar.y)
+    } else {
+        (
+            compute_capsule_x(group, bar.width),
+            compute_capsule_y(group, scale.to_px_i32(CAPSULE_H_DIP)),
+        )
+    };
+    park(group, Rect { x, y, ..bar }, scale)
+}
+
+pub(super) fn move_capsule(inner: &mut ChromeInner, x: i32, y: i32) {
+    if (x, y) == (inner.capsule_rect.x, inner.capsule_rect.y) {
+        return;
+    }
+    let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    if unsafe { SetWindowPos(inner.capsule_hwnd, None, x, y, 0, 0, flags) }.is_ok() {
+        inner.capsule_rect.x = x;
+        inner.capsule_rect.y = y;
+    }
+}
+
+pub(super) fn park(group: &LiveGroupInfo, bar: Rect, scale: DpiScale) -> (i32, i32) {
+    let area = group.work_area;
+    let (x, y) = clamp_position(area, bar.x, bar.y, bar.width, bar.height);
+    let radius = scale.to_px_i32(24.);
+    let half_width = gutter_width(group.gap, scale) / 2 + scale.to_px_i32(4.);
+    for seam in &group.seams {
+        let middle = seam.y + seam.height / 2;
+        if x >= seam.x + half_width
+            || x + bar.width <= seam.x - half_width
+            || y >= middle + radius
+            || y + bar.height <= middle - radius
+        {
+            continue;
+        }
+        let above = middle - radius - bar.height;
+        let below = middle + radius;
+        let nearest = [above, below]
+            .into_iter()
+            .filter(|&top| top >= area.y && top + bar.height <= area.y + area.height)
+            .min_by_key(|&top| top.abs_diff(y));
+        if let Some(top) = nearest {
+            return (x, top);
+        }
+    }
+    (x, y)
 }
 
 pub(super) fn badge_position(inner: &ChromeInner, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
@@ -65,7 +130,11 @@ pub(super) fn badge_position(inner: &ChromeInner, x: i32, y: i32, w: i32, h: i32
 }
 
 pub(super) fn gutter_width(gap: i32, scale: DpiScale) -> i32 {
-    gap.clamp(scale.to_px_i32(10.), scale.to_px_i32(16.))
+    if gap >= scale.to_px_i32(6.) {
+        gap.min(scale.to_px_i32(16.))
+    } else {
+        scale.to_px_i32(10.)
+    }
 }
 
 pub(super) fn preview_seam(group: &LiveGroupInfo, index: usize, x: i32) -> Option<LiveGroupSeam> {
@@ -141,16 +210,31 @@ struct Toolbar {
 
 impl Toolbar {
     fn new(bounds: DipRect) -> Self {
-        let (status, actions) = bounds.split_right((bounds.w * 0.39).min(88.), 6.);
-        let (grip, rest) = status.split_left((bounds.w * 0.105).min(24.), 0.);
-        let (sync, caption) = rest.split_left((bounds.w * 0.16).min(36.), 2.);
-        let right = actions.inset_all(6.);
+        let narrow = bounds.w < 192.;
+        let (status, actions) = if narrow {
+            bounds.split_right(68., 0.)
+        } else {
+            bounds.split_right((bounds.w * 0.39).min(88.), 6.)
+        };
+        let (grip, rest) = status.split_left(
+            if narrow {
+                12.
+            } else {
+                (bounds.w * 0.105).min(24.)
+            },
+            0.,
+        );
+        let (sync, caption) = rest.split_left(
+            (bounds.w * 0.16).clamp(28., 36.),
+            if narrow { 0. } else { 2. },
+        );
+        let right = actions.inset(if narrow { 4. } else { 6. }, 6.);
         let (swap, undo) = right.split_left(((right.w - 4.) * 0.5).max(0.), 4.);
         Self {
             status,
             actions,
             grip,
-            caption: caption.inset(3., 3.),
+            caption: caption.inset(if narrow { 0. } else { 3. }, 3.),
             buttons: [
                 (sync.inset(0., 6.), HitTarget::LiveGroupSyncScroll),
                 (swap, HitTarget::LiveGroupSwap),
@@ -165,6 +249,12 @@ impl Toolbar {
             let dy = (y - r.y - r.h * 0.5).abs() - r.h * 0.5 + radius;
             r.contains(x, y) && dx.max(0.).hypot(dy.max(0.)) <= radius
         };
+        if self.status.right() == self.actions.x {
+            return rounded(DipRect {
+                w: self.status.w + self.actions.w,
+                ..self.status
+            });
+        }
         rounded(self.status)
             || rounded(self.actions)
             || (x >= self.status.right()
@@ -234,10 +324,14 @@ fn paint_toolbar(
     hits: &mut HitMap,
 ) {
     let bar = Toolbar::new(p.bounds_dip);
-    for r in [bar.status, bar.actions] {
-        p.fill_rounded_rect(r, corner::TRAY, pal.hud_bg_solid);
+    if bar.status.right() == bar.actions.x {
+        p.fill_rounded_rect(p.bounds_dip, corner::TRAY, pal.hud_bg_solid);
+    } else {
+        for r in [bar.status, bar.actions] {
+            p.fill_rounded_rect(r, corner::TRAY, pal.hud_bg_solid);
+        }
+        p.panel_joint(bar.status, bar.actions, Relation::Tight, pal.hud_bg_solid);
     }
-    p.panel_joint(bar.status, bar.actions, Relation::Tight, pal.hud_bg_solid);
     for x in [-2.5, 2.5] {
         for y in [-5., 0., 5.] {
             let dot = DipRect::new(bar.grip.w * 0.5 + x - 1., bar.grip.h * 0.5 + y - 1., 2., 2.);
@@ -253,22 +347,31 @@ fn paint_toolbar(
         Some(HitTarget::LiveGroupSyncScroll) if !group.sync_scroll_eligible => "暂不支持",
         Some(HitTarget::LiveGroupSyncScroll) => "同步滚动",
         Some(HitTarget::LiveGroupSwap) => "交换位置",
-        Some(HitTarget::LiveGroupDissolve) if group.origin_snapshot_id.is_none() => "解散活组",
-        Some(HitTarget::LiveGroupDissolve) if compact => "解散恢复",
-        Some(HitTarget::LiveGroupDissolve) => "解散并恢复",
-        _ if group.sync_scroll && compact => "已同步",
+        Some(HitTarget::LiveGroupDissolve) if group.origin_snapshot_id.is_none() => "保留位置",
+        Some(HitTarget::LiveGroupDissolve) => "恢复原位",
+        _ if group.sync_scroll && compact => "同步中",
         _ if group.sync_scroll => "同步滚动中",
         _ => "已联动",
     };
     let (readout, hint) = bar.caption.split_top(22., 0.);
-    let mut value = ratio(group, None);
+    let unlink = hover == Some(HitTarget::LiveGroupDissolve);
+    let mut value = if unlink {
+        "解除联动".into()
+    } else {
+        ratio(group, None)
+    };
     if compact {
         value.retain(|c| c != ' ');
     }
-    let ink = if hover == Some(HitTarget::LiveGroupDissolve) {
+    let ink = if unlink {
         pal.crimson
-    } else {
+    } else if hover == Some(HitTarget::LiveGroupSyncScroll)
+        && !group.sync_scroll_eligible
+        && !group.sync_scroll
+    {
         pal.ink_secondary
+    } else {
+        pal.accent_strong
     };
     p.draw_text_tabular(
         &value,
@@ -278,7 +381,7 @@ fn paint_toolbar(
         } else {
             TextStyle::SmallMedium
         },
-        pal.ink_primary,
+        if unlink { pal.crimson } else { pal.ink_primary },
         TextAlign::Center,
         true,
     );
@@ -315,7 +418,24 @@ fn paint_toolbar(
         match target {
             HitTarget::LiveGroupSyncScroll => p.draw_icon_link(glyph, ink),
             HitTarget::LiveGroupSwap => p.draw_icon_swap(glyph, ink),
-            _ => p.draw_icon_undo(glyph, ink),
+            _ => {
+                p.draw_icon_link(glyph, ink);
+                let bg = if hovered {
+                    pal.crimson_soft
+                } else {
+                    pal.hud_bg_solid
+                };
+                for (width, color) in [(4., bg), (1.5, ink)] {
+                    p.draw_line_round(
+                        glyph.x + 3.,
+                        glyph.y + 3.,
+                        glyph.right() - 3.,
+                        glyph.bottom() - 3.,
+                        width,
+                        color,
+                    );
+                }
+            }
         }
     }
 }

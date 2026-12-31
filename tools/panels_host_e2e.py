@@ -11,7 +11,7 @@ import win32gui as gui
 import win32process
 
 from keyboard_e2e import expect_focus, profile_bytes
-from panels_keyboard import click
+from panels_keyboard import click, size
 from panels_replace_e2e import expect_windows, positions, rect
 from paper_preview_e2e import USER, close, desktop_name, locate, main, wait
 from stage_e2e import close_window, create_windows, request
@@ -137,13 +137,19 @@ def keyboard_replace(exe, temp, windows):
         assert len(history) == 1
         print("自动显示、再次启动唤起已有预览、键盘创建联动组通过", flush=True)
 
+        def begin_replacement():
+            width, height = size(hud)
+            compact = height < 480 or width < 760
+            inset = 66 if compact else 84 if height < 600 else 108
+            click(hud, width - 80, height - inset)
+
         for index in (1, 0):
             foreground = gui.GetForegroundWindow()
             ids = grid()
             hotkey(1)
             wait(lambda: gui.IsWindowVisible(hud))
             pick(ids, [source])
-            click(hud, 1200, 548)
+            begin_replacement()
             key(wc.VK_ESCAPE)
             assert gui.IsWindowVisible(hud), "换窗取消后应返回选窗"
             expect_windows("取消换窗", placed)
@@ -181,7 +187,7 @@ def keyboard_replace(exe, temp, windows):
         hotkey(1)
         wait(lambda: gui.IsWindowVisible(hud))
         pick(ids, [source])
-        click(hud, 1200, 548)
+        begin_replacement()
         user = ctypes.WinDLL("user32", use_last_error=True)
         user.GetPropW.restype = ctypes.c_void_p
         marker = "PaneSet.Review.81c720da"

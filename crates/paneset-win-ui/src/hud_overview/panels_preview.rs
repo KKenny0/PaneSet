@@ -6,6 +6,7 @@ use crate::theme::Rgba;
 mod inspector;
 #[cfg(test)]
 mod tests;
+mod tray;
 
 pub(super) const CARD_GAP_DIP: f32 = 14.;
 const TITLE_HEIGHT: f32 = 38.;
@@ -15,14 +16,19 @@ pub(super) fn columns(width: f32) -> usize {
         1
     } else if width < 630. {
         2
-    } else {
+    } else if width < 1100. {
         3
+    } else {
+        4
     }
 }
 
 pub(super) fn card_height(grid: DipRect) -> f32 {
     let cols = columns(grid.w) as f32;
     let width = (grid.w + CARD_GAP_DIP) / cols - CARD_GAP_DIP;
+    if cols == 4. && grid.h >= 496. {
+        return ((grid.h - 2. * CARD_GAP_DIP) / 3.).floor();
+    }
     let natural = (width * 0.58 + TITLE_HEIGHT).round().clamp(136., 218.);
     let pair = (grid.h - CARD_GAP_DIP) * 0.5;
     let limit = if pair >= 78. { pair } else { grid.h };
@@ -40,58 +46,97 @@ pub(super) fn preview_rect(cell: DipRect) -> DipRect {
 pub(super) fn size(w: f32, h: f32, state: &Surface1State) -> (f32, f32) {
     let width = (w - 32.).clamp(1., 1294.);
     let height = (h - 16.).clamp(1., 800.);
-    let layout = Layout::new(DipRect::new(0., 0., width, height), state);
-    let short = state.candidates().len() <= columns(layout.grid.w) * 2
+    let short = state.candidates().len() <= columns(width.min(953.) - 76.) * 2
         && state.minimized_windows.is_empty();
-    let desired = if short {
-        590. + if state.stage.is_some() { 40. } else { 0. }
+    if short {
+        let extra = if state.stage.is_some() { 40. } else { 0. };
+        (width.min(953.), height.min(686. + extra))
     } else {
-        800.
-    };
-    (width, height.min(desired))
+        (width, height)
+    }
 }
 
 pub(super) struct Layout {
+    main: DipRect,
     header: DipRect,
     pub(super) grid: DipRect,
-    pub(super) rail: DipRect,
+    pub(super) rail: Option<DipRect>,
+    tray: Option<DipRect>,
     footer: DipRect,
     stage: Option<DipRect>,
+    pad: f32,
 }
 
 impl Layout {
     pub(super) fn new(bounds: DipRect, state: &Surface1State) -> Self {
-        let stage = state.stage.as_ref().map(|_| {
-            let row = bounds.split_bottom(48., 0.).1.inset(18., 9.);
-            row.split_right(320., 0.).1
-        });
-        let area = bounds
-            .split_bottom(if stage.is_some() { 40. } else { 0. }, 0.)
-            .0;
-        let pad = if area.h < 480. || area.w < 760. {
-            10.
-        } else if area.w < 1100. {
+        let (area, stage) = if state.stage.is_some() {
+            let (area, row) = bounds.split_bottom(40., 0.);
+            (area, Some(row.inset(12., 5.).split_right(320., 0.).1))
+        } else {
+            (bounds, None)
+        };
+        let compact = area.h < 480. || area.w < 760.;
+        let tight = area.h < 600. || compact;
+        let pad: f32 = if compact {
+            8.
+        } else if tight {
             16.
         } else {
-            24.
+            28.
         };
-        let gap = (pad - 4_f32).max(8.);
-        let (header, rest) = area.inset_all(pad).split_top(40., gap);
-        let (body, footer) = rest.split_bottom(36., gap);
-        let width = if body.w < 760. {
-            (body.w * 0.40).clamp(212., 266.)
-        } else if body.w < 980. {
-            282.
+        let gap = if compact { 4. } else { 8. };
+        let shell = area.inset_all(if compact { 5. } else { 10. });
+        let (body, footer) = shell.split_bottom(if tight { 32. } else { 48. }, gap);
+        let (main, mut rail, tray) = if state.order_expanded || state.replacement.is_some() {
+            let width = (body.w * 0.28).clamp(224., 328.).min(body.w * 0.55);
+            let (main, rail) = body.split_right(width.round(), gap);
+            (main, Some(rail), None)
         } else {
-            (body.w * 0.27).clamp(308., 362.).round()
+            let h = if compact {
+                50.
+            } else if tight {
+                62.
+            } else {
+                84.
+            };
+            let (main, tray) = body.split_bottom(h, gap);
+            (main, None, Some(tray))
         };
-        let (grid, rail) = body.split_right(width.min(body.w * 0.55), gap);
+        let pad = if main.w < 700. { pad.min(12.) } else { pad };
+        let inside = main.inset(
+            pad,
+            if compact {
+                6.
+            } else if tight {
+                12.
+            } else {
+                20.
+            },
+        );
+        let (header, grid) = inside.split_top(
+            if compact { 32. } else { 38. },
+            if compact { 6. } else { 16. },
+        );
+        let header = if let Some(side) = &mut rail
+            && main.w < 650.
+        {
+            *side = side.split_top(grid.y - side.y, 0.).1;
+            DipRect {
+                w: body.w - 2. * pad,
+                ..header
+            }
+        } else {
+            header
+        };
         Self {
+            main,
             header,
             grid,
             rail,
+            tray,
             footer,
             stage,
+            pad,
         }
     }
 }
@@ -105,23 +150,69 @@ pub(super) fn paint(
     badges: &mut Vec<Badge>,
 ) -> POINT {
     let layout = Layout::new(p.bounds_dip, state);
+    let surface = pal.footer_bg;
+    p.fill_rounded_rect(
+        p.bounds_dip.inset_all(p.one_px()),
+        HUD_RADIUS_DIP,
+        pal.rail_bg,
+    );
+    p.panel_layer(surface, || {
+        for area in [layout.main, layout.footer] {
+            p.fill_rounded_rect(area, corner::PANEL, surface);
+        }
+        if layout.header.right() > layout.main.right() {
+            p.fill_rounded_rect(layout.header.inset_all(-4.), corner::CONTROL, surface);
+        }
+        if let Some(bar) = layout.tray {
+            p.fill_rounded_rect(bar, corner::PANEL, surface);
+            p.panel_joint(layout.main, bar, Relation::Pair, surface);
+            p.panel_joint(bar, layout.footer, Relation::Child, surface);
+        } else {
+            p.panel_joint(layout.main, layout.footer, Relation::Pair, surface);
+        }
+    });
     let caret = header(p, pal, layout.header, state, hits);
     grid(p, pal, layout.grid, state, available, hits, badges);
     let preview = state.evaluate_preview();
     let ordered = state.selected_candidate_indices();
-    inspector::paint(p, pal, layout.rail, state, hits, &preview, &ordered);
-    let key = badges
-        .iter()
-        .filter_map(|b| match b.label {
-            Label::Key(key, _) => Some(key),
-            _ => None,
-        })
-        .max_by_key(|&key| (key == b'W', key == b'Q'));
-    footer(p, pal, layout.footer, state, hits, &preview, key);
+    let hidden = hidden_count(state);
+    let bar = tray::Selection {
+        state,
+        ordered: &ordered,
+        preview: &preview,
+        hidden,
+    };
+    if let Some(area) = layout.tray {
+        bar.paint(p, pal, area.inset(layout.pad, 0.), hits);
+    }
+    let mut footer_row = layout.footer.inset(layout.pad, 0.);
+    if let Some(rail) = layout.rail {
+        let (rest, button) =
+            footer_row.split_right(if footer_row.w < 600. { 102. } else { 132. }, 8.);
+        footer_row = rest;
+        bar.confirm(p, pal, centered(button, button.w, 36.), hits);
+        inspector::paint(p, pal, rail, state, hits, &preview, &ordered);
+    }
+    let (footer_row, tools) = footer_row.split_right(64., 8.);
+    let (settings, close) = tools.split_left(32., 0.);
+    p.draw_icon_settings(centered(settings, 16., 16.), pal.ink_secondary);
+    p.draw_icon_close(centered(close, 14., 14.), pal.ink_secondary);
+    hits.push(settings, HitTarget::OpenSettings);
+    hits.push(close, HitTarget::CloseHud);
+    footer(p, pal, footer_row, state, hits, (&preview, hidden), badges);
     if let Some(row) = layout.stage
         && state.replacement.is_none()
     {
         crate::stage::entry(p, pal, row, state, hits);
+    }
+    if let FocusZone::Control(target) = state.focus_zone {
+        let rect = hits.bounds_for(target).or_else(|| {
+            state.focus_zone = FocusZone::Control(HitTarget::ToggleOrder);
+            hits.bounds_for(HitTarget::ToggleOrder)
+        });
+        if let Some(rect) = rect {
+            p.stroke_rounded_rect(rect.inset_all(1.), corner::CONTROL, 2., pal.accent_ring);
+        }
     }
     caret
 }
@@ -238,10 +329,10 @@ fn header(
     state: &Surface1State,
     hits: &mut HitMap,
 ) -> POINT {
-    let wide = row.w >= 900.;
+    let wide = row.w >= 650.;
     let gap = if wide { 16. } else { 8. };
     let (brand, rest) = row.split_left(if wide { 122. } else { 26. }, gap);
-    p.draw_paneset_mark(brand.x, brand.y + 7., 26., pal.accent);
+    p.draw_paneset_mark(brand.x, brand.y + (brand.h - 26.) * 0.5, 26., pal.accent);
     if wide {
         p.draw_text(
             "选窗排布",
@@ -252,7 +343,7 @@ fn header(
             true,
         );
     }
-    let (scope, rest) = rest.split_left(if wide { 100. } else { 86. }, gap);
+    let (scope, rest) = rest.split_left(if wide { 100. } else { 76. }, gap);
     let scope = scope.inset(0., 3.);
     p.fill_rounded_rect(scope, corner::CONTROL, pal.rail_bg);
     for (i, (kind, text)) in [
@@ -274,15 +365,9 @@ fn header(
         );
         hits.push(btn, HitTarget::Scope(kind));
     }
-    let (rest, tools) = rest.split_right(68., 8.);
-    let (settings, close) = tools.split_left(34., 0.);
-    p.draw_icon_settings(centered(settings, 16., 16.), pal.ink_secondary);
-    p.draw_icon_close(centered(close, 14., 14.), pal.ink_secondary);
-    hits.push(settings, HitTarget::OpenSettings);
-    hits.push(close, HitTarget::CloseHud);
     let n = state.displays.len();
-    let display_w = (n as f32 * if wide { 70. } else { 50. }).min((rest.w * 0.46).min(300.));
-    let (rest, displays) = rest.split_right(display_w, gap);
+    let display_w = (n as f32 * if wide { 70. } else { 46. }).min((rest.w * 0.32).min(300.));
+    let (displays, rest) = rest.split_left(display_w, gap);
     if n > 0 {
         let displays = displays.inset(0., 3.);
         p.fill_rounded_rect(displays, corner::CONTROL, pal.rail_bg);
@@ -319,8 +404,14 @@ fn header(
             hits.push(btn, HitTarget::DisplayTile(display.id));
         }
     }
-    let compact = rest.w < 430.;
-    let (rest, undo) = rest.split_right(
+    let reserve = if state.snapshots.is_empty() {
+        112.
+    } else {
+        148.
+    };
+    let (actions, field) = rest.split_right((rest.w - reserve).clamp(76., 244.), 6.);
+    let compact = actions.w < 240.;
+    let (rest, undo) = actions.split_right(
         if state.snapshots.is_empty() {
             0.
         } else if compact {
@@ -343,18 +434,20 @@ fn header(
         );
         hits.push(undo, HitTarget::UndoLatest);
     }
-    let (rest, quick) = rest.split_right(
-        if rest.w >= 370. {
+    let (_, quick) = rest.split_right(
+        if rest.w >= 156. {
             156.
-        } else if rest.w >= 196. {
+        } else if rest.w >= 106. {
             106.
         } else {
-            0.
+            rest.w
         },
         8.,
     );
     if !quick.is_empty() {
-        for (idx, label) in (if quick.w > 120. {
+        for (idx, label) in (if quick.w < 100. {
+            ["近2", "近3"]
+        } else if quick.w > 120. {
             ["最近 2 窗", "最近 3 窗"]
         } else {
             ["最近 2", "最近 3"]
@@ -374,7 +467,7 @@ fn header(
             hits.push(button, HitTarget::MruQuick(idx + 2));
         }
     }
-    search(p, pal, rest.split_left(360., 0.).0, state, hits)
+    search(p, pal, field, state, hits)
 }
 
 fn search(
@@ -486,14 +579,14 @@ fn grid(
         let (fill, ink, edge) = if warning {
             (pal.amber_soft, pal.amber, pal.amber_ring)
         } else if selected {
-            (pal.accent_soft, pal.accent_strong, pal.accent)
+            (pal.hud_bg_solid, pal.ink_primary, pal.ink_primary)
         } else if hover {
             (pal.elevated_hover, pal.ink_primary, pal.border_strong)
         } else {
             (pal.card_header_bg, pal.ink_primary, pal.border)
         };
         p.fill_rounded_rect(cell, corner::TRAY, fill);
-        p.fill_top_rounded_rect(canvas, 12., pal.inset);
+        p.fill_rounded_rect(canvas, 12., pal.inset);
         if !available.contains(&info.identity.id) {
             let side = (canvas.h - 12.).clamp(0., 42.);
             p.app_icon(
@@ -548,10 +641,10 @@ fn grid(
             TextAlign::Left,
             true,
         );
-        p.stroke_rounded_rect(cell, corner::TRAY, if selected { 2. } else { 1. }, edge);
+        p.stroke_rounded_rect(canvas, corner::TRAY, if selected { 2. } else { 1. }, edge);
         let full = cell.y >= viewport.y && cell.bottom() <= viewport.bottom() + 0.01;
         if grid_active && index == state.focused_filtered_idx {
-            focus = Some((cell, full));
+            focus = Some((canvas, full));
         }
         let id = info.identity.id.0;
         if let Some(n) = order {
@@ -602,6 +695,18 @@ fn grid(
     }
 }
 
+pub(super) fn hidden_count(state: &Surface1State) -> usize {
+    if state.scope == WindowScope::AllScreens && state.search.is_empty() {
+        return 0;
+    }
+    let visible = state.filtered_candidate_indices();
+    state
+        .selected_candidate_indices()
+        .iter()
+        .filter(|i| !visible.contains(i))
+        .count()
+}
+
 pub(super) fn clear_hint(state: &mut Surface1State) {
     if state
         .notice
@@ -618,44 +723,26 @@ fn footer(
     row: DipRect,
     state: &Surface1State,
     hits: &mut HitMap,
-    preview: &paneset_core::OverviewPreview,
-    key: Option<u8>,
+    (preview, hidden): (&paneset_core::OverviewPreview, usize),
+    badges: &[Badge],
 ) {
     let count = state.selected().len();
-    let (left, button) = row.split_right(132., 16.);
-    let replacing = state.replacement.is_some();
     let can_replace = state.replacement_source().is_some();
     let enabled = preview.can_confirm || can_replace;
-    let (fill, ink) = if enabled {
-        (pal.primary, pal.ink_inverse)
+    let left = if hidden > 0 {
+        let (left, status) = row.split_right(110., 6.);
+        p.draw_text_tabular(
+            &format!("范围外已选 {hidden} 窗"),
+            status,
+            TextStyle::Caption,
+            pal.amber,
+            TextAlign::Right,
+            true,
+        );
+        left
     } else {
-        (pal.rail_bg, pal.ink_secondary)
+        row
     };
-    p.fill_rounded_rect(button, corner::CONTROL, fill);
-    p.draw_text(
-        if replacing {
-            "确认替换   Enter"
-        } else if can_replace {
-            "原位换窗   Enter"
-        } else {
-            "确认排布   Enter"
-        },
-        button,
-        TextStyle::SmallMedium,
-        ink,
-        TextAlign::Center,
-        true,
-    );
-    if enabled {
-        let action = if replacing {
-            HitTarget::ConfirmReplacement
-        } else if can_replace {
-            HitTarget::BeginReplacement
-        } else {
-            HitTarget::CommitArrange
-        };
-        hits.push(button, action);
-    }
     if let Some(choices) = &state.replacement {
         let (back, note) = left.split_left(106., 10.);
         p.fill_rounded_rect(back, corner::CONTROL, pal.hud_bg_solid);
@@ -685,6 +772,7 @@ fn footer(
         return;
     }
     let guide = keyboard::alt_guide(state);
+    let key = suggested_key(state, badges);
     if let Some(notice) = &state.notice
         && !(guide && notice.severity == NoticeSeverity::Info)
     {
@@ -719,8 +807,46 @@ fn footer(
         return;
     }
     let blocked = !enabled && (count >= 2 || !state.search.is_empty());
-    let note = match state.hovered {
+    let target = state
+        .hovered
+        .or(match state.focus_zone {
+            FocusZone::Control(target) => Some(target),
+            _ => None,
+        })
+        .filter(|target| hits.bounds_for(*target).is_some());
+    let note = match target {
         _ if state.search.is_composing() => "请先完成输入".into(),
+        Some(HitTarget::ToggleOrder) if state.order_expanded => "返回底栏   Alt + O".into(),
+        Some(HitTarget::ToggleOrder) => "展开已选窗口，调整顺序   Alt + O".into(),
+        Some(HitTarget::PreviewWindow(i)) => {
+            let window = &state.candidates()[i].info;
+            let order = state.order_of(i).unwrap_or_default();
+            let details = format!(
+                "{} · {}",
+                window.app_name,
+                display_label(state, window.display_id)
+            );
+            let width = p.measure_text_width(&details, TextStyle::Small, left.w);
+            let title = if window.title.is_empty() {
+                &window.app_name
+            } else {
+                &window.title
+            };
+            let title = state.titles.label(
+                p.ctx,
+                i,
+                title,
+                TextStyle::SmallMedium,
+                (left.w - width - 48.).max(78.),
+            );
+            format!("{order}  {title}   {details}")
+        }
+        _ if blocked
+            && state.focus_zone == FocusZone::Search
+            && state.focused_candidate().is_some() =>
+        {
+            "按 ↓ 进入列表，Shift+Enter 切换选择".into()
+        }
         _ if blocked => preview.message.clone(),
         Some(HitTarget::MruQuick(n)) => format!("排布最近使用的 {n} 个窗口"),
         Some(HitTarget::UndoLatest) => format!("恢复上次排布   {}", state.undo_shortcut),
@@ -741,29 +867,29 @@ fn footer(
                 window.title
             )
         }
+        Some(HitTarget::RotateSelected) if count == 2 => "交换顺序   Alt + S".into(),
         Some(HitTarget::RotateSelected) => "轮换顺序   Alt + S".into(),
+        Some(HitTarget::ToggleLiveGroup) => "排布后联动   Alt + G".into(),
+        Some(HitTarget::LayoutKind(_)) => "切换布局   Alt + 0–3".into(),
         _ if can_replace => "可替换活组中的一窗，或继续选窗".into(),
+        _ if state.focus_zone == FocusZone::Search => String::new(),
         _ if count == 0 => "至少选择 2 扇窗口".into(),
         _ if count == 1 => "再选 1 扇窗口".into(),
         _ if state.create_live_group => "可一起移动和调整".into(),
         _ => "窗口可独立移动".into(),
     };
     let reserve = if guide {
-        580.
-    } else if left.w >= 900. {
-        700.
-    } else if blocked {
-        180.
+        left.w
+    } else if blocked || target.is_some() || can_replace {
+        0.
+    } else if left.w > 720. {
+        512.
     } else {
-        304.
+        left.w
     };
-    let note_width = (p.measure_text_width(&note, TextStyle::Small, left.w).ceil() + 4.)
-        .min((left.w - reserve - 14.).max(0.));
-    let (keys, status) = if note_width < 60. && !blocked {
-        (left, DipRect::default())
-    } else {
-        left.split_right(note_width, 14.)
-    };
+    let note_width = (p.measure_text_width(&note, TextStyle::Small, left.w).ceil() + 6.)
+        .min((left.w - reserve).max(0.));
+    let (keys, status) = left.split_right(note_width, 12.);
     p.draw_text(
         &note,
         status,
@@ -775,63 +901,85 @@ fn footer(
     key_hints(p, pal, keys, state, key, guide);
 }
 
+fn suggested_key(state: &Surface1State, badges: &[Badge]) -> Option<(u8, bool)> {
+    let mut first = None;
+    for badge in badges {
+        if let Label::Key(key, index) = badge.label {
+            if state.order_of(index).is_none() {
+                return Some((key, true));
+            }
+            if first.is_none() || state.focused_candidate() == Some(index) {
+                first = Some((key, false));
+            }
+        }
+    }
+    first
+}
+
 fn key_hints(
     p: &FramePainter<'_>,
     pal: &Palette,
     keys: DipRect,
     state: &Surface1State,
-    key: Option<u8>,
+    key: Option<(u8, bool)>,
     guide: bool,
 ) {
-    let key = key.map(|k| char::from(k).to_string());
-    let select = key
-        .as_deref()
-        .map_or(("Space", "勾选"), |key| (key, "选窗"));
-    let escape = if state.search.is_empty() {
-        ("Esc", "取消")
-    } else {
-        ("Esc", "清空")
+    if keys.w < 48. {
+        return;
+    }
+    let letter = key.map(|(k, _)| char::from(k).to_string());
+    let select = match (key, letter.as_deref()) {
+        (Some((_, true)), Some(k)) => (k, "加选窗口"),
+        (Some((_, false)), Some(k)) => (k, "取消选择"),
+        _ => ("Space", "选窗"),
     };
-    let hints: &[(&str, &str)] = if guide && keys.w < 280. {
-        &[("0–3", "自动 / 等分 / 主辅 / 网格"), ("G", "联动")]
-    } else if guide && keys.w < 580. {
+    let toggle = (
+        "Alt+O",
+        if state.order_expanded {
+            "返回底栏"
+        } else {
+            "展开排序"
+        },
+    );
+    let hints: &[(&str, &str)] = if guide {
         &[
-            ("0", "自动"),
-            ("1", "等分"),
-            ("2", "主辅"),
-            ("3", "网格"),
+            ("0–3", "布局"),
             ("G", "联动"),
-            ("S", "轮换"),
+            ("M", "屏幕"),
+            ("S", "交换或轮换"),
             ("↑↓", "排序"),
-        ]
-    } else if guide {
-        &[
             ("L", "范围"),
-            ("M", "切屏"),
-            ("G", "联动"),
-            ("S", "轮换"),
-            ("↑↓", "排序"),
-            ("0–3", "自动 / 等分 / 主辅 / 网格"),
+            ("O", "侧栏"),
+            ("R", "换窗"),
         ]
     } else if state.focus_zone == FocusZone::Search {
         &[
-            ("Esc", "返回"),
             ("↓", "进入列表"),
+            ("Esc", "返回"),
             ("Shift+Enter", "切换选择"),
         ]
-    } else if keys.w < 300. {
-        &[select, escape, ("Alt", "快捷键")]
-    } else if keys.w < 460. {
-        &[select, ("Alt+2", "主辅"), escape, ("Alt+G", "联动")]
+    } else if matches!(state.focus_zone, FocusZone::Control(_)) {
+        &[
+            ("Tab", "下一项"),
+            ("Enter", "执行"),
+            ("Esc", "返回网格"),
+            toggle,
+        ]
+    } else if state.order_expanded {
+        &[
+            toggle,
+            ("Alt+↑↓", "排序"),
+            select,
+            ("Alt", "快捷键"),
+            ("Ctrl+Z", "撤销选择"),
+        ]
     } else {
         &[
-            key.as_deref()
-                .map_or(("Space", "勾选"), |key| (key, "字母选窗")),
-            ("Alt+2", "主辅"),
-            ("Alt+G", "联动"),
-            escape,
-            ("Ctrl+Z", "撤销选择"),
+            select,
+            toggle,
             ("Alt", "查看快捷键"),
+            ("Ctrl+Z", "撤销选择"),
+            ("Tab", "切换焦点"),
         ]
     };
     paper::key_hints(p, centered(keys, keys.w, 30.), pal, hints, TextAlign::Left);
