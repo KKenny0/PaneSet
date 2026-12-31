@@ -14,9 +14,12 @@ const small=(s)=>txt(s,'ps-muted');
 const jump=(name,z)=>attr(h('a','ps-jump',z,ic('right','sm')),{href:'#'+name});
 const ext=(to,name)=>attr(h('a','ext',name,ic('external','sm')),{href:to,target:'_blank',rel:'noopener noreferrer'});
 const screen=()=>location.hash.slice(1).split('/')[0]||'shape';
-let active=null,theme='light',motion=matchMedia('(prefers-reduced-motion:reduce)').matches?'reduce':'full';
+let active=null,theme=history.state?.theme==='dark'?'dark':'light';
+let motion=history.state?.motion??(matchMedia('(prefers-reduced-motion:reduce)').matches?'reduce':'full');
+const rememberView=(url=location.href)=>history.replaceState({theme,motion},'',url);
 let onTheme=null,review=null;
 const changetheme=()=>{
+ rememberView();
  document.documentElement.dataset.theme=theme;document.body.dataset.motion=motion;
  const dark=theme==='dark';const next=dark?'切换浅色':'切换深色';
  const th=ib(dark?'sun':'moon',next,()=>{theme=dark?'light':'dark';changetheme();onTheme?.();tools.firstElementChild.focus({preventScroll:true})});
@@ -39,6 +42,7 @@ function startup(){
  route()
 }
 function route(){
+ rememberView();
  review?.dispose();review=null;
  active?.dispose?.();active=null;onTheme=null;
  const name=titles[screen()]?screen():'shape';
@@ -50,6 +54,7 @@ function route(){
  else if(name==='components')drawLibrary();
  else if(name==='values')drawValues();
  else if(name==='research')drawStudy();
+ else if(location.hash==='#keys/compare')drawComparison();
  else drawScene(name);
  const a=nav.querySelector('[aria-current=page]');
  nav.scrollLeft=a.offsetLeft-nav.offsetLeft-16;
@@ -205,7 +210,7 @@ function reviewPicker(name,shell){
   current=rows.find(([id])=>id===value);
   selector.value=current?value:'';
   const hash='#'+name+(current?'/'+value:'');
-  if(write)history.replaceState(null,'',hash);
+  if(write)rememberView(hash);
   reference.replaceChildren();
   if(current)reference.append(h('code','',hash),jump('components/'+current[3],current[3]));
   mark(write)
@@ -241,10 +246,54 @@ function drawScene(name){
  const shell=div('scene-shell scene-'+name,active);
  const hint=div('scene-tail',small(notes[name]),btn('重新演练',()=>{active?.dispose?.();active=make();shell.replaceChildren(active)},'plain','undo'));
  const top=div('scene-label',span('ps-line',tag('本地交互预览'),span('',detail)));
- review=reviewPicker(name,shell);top.append(review.view);
+ review=reviewPicker(name,shell);
+ if(name==='keys')review.view.prepend(jump('keys/compare','原生对照'));
+ top.append(review.view);
  main.append(top,shell,hint);
 }
 
+
+function drawComparison(){
+ const shot=alt=>attr(h('img'),{alt,width:880,height:660,draggable:false});
+ const before=shot('调整前的 Windows 快捷键设置'),after=shot('调整后的 Windows 快捷键设置');
+ const seam=attr(div('compare-seam',span('','‹ ›')),{'aria-hidden':true});
+ const range=attr(h('input'),{type:'range',min:0,max:100,value:50,'aria-label':'调整前画面的显示比例','aria-describedby':'compare-help'});
+ const image=div('compare-image',after,before,seam,range);
+ const swatches=div('compare-samples');
+ const controlGutter=73;
+ const modes=seg(['调整前','左右对照','调整后'],1,i=>split([100,controlGutter,0][i]),'对照方式');
+ function split(value){
+  range.value=value;
+  image.style.setProperty('--split',value+'%');
+  seam.hidden=value===0||value===100;
+  modes.select(value===100?0:value===0?2:1,false);
+  range.setAttribute('aria-valuetext','调整前 '+value+'%，调整后 '+(100-value)+'%')
+ }
+ range.oninput=()=>split(range.valueAsNumber);
+ split(controlGutter);
+ const help=attr(small('左侧为原版，右侧为新版。拖动分界线，或用左右方向键调整。'),{id:'compare-help'});
+ const intro=div('compare-intro',tag('Windows 实拍'),h('h1','','快捷键设置'),modes,help,swatches,jump('keys','返回交互设置'));
+ main.append(div('native-compare',intro,image));
+ onTheme=async()=>{
+  const current=theme;
+  [before.src,after.src]=SETTINGS_SHOTS[current];
+  swatches.replaceChildren();
+  await Promise.all([before.decode(),after.decode()]).catch(()=>{});
+  if(!image.isConnected||theme!==current)return;
+  const canvas=h('canvas');
+  canvas.width=3;canvas.height=1;
+  const ctx=canvas.getContext('2d');
+  if(!ctx||!before.naturalWidth||!after.naturalWidth)return;
+  [[before,186,46],[after,186,46],[after,645,88]].forEach(([img,x,y],i)=>ctx.drawImage(img,x,y,1,1,i,0,1,1));
+  const pixels=ctx.getImageData(0,0,3,1).data;
+  ['原窗口背景','新窗口背景','设置区背景'].forEach((name,i)=>{
+   const hex='#'+[...pixels.slice(4*i,4*i+3)].map(n=>n.toString(16).padStart(2,'0')).join('').toUpperCase();
+   const chip=span('compare-chip');chip.style.backgroundColor=hex;
+   swatches.append(div('compare-tone',chip,span('',name),h('code','',hex)))
+  })
+ };
+ onTheme()
+}
 
 function drawIdentity(){
  const n=div('brand-grid'),large=div('large-lock'),app=div('large-app'),dark=div('brand-inks'),palette=div('brand-palette');
@@ -311,7 +360,7 @@ function drawValues(){
  }
  Object.entries(names).forEach(([k,t])=>{
   const b=btn(t,()=>{
-   history.replaceState(null,'','#values/'+k);
+   rememberView('#values/'+k);
    select(k)
   });b.dataset.id=k;buttons.append(b)
  });
@@ -340,7 +389,7 @@ function drawLibrary(){
  };
  const set=k=>{
   selected=library.find(c=>c.name===k);
-  history.replaceState(null,'','#components/'+selected.name);
+  rememberView('#components/'+selected.name);
   draw()
  };
  const find=P.SearchBox({hint:'筛选组件',onChange:v=>{const t=v.toLowerCase().trim();for(const e of menu.querySelectorAll('button'))e.hidden=!(e.textContent+e.dataset.name).toLowerCase().includes(t);for(const g of menu.children)g.hidden=![...g.querySelectorAll('button')].some(e=>!e.hidden)}});

@@ -33,6 +33,14 @@ def test(p, theme, motion, results):
     htmlp(p, out / "PaneSet.html")
     if theme == "dark":
         p.locator(".theme-tools button").first.click()
+
+    def refresh():
+        p.reload()
+        assert p.locator("html").get_attribute("data-theme") == theme
+        assert p.locator("body").get_attribute("data-motion") == (
+            "reduce" if motion == "reduce" else "full"
+        )
+
     k = p.keyboard
     m = p.mouse
     ev = p.evaluate
@@ -322,7 +330,7 @@ def test(p, theme, motion, results):
     assert loc(".token-row").count() == 1
     loc('.token-tabs button[data-id="color"]').click()
     assert p.url.endswith("#values/color")
-    p.reload()
+    refresh()
     loc(".token-row").first.wait_for()
     assert loc(".token-row").count() > 1
     go("components")
@@ -330,9 +338,36 @@ def test(p, theme, motion, results):
     assert loc(".lib-menu button:visible").count() == 1
     loc(".lib-menu button:visible").click()
     assert p.url.endswith("#components/KeyEditor")
-    p.reload()
+    refresh()
     loc(".component-info").wait_for()
     assert loc(".lib-select").input_value() == "KeyEditor"
+    go("keys")
+    loc('a[href="#keys/compare"]').click()
+    loc(".compare-tone code").first.wait_for()
+    refresh()
+    loc(".compare-tone code").first.wait_for()
+    samples = loc(".compare-tone code").all_text_contents()
+    assert samples == (
+        ["#DDDFDA", "#F1F2EE", "#FAFBF8"]
+        if theme == "light"
+        else ["#1E2427", "#202629", "#2C3336"]
+    )
+    slider = loc(".compare-image input")
+    slider.focus()
+    k.press("Home")
+    assert slider.input_value() == "0" and not loc(".compare-seam").is_visible()
+    k.press("End")
+    assert slider.input_value() == "100" and not loc(".compare-seam").is_visible()
+    k.press("ArrowLeft")
+    assert slider.input_value() == "99" and loc(".compare-seam").is_visible()
+    loc(".native-compare .ps-option").nth(1).click()
+    assert 0 < int(slider.input_value()) < 100
+    assert loc(".compare-image img").evaluate_all(
+        "imgs => imgs.length===2 && imgs.every(i=>i.naturalWidth===880 && i.naturalHeight===660)"
+    )
+    loc(".compare-intro .ps-jump").click()
+    loc(".inspect-select").wait_for()
+    assert p.url.endswith("#keys")
     for scene, count in [
         ("keys", 6),
         ("pick", 6),
@@ -353,7 +388,7 @@ def test(p, theme, motion, results):
         assert not loc(".inspect-active").count()
     go("keys")
     loc(".inspect-select").select_option("undo")
-    p.reload()
+    refresh()
     loc(".inspect-active[data-action=undo]").wait_for()
     assert loc(".inspect-ref a").get_attribute("href") == "#components/KeyEditor"
     loc(".inspect-ref a").click()

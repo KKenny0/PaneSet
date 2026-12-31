@@ -330,8 +330,22 @@ logos = {
 }
 for i in (16, 24, 32, 48, 64):
     logos["p" + str(i)] = uri(logo / "Mark" / ("dark-" + str(i) + ".png"))
+shots = {
+    theme: [
+        uri(out / "Views/Windows" / f"Shortcuts{version}{suffix}.png")
+        for version in ("Before", "")
+    ]
+    for theme, suffix in (("light", ""), ("dark", "Dark"))
+}
 prefix = (
-    "const LOGOS=" + js(logos) + ";\nconst TOKENS=" + read(proj / "tokens.json") + ";\n"
+    "const SETTINGS_SHOTS="
+    + js(shots)
+    + ";\n"
+    + "const LOGOS="
+    + js(logos)
+    + ";\nconst TOKENS="
+    + read(proj / "tokens.json")
+    + ";\n"
 )
 jsApp = read(w / "studio.js")
 styleApp = read(w / "studio.css")
