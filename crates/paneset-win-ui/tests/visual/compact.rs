@@ -1,5 +1,6 @@
 use super::*;
 use paneset_win_ui::theme::{Palette, Rgba};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_Q, VK_W};
 
 pub(super) fn check(
     hud: &OverviewHud,
@@ -9,7 +10,7 @@ pub(super) fn check(
     suffix: &str,
 ) {
     let hwnd = hud.hwnd();
-    for (width, height, key, x, y) in [(608, 304, b'Q', 559, 84), (736, 348, b'W', 684, 112)] {
+    for (width, height, key, x, y) in [(608, 304, VK_Q, 559, 84), (736, 348, VK_W, 684, 112)] {
         let work = Rect::new(320, 220, width + 32, height + 16);
         let mut state = Surface1State::new(
             vec![DisplayArea {
@@ -30,23 +31,23 @@ pub(super) fn check(
             hidden: vec![],
             blocked: vec![],
         });
-        let first = usize::from(key == b'Q');
+        let first = usize::from(key == VK_Q);
         state.toggle_candidate(first);
         assert!(actions.borrow().is_empty());
         hud.show(state, Instant::now());
         finish_scroll(hud);
         pump(100);
         assert!(hud.is_visible());
-        unsafe {
-            SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(key.into())), None);
-        }
+        keyboard::press(hwnd, 0, key);
         click(hwnd, x, y);
         capture(hwnd, &format!("hud_compact_{width}_{suffix}"));
         assert!(actions.borrow().is_empty());
-        unsafe {
-            SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(13)), None);
-        }
-        assert!(!hud.is_visible());
+        keyboard::press(hwnd, 0, VK_RETURN);
+        assert!(
+            !hud.is_visible(),
+            "compact {width} {suffix} {key:?} actions {:?}",
+            actions.borrow()
+        );
         let expected = [windows[first].identity.id, windows[1 - first].identity.id];
         let action = actions.borrow_mut().pop_front();
         assert!(

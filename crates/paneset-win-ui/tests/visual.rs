@@ -34,6 +34,8 @@ use std::{
     time::{Duration, Instant},
 };
 #[cfg(windows)]
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+#[cfg(windows)]
 use windows::{
     Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*},
     core::w,
@@ -769,8 +771,8 @@ fn windows_review() {
                 (100..600).contains(&pt.x) && (40..90).contains(&pt.y),
                 "{pt:?}"
             );
-            for vk in [13, 27] {
-                SendMessageW(hwnd, WM_KEYDOWN, Some(WPARAM(vk)), None);
+            for vk in [VK_RETURN, VK_ESCAPE] {
+                keyboard::press(hwnd, 0, vk);
                 assert!(hud.is_visible() && actions.borrow().is_empty());
             }
             SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, None, None);
@@ -789,12 +791,12 @@ fn windows_review() {
                 Some(HudAction::SetDefaultLiveGroup(true))
             ));
         }
-        unsafe {
-            DestroyWindow(backing).unwrap();
-            SendMessageW(hud.hwnd(), WM_KEYDOWN, Some(WPARAM(13)), None);
-        }
+        unsafe { DestroyWindow(backing).unwrap() };
+        keyboard::press(hud.hwnd(), 0, VK_RETURN);
         assert!(
-            matches!(actions.borrow().back(),Some(HudAction::CommitArrange{window_ids,..}) if window_ids==&[windows[1].identity.id,windows[0].identity.id])
+            matches!(actions.borrow().back(),Some(HudAction::CommitArrange{window_ids,..}) if window_ids==&[windows[1].identity.id,windows[0].identity.id]),
+            "重新选择首窗后确认排布，实际操作为 {:?}",
+            actions.borrow().back()
         );
         #[cfg(feature = "panels-preview")]
         assert!(matches!(
@@ -1221,9 +1223,7 @@ fn windows_review() {
             capture(settings.hwnd(), &format!("key_modifier_{suffix}"));
             click(settings.hwnd(), 704, 140);
             capture(settings.hwnd(), &format!("key_record_{suffix}"));
-            unsafe {
-                SendMessageW(settings.hwnd(), WM_KEYDOWN, Some(WPARAM(27)), None);
-            }
+            keyboard::press(settings.hwnd(), 0, VK_ESCAPE);
             assert!(settings.is_visible());
             assert_eq!(
                 settings.current_settings().hotkeys,
@@ -1241,9 +1241,7 @@ fn windows_review() {
             slider(WM_LBUTTONDOWN, 540);
             slider(WM_MOUSEMOVE, 754);
             assert_eq!(settings.current_settings().transparency, None);
-            unsafe {
-                SendMessageW(settings.hwnd(), WM_KEYDOWN, Some(WPARAM(27)), None);
-            }
+            keyboard::press(settings.hwnd(), 0, VK_ESCAPE);
             assert!(settings.is_visible());
             assert_eq!(settings.current_settings().transparency, None);
             slider(WM_LBUTTONDOWN, 540);

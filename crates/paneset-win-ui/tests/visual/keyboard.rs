@@ -10,7 +10,7 @@ impl Drop for ThreadKeys {
     }
 }
 
-fn press(hwnd: HWND, mods: u32, key: VIRTUAL_KEY) {
+pub(super) fn press(hwnd: HWND, mods: u32, key: VIRTUAL_KEY) {
     key_down(hwnd, mods, key, false);
 }
 

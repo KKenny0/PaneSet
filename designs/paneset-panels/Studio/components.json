@@ -374,8 +374,8 @@
     "title": "键盘选窗",
     "group": "场景",
     "height": 658,
-    "desc": "W、E 继续选择，Alt + 2 切换主辅，Enter 排布，Ctrl + Z 撤销。示例先选中预算表。",
-    "props": "initial?: number[]; group?: boolean; shortcuts?: [string,string,string]; onApply?: (state:object)=>void",
+    "desc": "W、E 加选，Alt + 2 切换主辅，Alt + G 联动，Alt + S 轮换位置。Enter 排布，Ctrl + Z 撤销。",
+    "props": "initial?: number[]; group?: boolean; shortcuts?: [string,string,string,string,string]; onApply?: (state:object)=>void",
     "example": "Overview({})",
     "width": 1260
   },
@@ -405,7 +405,7 @@
     "group": "场景",
     "height": 564,
     "desc": "快捷键和拖动修饰键共用一组底面。修改只保留在内存中。",
-    "props": "initial?: {keys:string[],mods:string[]}; onChange?: (values:{keys:string[];mods:string[]})=>void",
+    "props": "initial?: {keys:string[],mods:string[],enabled?:boolean[]}; onChange?: (values:{keys:string[];mods:string[],enabled:boolean[]})=>void",
     "example": "Settings({})",
     "width": 960
   },

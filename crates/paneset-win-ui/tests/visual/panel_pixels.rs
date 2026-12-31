@@ -6,6 +6,7 @@ use paneset_win_ui::{
     theme::{Palette, Rgba},
     tray_popover::{PopoverCommand, WM_APP_POPOVER_ACTION},
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_END, VK_HOME, VK_UP};
 
 struct Frame<'a> {
     name: &'a str,
@@ -465,14 +466,8 @@ fn check(name: &str, pixels: &[u8], width: i32, height: i32) {
     }
 }
 
-fn press(tray: &TrayPopover, vk: usize) {
-    unsafe {
-        SendMessageW(tray.hwnd(), WM_KEYDOWN, Some(WPARAM(vk)), None);
-    }
-}
-
 fn activate(tray: &TrayPopover, command: usize) {
-    press(tray, 0x0d);
+    keyboard::press(tray.hwnd(), 0, VK_RETURN);
     assert!(!tray.is_visible());
     let mut msg = MSG::default();
     assert!(
@@ -500,16 +495,16 @@ pub(super) fn manual_selection(tray: &TrayPopover, suffix: &str) {
     });
     tray.show(state, Some(POINT { x: 1000, y: 100 }));
     pump(50);
-    press(tray, 0x24);
+    keyboard::press(tray.hwnd(), 0, VK_HOME);
     capture(tray.hwnd(), &format!("tray_conflict_{suffix}"));
-    press(tray, 0x24);
+    keyboard::press(tray.hwnd(), 0, VK_HOME);
     activate(tray, PopoverCommand::SelectScreen as usize);
 }
 
 pub(super) fn restore_last(tray: &TrayPopover, steps: usize) {
-    press(tray, 0x23);
+    keyboard::press(tray.hwnd(), 0, VK_END);
     for _ in 0..3 {
-        press(tray, 0x26);
+        keyboard::press(tray.hwnd(), 0, VK_UP);
     }
     activate(
         tray,

@@ -29,6 +29,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           key: paper-preview
@@ -40,6 +41,7 @@ jobs:
           python tools/design_system_guard_e2e.py
           python designs/paneset-panels/Studio/build.py --check
           npm exec --yes --package=typescript@5.8.3 -- tsc --strict --noEmit --lib "es2022,dom" designs/paneset-system/project/components/index.d.ts
+          npm exec --yes --package=typescript@5.8.3 -- tsc --strict --noEmit --lib "es2022,dom" designs/paneset-panels/System/project/components/index.d.ts
           rustc --edition=2024 --crate-name paneset_theme --crate-type lib designs/paneset-system/project/native/tokens.rs -D warnings --emit=metadata
 
       - name: Check the offline gallery in Edge and Chrome
@@ -48,6 +50,7 @@ jobs:
           python -m pip install --disable-pip-version-check playwright==1.60.0 pywin32==311 psutil==7.2.2
           python tools/design_system_e2e.py --channel msedge
           python tools/design_system_e2e.py --channel chrome
+          python designs/paneset-panels/Studio/verify.py
           python designs/paneset-panels/Studio/flows.py
 
       - name: Check the optional Windows theme and preview

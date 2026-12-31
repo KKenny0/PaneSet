@@ -1158,9 +1158,11 @@ impl HostApp {
         if preview::drag_in_use(&self.settings) {
             return;
         }
+        #[cfg(not(feature = "panels-preview"))]
+        let crate::drag_monitor::DragDestination::Zone(commit) = req.destination;
+        #[cfg(feature = "panels-preview")]
         let commit = match req.destination {
             crate::drag_monitor::DragDestination::Zone(commit) => commit,
-            #[cfg(feature = "panels-preview")]
             crate::drag_monitor::DragDestination::Replace(target) => {
                 self.replace_member(target, req.pre_drag, req.work_area, req.dpi);
                 return;

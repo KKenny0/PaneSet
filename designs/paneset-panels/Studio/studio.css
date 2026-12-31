@@ -58,6 +58,14 @@ body{min-height:100dvh;overflow-y:scroll;scrollbar-gutter:stable}
 .ps .geo-controls .ps-slide-val{min-width:4em}
 .ps .scene-label,.ps .scene-tail{display:flex;gap:12px;align-items:center;justify-content:space-between}
 .ps .scene-label{font:var(--text-detail);color:var(--fg-soft);padding:12px 0 26px}
+.ps .scene-label{flex-wrap:wrap}
+.ps .inspect-tools,.ps .inspect-ref{display:flex;gap:var(--space-12);align-items:center;flex-wrap:wrap}
+.ps .inspect-ref:empty{display:none}
+.ps .inspect-ref code{color:var(--fg);user-select:all;font-family:var(--font-code)}
+.ps .inspect-ref .ps-jump{padding:0}
+.ps .inspect-select{font:var(--text-detail);color:var(--fg-soft);padding:var(--space-6) var(--space-8);border:var(--stroke) solid var(--rule);background:var(--surface);border-radius:var(--radius-control);cursor:pointer}
+.ps .inspect-select:focus-visible,.ps .inspect-active{outline:2px solid var(--accent);outline-offset:var(--space-4)}
+.ps .inspect-active{scroll-margin:var(--space-24)}
 .ps .scene-label .micro{padding-right:14px;border-right:1px solid var(--rule);white-space:nowrap}
 .ps .scene-tail{padding:16px 0;flex-wrap:wrap;column-gap:10px}
 .ps .scene-tail .ps-muted{flex:1;min-width:min(22em,100%)}

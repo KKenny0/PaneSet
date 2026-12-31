@@ -140,7 +140,10 @@
 .ps .ps-settings-main>.ps-surface:first-child{padding-bottom:var(--space-16)}
 .ps .ps-settings-a,.ps .ps-settings-b{gap:var(--space-18)}
 .ps .ps-key-list{gap:0}
-.ps .ps-key-list>.ps-setting{padding-block:var(--space-18)}
+.ps .ps-key-list>.ps-setting{padding-block:var(--space-8)}
+.ps .ps-key-list .ps-binding{gap:var(--space-16);flex-shrink:0}
+.ps .ps-key-list [data-enabled=false] .ps-key-button{color:var(--fg-note)}
+.ps .ps-key-list .ps-key-button{padding-inline:var(--space-4)}
 .ps .ps-key-list>.ps-setting+.ps-setting{border-top:var(--stroke) solid var(--rule)}
 .ps .ps-key-edit{display:flex;flex-direction:column;align-items:flex-end;gap:var(--space-4)}
 .ps .ps-key-button{min-height:var(--hit-standard);display:flex;gap:var(--space-10);font:var(--text-label);border-radius:var(--radius-key)}

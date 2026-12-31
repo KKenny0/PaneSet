@@ -130,6 +130,18 @@ def test(p, theme, motion, results):
         k.press(key)
     assert loc(".ps-tile .ps-number:visible").count() == 3
     assert loc(".ps-mini-cell").all_text_contents() == ["1", "2", "3"]
+    order = loc(".ps-order-row .ps-clip")
+    original = order.all_text_contents()
+    k.press("Alt+s")
+    assert order.all_text_contents() == original[1:] + original[:1]
+    assert loc(".ps-miniature").get_attribute("aria-label") == "独立排布 · 3 窗"
+    k.press("Control+z")
+    assert order.all_text_contents() == original
+    k.press("Control+z")
+    assert order.all_text_contents() == original[:2]
+    k.press("e")
+    k.press("Alt+g")
+    assert loc(".ps-miniature").get_attribute("aria-label") == "预览联动 · 3 窗"
     k.press("Enter")
     assert loc(".ps-frame").count() == 3
     k.press("Control+z")
@@ -200,7 +212,18 @@ def test(p, theme, motion, results):
     k.press("Enter")
     assert "丙方" in readright()
     go("keys")
+    assert loc(".ps-key-list .ps-key-button").count() == 5
+    toggle = p.get_by_role("switch", name="启用本屏选窗", exact=True)
+    toggle.click()
+    assert toggle.get_attribute("aria-checked") == "false"
+    go("pick")
+    k.press("Control+Shift+2")
+    assert loc(".ps-tile").count() == 6
+    go("keys")
+    toggle.click()
     hit("更改本屏选窗")
+    k.press("Control+Alt+Space")
+    assert "已占用" in loc(".ps-edit-note").first.text_content()
     k.press("Control+Shift+1")
     assert "已占用" in loc(".ps-edit-note").first.text_content()
     k.press("Escape")
@@ -233,6 +256,12 @@ def test(p, theme, motion, results):
     go("pick")
     k.press("Control+Shift+2")
     assert loc(".ps-tile").count() == 4
+    k.press("Control+Alt+Space")
+    assert loc(".ps-tile").count() == 6
+    k.press("Control+Alt+2")
+    assert loc(".ps-frame").count() == 2
+    k.press("Control+Alt+z")
+    assert loc(".ps-tile").count() == 6
     go("stage")
     clear("live")
     assert loc(".ps-output .ps-content").count() == 2
@@ -303,6 +332,31 @@ def test(p, theme, motion, results):
     assert p.url.endswith("#components/KeyEditor")
     p.reload()
     loc(".component-info").wait_for()
+    assert loc(".lib-select").input_value() == "KeyEditor"
+    for scene, count in [
+        ("keys", 6),
+        ("pick", 6),
+        ("drop", 4),
+        ("stage", 3),
+        ("phone", 3),
+    ]:
+        go(scene)
+        picker = loc(".inspect-select")
+        items = picker.locator("option").evaluate_all("opts=>opts.map(o=>o.value)")
+        assert len(items) == count + 1
+        for item in items[1:]:
+            picker.select_option(item)
+            assert loc(".inspect-active").count() == 1, (scene, item)
+            assert p.url.endswith(f"#{scene}/{item}")
+            assert loc(".inspect-ref code").text_content() == f"#{scene}/{item}"
+        picker.select_option("")
+        assert not loc(".inspect-active").count()
+    go("keys")
+    loc(".inspect-select").select_option("undo")
+    p.reload()
+    loc(".inspect-active[data-action=undo]").wait_for()
+    assert loc(".inspect-ref a").get_attribute("href") == "#components/KeyEditor"
+    loc(".inspect-ref a").click()
     assert loc(".lib-select").input_value() == "KeyEditor"
     results.append(
         dict(

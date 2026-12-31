@@ -15,7 +15,7 @@ const jump=(name,z)=>attr(h('a','ps-jump',z,ic('right','sm')),{href:'#'+name});
 const ext=(to,name)=>attr(h('a','ext',name,ic('external','sm')),{href:to,target:'_blank',rel:'noopener noreferrer'});
 const screen=()=>location.hash.slice(1).split('/')[0]||'shape';
 let active=null,theme='light',motion=matchMedia('(prefers-reduced-motion:reduce)').matches?'reduce':'full';
-let onTheme=null;
+let onTheme=null,review=null;
 const changetheme=()=>{
  document.documentElement.dataset.theme=theme;document.body.dataset.motion=motion;
  const dark=theme==='dark';const next=dark?'切换浅色':'切换深色';
@@ -39,6 +39,7 @@ function startup(){
  route()
 }
 function route(){
+ review?.dispose();review=null;
  active?.dispose?.();active=null;onTheme=null;
  const name=titles[screen()]?screen():'shape';
  document.title='PaneSet · '+titles[name];
@@ -154,20 +155,84 @@ function drawGeometry(){
  n.append(sample,sheet);new ResizeObserver(change).observe(box);requestAnimationFrame(change);return n
 }
 let settings;
+const reviewTargets={
+ pick:[
+  ['search','搜索框','.ps-search','SearchBox'],
+  ['windows','窗口卡片','.ps-window-grid','WindowTile'],
+  ['preview','布局预览','.ps-preview-slot','Miniature'],
+  ['layout','布局选项','.ps-layout-choose','LayoutSelector'],
+  ['order','选窗顺序','.ps-order','OrderList'],
+  ['footer','确认与提示','.ps-ov-foot','Overview']
+ ],
+ drop:[
+  ['source','换入窗口','.ps-draggable','DropOverlay'],
+  ['target','原位与目标','.ps-drop-pair','JoinedSurface'],
+  ['toolbar','活组操作','.ps-drop-tools','GroupToolbar'],
+  ['feedback','撤销与提示','.ps-drop-bottom','DropOverlay']
+ ],
+ keys:[
+  ['screen','本屏选窗','[data-action=screen]','KeyEditor'],
+  ['summon','窗口总览','[data-action=summon]','KeyEditor'],
+  ['all','当前屏幕','[data-action=all]','SettingRow'],
+  ['recent','最近两窗','[data-action=recent]','SettingRow'],
+  ['undo','撤销上次排布','[data-action=undo]','KeyEditor'],
+  ['drag','拖动修饰键','.ps-mods','Settings']
+ ],
+ stage:[
+  ['sources','来源列表','.ps-stage-sources','Presentation'],
+  ['controls','演示控制','.ps-stage-bar','StageBar'],
+  ['output','独立画面','.ps-output','OutputView']
+ ],
+ phone:[
+  ['reference','固定参考值','.ps-remote-value','ReferenceStrip'],
+  ['window','当前窗口','.ps-remote-stack','Remote'],
+  ['input','输入授权','.ps-phone-edit','Remote']
+ ]
+};
+function reviewPicker(name,shell){
+ const rows=reviewTargets[name];
+ const selector=attr(h('select','inspect-select',attr(h('option','','定位元素'),{value:''})),{'aria-label':'定位原型元素'});
+ rows.forEach(([id,text])=>selector.append(attr(h('option','',text),{value:id})));
+ const reference=div('inspect-ref');
+ let current;
+ function mark(scroll=false){
+  const node=current&&shell.querySelector(current[2]);
+  const old=shell.querySelector('.inspect-active');
+  if(old!==node){old?.classList.remove('inspect-active');node?.classList.add('inspect-active')}
+  if(node&&scroll)node.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'})
+ }
+ function choose(value,write){
+  current=rows.find(([id])=>id===value);
+  selector.value=current?value:'';
+  const hash='#'+name+(current?'/'+value:'');
+  if(write)history.replaceState(null,'',hash);
+  reference.replaceChildren();
+  if(current)reference.append(h('code','',hash),jump('components/'+current[3],current[3]));
+  mark(write)
+ }
+ selector.onchange=()=>choose(selector.value,true);
+ selector.onkeydown=e=>e.stopPropagation();
+ const observer=new MutationObserver(()=>mark());
+ observer.observe(shell,{subtree:true,childList:true});
+ const id=location.hash.split('/')[1];
+ choose(id,false);
+ if(current)requestAnimationFrame(()=>mark(true));
+ return {view:div('inspect-tools',reference,selector),dispose:()=>observer.disconnect()}
+}
 function drawScene(name){
  const held=(settings?.mods||['Ctrl','Shift']).join(' + ');
  const entries={
- pick:['按键选窗','已选预算表。按 W、E 加入两窗，Alt + 2 选择主辅，Enter 确认。',P.Overview],
+ pick:['按键选窗','已选预算表。按 W、E 加选，Alt + 2 切主辅，Alt + G 联动，Enter 确认。',P.Overview],
  drop:['原位换窗','只替换右侧窗口，左侧主窗在拖动期间保持不动。',P.DropOverlay],
  keys:['快捷键设置','录制组合键并设置精确匹配，随时可以恢复个人示例。',P.Settings],
  stage:['演示输出','选择输出来源，暂停或移除窗口时观察输出画面。',P.Presentation],
  phone:['逐窗查看','在手机端固定预算，在两份报价之间切换，再向电脑端申请输入。',P.Remote]
  };
  const [,detail,create]=entries[name];
- const make=()=>create(name==='keys'?{initial:settings,onChange:x=>{settings=x}}:name==='pick'?{shortcuts:settings?.keys}:name==='drop'?{modifiers:settings?.mods}:{});
+ const make=()=>create(name==='keys'?{initial:settings,onChange:x=>{settings=x}}:name==='pick'?{shortcuts:settings?.keys.map((x,i)=>settings.enabled[i]?x:'')}:name==='drop'?{modifiers:settings?.mods}:{});
  active=make();
  const notes={
-  pick:'左上角字母选窗，右上角数字表示排布顺序。Alt + M 切换目标屏，Alt + L 切换范围。',
+  pick:'左上字母选窗，右上数字看顺序。Ctrl + Z 撤销选择，Alt + S 轮换，Alt + M 换屏，Alt + L 切换范围。',
   drop:'使用 '+held+' 拖动，或按 Enter 替换。Ctrl + Z 撤销。',
   keys:'录制的键位用于本页内的选窗和换窗演练。浏览器和系统已占用的按键可能优先响应。',
   stage:'仅演示画面状态，未采集桌面或建立共享连接。',
@@ -176,6 +241,7 @@ function drawScene(name){
  const shell=div('scene-shell scene-'+name,active);
  const hint=div('scene-tail',small(notes[name]),btn('重新演练',()=>{active?.dispose?.();active=make();shell.replaceChildren(active)},'plain','undo'));
  const top=div('scene-label',span('ps-line',tag('本地交互预览'),span('',detail)));
+ review=reviewPicker(name,shell);top.append(review.view);
  main.append(top,shell,hint);
 }
 

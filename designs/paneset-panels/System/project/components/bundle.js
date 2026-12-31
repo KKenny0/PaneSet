@@ -427,7 +427,18 @@ function Miniature({count=2,layout='main',linked=true,ratio=61}={}){
 }
 
 
-const shortcutDefaults=['Ctrl+Shift+2','Ctrl+Shift+1','Ctrl+Alt+2'];
+const shortcutsCatalog=[
+ {id:'screen',title:'本屏选窗',detail:'只列出当前显示器上的窗口，确认后排布',keys:'Ctrl+Shift+2',icon:'screen'},
+ {id:'summon',title:'打开窗口总览',detail:'打开总览并选中当前窗口',keys:'Ctrl+Alt+Space',icon:'grid'},
+ {id:'all',title:'排布当前屏幕',detail:'直接排布当前屏幕上的窗口',keys:'Ctrl+Shift+1',icon:'split'},
+ {id:'recent',title:'最近两窗并排',detail:'并排最近使用的两个窗口',keys:'Ctrl+Alt+2',icon:'swap'},
+ {id:'undo',title:'撤销上次排布',detail:'恢复上次排布前的位置和大小',keys:'Ctrl+Alt+Z',icon:'undo'}
+];
+const shortcutDefaults=shortcutsCatalog.map(x=>x.keys);
+function keyMap(values=shortcutDefaults){
+ const slots=values.length===3?[values[0],undefined,values[1],values[2],undefined]:values;
+ return shortcutDefaults.map((v,i)=>slots[i]??v)
+}
 const modifierDefaults=['Ctrl','Shift'];
 const modifierNames=['Ctrl','Alt','Shift','Win'];
 function heldModifiers(e){return modifierNames.filter((_,i)=>[e.ctrlKey,e.altKey,e.shiftKey,e.metaKey][i])}
@@ -435,7 +446,18 @@ function eventShortcut(e){
  const key=e.code.replace(/^(Digit|Key)/,'');
  return heldModifiers(e).concat(key).join('+')
 }
-function Overview({initial=[0],group=true,onApply,shortcuts=shortcutDefaults}={}){
+function Overview({initial=[0],group=false,onApply,shortcuts=shortcutDefaults}={}){
+ const bindings=keyMap(shortcuts);
+ const actionFor=e=>shortcutsCatalog[bindings.indexOf(eventShortcut(e))]?.id;
+ const edits=[];
+ function remember(id){
+  edits.push({order:[...ids],id});
+ }
+ function undoSelection(){
+  const edit=edits.pop();if(!edit)return;
+  ids=edit.order;cursor=matched().findIndex(x=>x.id===edit.id);dirty=true;
+  drawGrid();drawResult();live.textContent='已撤销选择，当前选中 '+ids.length+' 个窗口'
+ }
  const root=attr(div('ps-overview'),{tabindex:-1,'aria-label':'选窗排布'});
  let ids=[...initial],mode=0,joined=group,scope=0,screen=0,filter='',cursor=-1,applied=false,defaultState,dirty=false;
  const matched=()=>docs.filter(x=>(!scope||x.id<4)&&(!filter||(x.name+' '+x.app+' '+x.title).toLowerCase().includes(filter.toLowerCase())));
@@ -451,17 +473,17 @@ function Overview({initial=[0],group=true,onApply,shortcuts=shortcutDefaults}={}
  work.append(grid,right);
  root.append(head,work,foot,live);
  function scopeTo(i){
-  scope=i;scopeButton.select(scope,false);cursor=-1;
+  edits.length=0;scope=i;scopeButton.select(scope,false);cursor=-1;
   if(i)ids=ids.filter(id=>id<4);
   drawGrid();drawResult();
  }
  function reset(){
-  ids=[...initial];mode=0;joined=group;scope=0;screen=0;dirty=false;cursor=-1;filter='';input.value='';
+  edits.length=0;ids=[...initial];mode=0;joined=group;scope=0;screen=0;dirty=false;cursor=-1;filter='';input.value='';
   scopeButton.select(0,false);monitors.select(0,false);query.querySelector('button').hidden=true;
   drawGrid();drawResult()
  }
  function activate(id){
-  if(id==null)return;cursor=-1;dirty=true;
+  if(id==null)return;remember(id);cursor=-1;dirty=true;
   if(ids.includes(id))ids=ids.filter(x=>x!==id);else ids.push(id);
   drawGrid();drawResult();live.textContent='已选 '+ids.length+' 个窗口';
  }
@@ -472,7 +494,7 @@ function Overview({initial=[0],group=true,onApply,shortcuts=shortcutDefaults}={}
  }
  function move(i,dy){
   const to=i+dy;if(i<0||to<0||to>=ids.length)return;
-  [ids[i],ids[to]]=[ids[to],ids[i]];dirty=true;
+  remember(ids[i]);[ids[i],ids[to]]=[ids[to],ids[i]];dirty=true;
   drawGrid();drawResult()
  }
  function apply(){
@@ -510,7 +532,7 @@ function Overview({initial=[0],group=true,onApply,shortcuts=shortcutDefaults}={}
   const code=e.code,k=e.key.toLowerCase(),alt=e.altKey&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey,plain=!e.altKey&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey;
   const stop=()=>{e.preventDefault();e.stopPropagation();if(doc.activeElement!==input&&!applied&&k!=='enter')root.focus({preventScroll:true})};
   if(applied){
-   if((plain&&k==='escape')||eventShortcut(e)==='Ctrl+Z'){stop();undo()}
+   if((plain&&k==='escape')||eventShortcut(e)==='Ctrl+Z'||actionFor(e)==='undo'){stop();undo()}
    return
   }
   if(e.ctrlKey&&!e.shiftKey&&!e.altKey&&!e.metaKey&&k==='f'){stop();input.focus();input.select();return}
@@ -519,11 +541,14 @@ function Overview({initial=[0],group=true,onApply,shortcuts=shortcutDefaults}={}
    if(k==='enter'&&matched().length){stop();activate(matched()[0].id);if(!e.shiftKey)input.blur()}
    return
   }
-  const actionIndex=shortcuts.indexOf(eventShortcut(e));
-  if(actionIndex>=0){
-   stop();reset();
-   if(actionIndex===2){ids=[0,1];apply();return}
-   scopeTo(1);if(actionIndex===1){ids=matched().map(x=>x.id);apply()}return
+  if(eventShortcut(e)==='Ctrl+Z'){stop();undoSelection();return}
+  const action=actionFor(e);
+  if(action){
+   stop();if(action==='undo')return;
+   reset();
+   if(action==='summon')return;
+   if(action==='recent'){ids=[0,1];apply();return}
+   scopeTo(1);if(action==='all'){ids=matched().map(x=>x.id);apply()}return
   }
   if(e.ctrlKey&&!e.altKey&&!e.shiftKey&&!e.metaKey&&k==='enter'&&!filter&&!dirty&&!scope){stop();ids=[0,1];apply();return}
   if(plain&&k==='escape'){stop();if(filter){input.value='';input.dispatchEvent(new Event('input'))}else reset();return}
@@ -537,7 +562,7 @@ function Overview({initial=[0],group=true,onApply,shortcuts=shortcutDefaults}={}
   if(plain&&code==='Space'&&cursor>=0){stop();activate(matched()[cursor]?.id);return}
   if(alt){
    if(['0','1','2','3'].includes(k)){stop();mode=+k}
-   else if(k==='s'){stop();mode=(mode+1)%4}
+   else if(k==='s'){stop();if(ids.length<2)return;remember(ids[0]);ids.push(ids.shift());drawGrid()}
    else if(k==='g'){stop();joined=!joined}
    else if(k==='l'){stop();scopeTo(1-scope);return}
    else if(k==='m'){stop();screen=1-screen;monitors.select(screen,false)}
@@ -665,9 +690,9 @@ function KeyEditor({label:title,keys,onSave,occupied=[]}){
   const modifiers=heldModifiers(e);
   if(['Shift','Control','Meta','Alt','AltGraph'].includes(e.key))return;
   if(!modifiers.length){status.textContent='请加上修饰键';return}
-  if(!/^(Digit[0-9]|Key[A-Z]|F([1-9]|1[0-9]|2[0-4]))$/.test(e.code)){status.textContent='请用字母、数字或功能键';return}
+  if(!/^(Space|Digit[0-9]|Key[A-Z]|F([1-9]|1[0-9]|2[0-4]))$/.test(e.code)){status.textContent='请用字母、数字、空格或功能键';return}
   const candidate=eventShortcut(e);
-  if(['Ctrl+F','Ctrl+Z','Alt+0','Alt+1','Alt+2','Alt+3','Alt+M','Alt+G','Alt+S','Alt+L'].includes(candidate)){status.textContent='选窗操作已占用';return}
+  if(['Ctrl+F','Ctrl+Z','Alt+0','Alt+1','Alt+2','Alt+3','Alt+M','Alt+G','Alt+S','Alt+L','Alt+R'].includes(candidate)){status.textContent='选窗操作已占用';return}
   if(occupied.includes(candidate)&&candidate!==value){status.textContent='组合键已占用';return}
   if(onSave&&onSave(candidate)===false){status.textContent='组合键已占用';return}
   value=candidate;show('仅本次预览');
@@ -675,13 +700,24 @@ function KeyEditor({label:title,keys,onSave,occupied=[]}){
  box.append(n,status);show();return box
 }
 function Settings({onChange,initial}={}){
- let keys=[...(initial?.keys||shortcutDefaults)],mods=[...(initial?.mods||modifierDefaults)];
- const emit=()=>onChange?.({keys:[...keys],mods:[...mods]});
+ let keys=keyMap(initial?.keys),mods=[...(initial?.mods||modifierDefaults)],enabled=shortcutsCatalog.map((_,i)=>initial?.enabled?.[i]??true);
+ const state=()=>({keys:[...keys],mods:[...mods],enabled:[...enabled]});
+ const emit=()=>onChange?.(state());
  const root=div('ps-settings');
- const labels=['本屏选窗','本屏全部排布','最近两窗'],info=['先手动选择，再确认布局','对本屏可排布的窗口直接应用布局','只处理最近使用的两个窗口'];
  const list=div('ps-stack ps-key-list');
  function rows(){
-  list.replaceChildren(...keys.map((s,i)=>SettingRow({title:labels[i],description:info[i],control:KeyEditor({label:labels[i],keys:s,onSave:v=>{if(keys.some((x,j)=>x===v&&j!==i))return false;keys[i]=v;emit();return true}})})))
+  const row=({title,detail,id},i)=>{
+   const save=v=>{
+    if(keys.some((x,j)=>x===v&&j!==i))return false;
+    keys[i]=v;emit();return true
+   };
+   const editor=KeyEditor({label:title,keys:keys[i],onSave:save});
+   const toggle=Switch({text:'启用'+title,checked:enabled[i],onChange:v=>{enabled[i]=v;entry.dataset.enabled=v;emit()}});
+   const entry=SettingRow({title,description:detail,control:div('ps-line ps-binding',editor,toggle)});
+   entry.dataset.enabled=enabled[i];entry.dataset.action=id;
+   return entry
+  };
+  list.replaceChildren(...shortcutsCatalog.map(row))
  }
  const modsList=div('ps-mods');const feedback=attr(txt('多按或少按修饰键时，按普通拖动处理。','ps-muted'),{role:'status'});
  function buttons(){
@@ -697,7 +733,7 @@ function Settings({onChange,initial}={}){
   }))
  }
  function reset(){
-  keys=[...shortcutDefaults];mods=[...modifierDefaults];rows();buttons();
+  keys=[...shortcutDefaults];enabled.fill(true);mods=[...modifierDefaults];rows();buttons();
   feedback.textContent='已恢复本页的示例设置。';emit()
  }
  rows();buttons();
@@ -705,11 +741,12 @@ function Settings({onChange,initial}={}){
  const b=div('ps-stack ps-settings-b',h('h3','','拖动排布'),modsList,feedback);
  const left=div('ps-set-aside',h('h2','','快捷键'),txt('键位用于选窗和换窗演练，刷新页面后恢复。','ps-muted'),btn('恢复示例键位',reset,'subtle','undo'));
  const side=JoinedSurface({parts:[a,b],title:'选窗与拖动',joins:['child']});side.classList.add('ps-settings-main');
- root.append(left,side);root.getState=()=>({keys:[...keys],mods:[...mods]});return root
+ root.append(left,side);root.getState=state;return root
 }
 function TrayMenu({onSelect}={}){
  const n=div('ps-tray',div('ps-apart',Brand(),Status({text:'就绪',tone:'ok'})));
- [['本屏选窗','Ctrl+Shift+2','screen'],['本屏全部排布','Ctrl+Shift+1','split'],['最近两窗','Ctrl+Alt+2','swap'],['快捷键设置',null,'keyboard']].forEach(([name,k,i])=>n.append(btn(name,()=>onSelect?.(name),'plain',i,k)));
+ shortcutsCatalog.forEach(({title,keys,icon})=>n.append(btn(title,()=>onSelect?.(title),'plain',icon,keys)));
+ n.append(btn('快捷键设置',()=>onSelect?.('快捷键设置'),'plain','keyboard'));
  return n
 }
 
@@ -1200,8 +1237,8 @@ window.PaneSet={Brand,Icon,Button,IconButton,Keycap,Shortcut,Segmented,Switch,Se
     "title": "键盘选窗",
     "group": "场景",
     "height": 658,
-    "desc": "W、E 继续选择，Alt + 2 切换主辅，Enter 排布，Ctrl + Z 撤销。示例先选中预算表。",
-    "props": "initial?: number[]; group?: boolean; shortcuts?: [string,string,string]; onApply?: (state:object)=>void",
+    "desc": "W、E 加选，Alt + 2 切换主辅，Alt + G 联动，Alt + S 轮换位置。Enter 排布，Ctrl + Z 撤销。",
+    "props": "initial?: number[]; group?: boolean; shortcuts?: [string,string,string,string,string]; onApply?: (state:object)=>void",
     "width": 1260
   },
   {
@@ -1228,7 +1265,7 @@ window.PaneSet={Brand,Icon,Button,IconButton,Keycap,Shortcut,Segmented,Switch,Se
     "group": "场景",
     "height": 564,
     "desc": "快捷键和拖动修饰键共用一组底面。修改只保留在内存中。",
-    "props": "initial?: {keys:string[],mods:string[]}; onChange?: (values:{keys:string[];mods:string[]})=>void",
+    "props": "initial?: {keys:string[],mods:string[],enabled?:boolean[]}; onChange?: (values:{keys:string[];mods:string[],enabled:boolean[]})=>void",
     "width": 960
   },
   {
