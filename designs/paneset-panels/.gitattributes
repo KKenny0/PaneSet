@@ -1,0 +1,15 @@
+*.pdf binary
+*.ico binary
+*.icns binary
+*.mp4 binary
+*.ttf binary
+*.woff2 binary
+*.png binary
+*.html text eol=lf
+*.json text eol=lf
+*.js text eol=lf
+*.css text eol=lf
+*.swift text eol=lf
+*.py text eol=lf
+*.rs text eol=lf
+*.svg text eol=lf

@@ -1,0 +1,32 @@
+{
+  "name": "PaneSet",
+  "short_name": "PaneSet",
+  "theme_color": "#204F82",
+  "background_color": "#FAFBF8",
+  "icons": [
+    {
+      "src": "App/PaneSet-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "App/PaneSet-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "App/Square-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "App/Square-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

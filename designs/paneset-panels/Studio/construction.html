@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PaneSet · 轮廓与留白</title>
+<link rel="stylesheet" href="../System/project/tokens.css">
+<link rel="stylesheet" href="../System/project/components/bundle.css">
+<script src="../System/project/components/bundle.js"></script>
+<style>
+html,body{margin:0;background:var(--canvas)}
+.ps .plate{width:1360px;margin:0 auto;padding:28px 40px 34px}
+.ps header{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px}
+.ps header svg{width:116px;height:auto}
+.ps .head-label{font:var(--text-body);color:var(--fg)}
+.ps .head-label span{margin-left:32px}
+.ps .solo{display:grid;grid-template-columns:552px 1fr;gap:46px}
+.ps .draw{width:552px;height:742px;position:relative;display:grid;place-items:center;background:var(--workspace);border-radius:var(--radius-wide)}
+.ps .draw>.ps-reference{width:360px}
+.ps .draw>svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+.ps .draw .ps-actions button{pointer-events:none}
+.ps .details{display:flex;flex-direction:column}
+.ps .details h1{font:var(--text-headline);margin-bottom:10px;letter-spacing:-.025em}
+.ps .details h2{font:var(--text-heading);margin-bottom:8px}
+.ps .details p{font:var(--text-body);max-width:43em}
+.ps .magnify{width:100%;height:250px;background:var(--workspace);margin:20px 0 18px;border-radius:var(--radius-panel);display:block}
+.ps .details .notes{display:flex;gap:22px;align-items:start;margin:0 0 20px}
+.ps .notes p{font:var(--text-label);font-weight:430;flex:1}
+.ps .notes strong{font:var(--text-label);font-weight:600;display:block;margin-bottom:5px}
+.ps .under{margin-top:auto;padding-top:26px;border-top:1px solid var(--rule)}
+.ps .phases{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:19px}
+.ps .mini-stage{height:144px;overflow:hidden;background:var(--workspace);border-radius:var(--radius-control);position:relative}
+.ps .mini-stage>.ps-spine{position:absolute;left:50%;width:360px;transform:translateX(-50%) scale(.365);transform-origin:center top;top:19px}
+.ps .mini-stage .ps-surface{box-sizing:border-box;height:126px;flex:none}
+.ps .mini-stage .ps-surface:before{content:"";display:block;width:54px;height:7px;border-radius:4px;background:var(--rule);margin:12px}
+.ps .mini-stage .ps-surface:nth-child(3):before{width:96px}
+.ps .phase .cap{display:flex;justify-content:space-between;font:var(--text-label);margin-top:10px;padding:0 1px}
+.ps .phase .cap span{color:var(--accent);font-variant-numeric:tabular-nums}
+.ps .guide text{font:var(--text-label);font-weight:550;fill:var(--accent);font-variant-numeric:tabular-nums}
+.ps .guide .rule,.ps .guide .aux{fill:none;stroke:var(--accent);stroke-width:1;stroke-linecap:round;stroke-linejoin:round}
+.ps .guide .aux{stroke-dasharray:3 4;opacity:.65}
+.ps .guide .point{fill:var(--accent)}
+.ps .guide .tint{fill:var(--selected)}
+.ps .guide .sheet{fill:var(--panel-fill)}
+.ps .guide .sub{fill:var(--fg);font:var(--text-caption)}
+.ps .under .ps-muted:last-child{margin-top:14px;font:var(--text-caption)}
+@media(max-width:1360px){body.ps{width:100%;overflow:hidden}.ps .plate{transform-origin:top left}}
+</style>
+<body class="ps" data-motion="reduce">
+<main class="plate">
+<header><div id="brand"></div><div class="head-label">轮廓与留白<span class="ps-muted">形态研究　/　02</span></div></header>
+<div class="solo">
+<section class="draw" aria-label="面板标注"></section>
+<section class="details">
+<h1>先对齐内容，再决定哪里相连</h1>
+<p class="ps-muted">文字沿同一条左边线排列。两段之间留出开口，背景从两侧露出，中部保持同色。</p>
+<svg class="guide magnify" role="img" aria-label="外圆角与内凹弧的局部放大图" viewBox="0 0 682 250"></svg>
+<div class="notes">
+<p><strong>外缘</strong>外圆角控制整个面板的轮廓。内凹弧与直边相切。</p>
+<p><strong>开口</strong>联动窗口的开口更宽。附属操作只用较小的开口分段。</p>
+<p><strong>正文</strong>大块留白分开阅读区域。标题和说明靠近，行距保持稳定。</p>
+</div>
+<div class="under"><h2>解除联动时，固定主窗口</h2>
+<p class="ps-muted">向下拖动时，连接处逐渐收窄。分开后各自恢复完整边界，内容顺序保持不变。</p>
+<div class="phases"></div>
+<p class="ps-muted">数值表示拉开行程。预览在 78% 处断开，开启减少动效后直接显示结果。</p>
+</div>
+</section>
+</div>
+</main>
+<script>
+const P=window.PaneSet,query=s=>document.querySelector(s),put=(x,a)=>x.append(a),ns='http://www.w3.org/2000/svg';
+const ref=P.ReferencePanel({}),box=query('.draw'),layer=document.createElementNS(ns,'svg');
+layer.setAttribute('viewBox','0 0 552 742');layer.classList.add('guide');ref.inert=true;
+put(query('#brand'),P.Brand({}));box.append(ref,layer);
+const phases=[['联动',0],['拉开',.4],['收窄',.7],['独立',1]].map(([title,p])=>{
+ const s=P.JoinedSurface({parts:['',''],joins:['pair']});
+ const row=document.createElement('div');row.className='phase';
+ row.innerHTML='<div class="mini-stage"></div><div class="cap">'+title+'<span>'+Math.round(p*100)+'%</span></div>';
+ put(row.firstElementChild,s);put(query('.phases'),row);return [s.joints[0],p]
+});
+function fit(){
+ const plate=query('.plate');const factor=Math.min(1,innerWidth/1360);
+ plate.style.transform='scale('+factor+')';if(factor<1)document.body.style.height=plate.offsetHeight*factor+'px'
+}
+function draw(){
+ const plate=query('.plate');plate.style.transform='none';
+ const token=k=>parseFloat(getComputedStyle(ref).getPropertyValue('--'+k));
+ const [joint,child]=ref.joints;
+ joint.refresh();child.refresh();
+ const b=box.getBoundingClientRect(),s=ref.firstElementChild,r=s.getBoundingClientRect();
+ const x=r.left-b.left,y=r.top-b.top,right=r.right-b.left;
+ const inset=parseFloat(getComputedStyle(s).paddingLeft),corner=parseFloat(getComputedStyle(s).borderTopLeftRadius);
+ const gy=joint.getBoundingClientRect().top-b.top,h=joint.getBoundingClientRect().height;
+ const sy=child.getBoundingClientRect().top-b.top,sh=child.getBoundingClientRect().height;
+ const line=(d,c='rule')=>'<path class="'+c+'" d="'+d+'"/>';
+ const dot=(a,b)=>'<circle class="point" cx="'+a+'" cy="'+b+'" r="2.75"/>';
+ const t=(a,b,c,align='start',style='')=>'<text class="'+style+'" x="'+a+'" y="'+b+'" text-anchor="'+align+'">'+c+'</text>';
+ function ruler(gy,gap,caption){
+  return line('M'+(right-10)+' '+gy+'H'+(right+23)+' M'+(right-10)+' '+(gy+gap)+'H'+(right+23),'aux')+
+   line('M'+(right+16)+' '+gy+'v'+gap+' M'+(right+12)+' '+gy+'h8 M'+(right+12)+' '+(gy+gap)+'h8')+
+   t(right+32,gy+gap*.5+4,Math.round(gap))+
+   t(right+12,gy+gap*.5+27,caption,'start','sub');
+ }
+ layer.innerHTML=line('M'+x+' 41H'+right+' M'+x+' 35V47M'+right+' 35V47')+t(276,30,'面板宽度　'+Math.round(r.width),'middle')+
+ line('M'+x+' 50V'+(y+15)+' M'+right+' 50V'+(y+15),'aux')+
+ line('M'+(x+inset)+' '+(y-13)+'V'+(ref.getBoundingClientRect().bottom-b.top+16),'aux')+
+ line('M'+x+' '+(y+83)+'h'+inset+' M'+x+' '+(y+78)+'v10 M'+(x+inset)+' '+(y+78)+'v10')+
+ t(x-12,y+87,'边距 '+Math.round(inset),'end')+
+ ruler(gy,h,'联动')+ruler(sy,sh,'从属')+
+ t(276,714,'尺寸单位为逻辑像素，边距按最接近的整数标注。','middle','sub');
+ const d=joint.querySelector('path').getAttribute('d');
+ const start=parseFloat(d.slice(1)),z=3.7,origin=165,top=125-h*z/2,base=top+h*z;
+ const cx=origin+z*start,ty=origin+z*corner,cy=top-corner*z;
+ const mark=query('.magnify');
+ mark.innerHTML='<g class="sheet" transform="translate('+origin+' '+top+') scale('+z+')"><rect x="0" y="-260" width="380" height="260" rx="'+corner+'"/><rect x="0" y="'+h+'" width="380" height="260" rx="'+corner+'"/><path d="'+d+'"/></g>'+
+ line('M'+(origin-8)+' '+cy+'H'+ty+' V'+top,'aux')+dot(ty,cy)+
+ line('M'+ty+' '+cy+'H111')+t(27,cy+4,'外圆角 '+corner)+
+ line('M'+(cx-34)+' 125H'+(cx+h*z*.5)+' M'+cx+' '+top+'V'+base,'aux')+dot(cx,125)+
+ line('M'+(cx+h*z*.5)+' 125H437V108')+dot(cx+h*z*.5,125)+t(452,111,'内凹半径 '+(h*.5))+
+ line('M'+cx+' '+top+'L358 41H438')+dot(cx,top)+t(452,45,'直线与弧线相切')+
+ line('M'+cx+' '+base+'L366 203H438')+dot(cx,base)+t(452,207,'上下两段共用底色')+
+ line('M'+(origin-39)+' '+top+'V'+base+' M'+(origin-45)+' '+top+'H'+(origin-33)+'M'+(origin-45)+' '+base+'H'+(origin-33))+
+ line('M'+(origin-34)+' '+top+'H'+ty+'M'+(origin-34)+' '+base+'H'+ty,'aux')+
+ t(108,129,'开口 '+h,'end');
+ for(const[j,p] of phases)j.setProgress(p);
+ document.body.dataset.measures=JSON.stringify([r.width,corner,inset,h,sh,token('joint-break')]);fit()
+}
+document.fonts.ready.then(()=>requestAnimationFrame(()=>requestAnimationFrame(draw)));
+window.onresize=fit;
+</script>
+</body></html>

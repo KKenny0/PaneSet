@@ -1,0 +1,41 @@
+{
+  "v": 3,
+  "layout": "files",
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-31T04:21:39+00:00"
+  },
+  "title": "PaneSet",
+  "namespace": "PaneSet",
+  "libraries": [],
+  "sections": {},
+  "groups": [
+    "Identity",
+    "Scenes"
+  ],
+  "assetGroups": {
+    "Identity": {
+      "name": "Identity",
+      "tile": "m",
+      "order": [],
+      "files": {}
+    },
+    "Scenes": {
+      "name": "Scenes",
+      "tile": "m",
+      "order": [],
+      "files": {}
+    }
+  },
+  "blobs": {},
+  "docs": {
+    "readme": "project/README.md",
+    "sections": []
+  },
+  "lastChange": {
+    "by": "Codex",
+    "at": "2026-12-31T05:16:08+00:00",
+    "via": "Codex",
+    "note": "区分窗口选择、联动与授权。保留手机参考值的固定时间，列出完整授权范围。键位设置可直接在演练中使用。"
+  }
+}
