@@ -84,7 +84,7 @@ def contrast(data):
     pairs = [
         (x, y, 4.5)
         for x in ("fg", "fg-soft", "fg-note")
-        for y in ("canvas", "workspace", "surface", "surface-raised")
+        for y in ("canvas", "workspace", "settings-canvas", "surface", "surface-raised")
     ]
     pairs += [
         (x, y, 4.5)

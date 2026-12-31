@@ -32,6 +32,7 @@ Themes: `light` (浅色), `dark` (深色).
 | `--surface` | `{paper-1}` | `{ink-3}` | 同一内容连续底面 |
 | `--surface-raised` | `{paper-0}` | `{ink-4}` | 浮层与独立操作 |
 | `--surface-subtle` | `{paper-2}` | `{ink-2}` | 当前分区内的非交互衬底 |
+| `--settings-canvas` | `{surface-subtle}` | `{surface-subtle}` | 设置窗口的连续底色。默认不叠加桌面，按用户指定的透明度调整。 |
 | `--surface-hover` | `#e9ece8` | `#363f42` | 可操作项悬停 |
 | `--surface-press` | `#dde1dd` | `#454e51` | 按下即时响应 |
 | `--fg` | `{ink-1}` | `{paper-1}` | 主要文字和图标 |

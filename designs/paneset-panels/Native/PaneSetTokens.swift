@@ -24,6 +24,7 @@ public enum PaneSetTokens {
         public static let surface: UInt32 = 0xFAFBF8FF
         public static let surfaceRaised: UInt32 = 0xFFFFFFFF
         public static let surfaceSubtle: UInt32 = 0xF1F2EEFF
+        public static let settingsCanvas: UInt32 = 0xF1F2EEFF
         public static let surfaceHover: UInt32 = 0xE9ECE8FF
         public static let surfacePress: UInt32 = 0xDDE1DDFF
         public static let fg: UInt32 = 0x14191BFF
@@ -105,6 +106,7 @@ public enum PaneSetTokens {
         public static let surface: UInt32 = 0x2C3336FF
         public static let surfaceRaised: UInt32 = 0x394044FF
         public static let surfaceSubtle: UInt32 = 0x202629FF
+        public static let settingsCanvas: UInt32 = 0x202629FF
         public static let surfaceHover: UInt32 = 0x363F42FF
         public static let surfacePress: UInt32 = 0x454E51FF
         public static let fg: UInt32 = 0xFAFBF8FF

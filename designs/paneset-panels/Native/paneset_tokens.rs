@@ -23,6 +23,7 @@ pub mod light {
     pub const SURFACE: u32 = 0xFAFBF8FF;
     pub const SURFACE_RAISED: u32 = 0xFFFFFFFF;
     pub const SURFACE_SUBTLE: u32 = 0xF1F2EEFF;
+    pub const SETTINGS_CANVAS: u32 = 0xF1F2EEFF;
     pub const SURFACE_HOVER: u32 = 0xE9ECE8FF;
     pub const SURFACE_PRESS: u32 = 0xDDE1DDFF;
     pub const FG: u32 = 0x14191BFF;
@@ -104,6 +105,7 @@ pub mod dark {
     pub const SURFACE: u32 = 0x2C3336FF;
     pub const SURFACE_RAISED: u32 = 0x394044FF;
     pub const SURFACE_SUBTLE: u32 = 0x202629FF;
+    pub const SETTINGS_CANVAS: u32 = 0x202629FF;
     pub const SURFACE_HOVER: u32 = 0x363F42FF;
     pub const SURFACE_PRESS: u32 = 0x454E51FF;
     pub const FG: u32 = 0xFAFBF8FF;

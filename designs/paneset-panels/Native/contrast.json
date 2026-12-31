@@ -18,6 +18,14 @@
   {
     "theme": "light",
     "fg": "fg",
+    "bg": "settings-canvas",
+    "ratio": 15.765,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg",
     "bg": "surface",
     "ratio": 17.068,
     "minimum": 4.5,
@@ -50,6 +58,14 @@
   {
     "theme": "light",
     "fg": "fg-soft",
+    "bg": "settings-canvas",
+    "ratio": 6.378,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-soft",
     "bg": "surface",
     "ratio": 6.905,
     "minimum": 4.5,
@@ -76,6 +92,14 @@
     "fg": "fg-note",
     "bg": "workspace",
     "ratio": 4.617,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "light",
+    "fg": "fg-note",
+    "bg": "settings-canvas",
+    "ratio": 5.067,
     "minimum": 4.5,
     "passed": true
   },
@@ -322,6 +346,14 @@
   {
     "theme": "dark",
     "fg": "fg",
+    "bg": "settings-canvas",
+    "ratio": 14.751,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg",
     "bg": "surface",
     "ratio": 12.375,
     "minimum": 4.5,
@@ -354,6 +386,14 @@
   {
     "theme": "dark",
     "fg": "fg-soft",
+    "bg": "settings-canvas",
+    "ratio": 9.21,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-soft",
     "bg": "surface",
     "ratio": 7.726,
     "minimum": 4.5,
@@ -379,6 +419,14 @@
     "theme": "dark",
     "fg": "fg-note",
     "bg": "workspace",
+    "ratio": 7.316,
+    "minimum": 4.5,
+    "passed": true
+  },
+  {
+    "theme": "dark",
+    "fg": "fg-note",
+    "bg": "settings-canvas",
     "ratio": 7.316,
     "minimum": 4.5,
     "passed": true

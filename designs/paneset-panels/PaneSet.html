@@ -24,6 +24,7 @@
   --surface: var(--paper-1); /* 同一内容连续底面 */
   --surface-raised: var(--paper-0); /* 浮层与独立操作 */
   --surface-subtle: var(--paper-2); /* 当前分区内的非交互衬底 */
+  --settings-canvas: var(--surface-subtle); /* 设置窗口的连续底色。默认不叠加桌面，按用户指定的透明度调整。 */
   --surface-hover: #e9ece8; /* 可操作项悬停 */
   --surface-press: #dde1dd; /* 按下即时响应 */
   --fg: var(--ink-1); /* 主要文字和图标 */
@@ -85,6 +86,7 @@
   --surface: var(--ink-3);
   --surface-raised: var(--ink-4);
   --surface-subtle: var(--ink-2);
+  --settings-canvas: var(--surface-subtle);
   --surface-hover: #363f42;
   --surface-press: #454e51;
   --fg: var(--paper-1);
@@ -754,6 +756,7 @@ body{min-height:100dvh;overflow-y:scroll;scrollbar-gutter:stable}
 .ps .scene-shell{background:var(--workspace);padding:clamp(22px,3.4vw,52px);border-radius:var(--radius-wide);display:flex;align-items:center;justify-content:center;min-height:min(674px,76vh)}
 .ps .scene-pick{padding:clamp(16px,2vw,32px)}
 .ps .scene-phone{background:var(--canvas);padding-block:20px}
+.ps .scene-keys{background:var(--settings-canvas)}
 .ps .scene-keys .ps-set-aside .ps-muted{color:var(--fg-soft)}
 .ps .scene-keys .ps-set-aside .ps-btn{background:none}
 .ps .scene-drop{padding:30px 34px}
@@ -2660,6 +2663,14 @@ const TOKENS={
         "usage": "当前分区内的非交互衬底"
       },
       {
+        "name": "settings-canvas",
+        "value": {
+          "light": "{surface-subtle}",
+          "dark": "{surface-subtle}"
+        },
+        "usage": "设置窗口的连续底色。默认不叠加桌面，按用户指定的透明度调整。"
+      },
+      {
         "name": "surface-hover",
         "value": {
           "light": "#E9ECE8",
@@ -3749,7 +3760,8 @@ const TOKENS={
       }
     ]
   }
-};
+}
+;
 
 (function(){
 'use strict';
