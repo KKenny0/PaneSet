@@ -44,7 +44,7 @@ jobs:
           npm exec --yes --package=typescript@5.8.3 -- tsc --strict --noEmit --lib "es2022,dom" designs/paneset-panels/System/project/components/index.d.ts
           rustc --edition=2024 --crate-name paneset_theme --crate-type lib designs/paneset-system/project/native/tokens.rs -D warnings --emit=metadata
 
-      - name: Check the offline gallery in Edge and Chrome
+      - name: Check the offline gallery in Edge, Chrome and WebKit
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           python -m pip install --disable-pip-version-check playwright==1.60.0 pywin32==311 psutil==7.2.2
@@ -53,6 +53,9 @@ jobs:
           python designs/paneset-panels/Studio/verify.py
           python designs/paneset-panels/Studio/flows.py
           python designs/paneset-panels/Studio/prototype_flows.py --channel msedge
+          python -m playwright install webkit
+          python designs/paneset-panels/Studio/flows.py --channel webkit
+          python designs/paneset-panels/Studio/prototype_flows.py --channel webkit
           $page = Join-Path $env:RUNNER_TEMP 'PaneSet.html'
           python designs/paneset-panels/Studio/build.py --standalone "$page"
           python designs/paneset-panels/Studio/build.py --standalone "$page" --check

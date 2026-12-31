@@ -4726,6 +4726,7 @@ function prefs(k, j) {
   if (k === 'resetkeys' || k === 'resetpage') resetPage();
   if (k === 'mod' || k === 'dragOn') return checkDragKeys();
   render();
+  if (k === 'record') $('[data-do="record-' + j + '"]').focus({ preventScroll: true });
   if (k === 'tryDrag') $('[data-do="tryDrag"]').focus({ preventScroll: true });
 }
 function linked() {

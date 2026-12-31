@@ -138,7 +138,7 @@ function Joint({kind='pair',axis='y',progress=0}={}){
  const wrap=div('ps-joint');wrap.dataset.kind=kind;wrap.dataset.axis=axis;
  const s=svg(null);attr(s,{class:'ps-curve',preserveAspectRatio:'none'});
  const path=doc.createElementNS(s.namespaceURI,'path');s.append(path);wrap.append(s);
- let current=progress;
+ let current=progress,paintedWidth=0;
  function paint(v){
   current=Math.min(1,Math.max(0,v));
   if(!wrap.isConnected)return;
@@ -146,6 +146,7 @@ function Joint({kind='pair',axis='y',progress=0}={}){
   const y=wrap.dataset.axis==='y',style=getComputedStyle(wrap);
   const width=parseFloat(y?style.width:style.height);
   if(!Number.isFinite(width)||width<2)return;
+  paintedWidth=width;
   const g=wrap.dataset.kind;
   let base=g==='pair'?(y?token('pair'):token('row')):token(g);
   if(g==='pair'&&width<240)base=token('narrow');
@@ -178,8 +179,12 @@ function Joint({kind='pair',axis='y',progress=0}={}){
   raf=requestAnimationFrame(turn)
  };
  wrap.refresh=()=>paint(current);
- let old=-1;
- new ResizeObserver(()=>{const width=wrap.dataset.axis==='x'?wrap.clientHeight:wrap.clientWidth;if(width!==old){old=width;paint(current)}}).observe(wrap);
+ function fit(){pending=0;paint(current)}
+ let pending=requestAnimationFrame(fit);
+ new ResizeObserver(([entry])=>{
+  const width=wrap.dataset.axis==='x'?entry.contentRect.height:entry.contentRect.width;
+  if(!pending&&width!==paintedWidth)pending=requestAnimationFrame(fit)
+ }).observe(wrap);
  return wrap;
 }
 function Surface({content,compact=false}){

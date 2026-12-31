@@ -1,26 +1,10 @@
 from playwright.sync_api import sync_playwright
 from pathlib import Path
+import argparse
 import sys
+from browser_check import CHANNELS, launch, local_page
 
 out = Path(__file__).resolve().parent.parent
-
-
-def play(p):
-    return p.chromium.launch(
-        channel="msedge" if sys.platform == "win32" else None,
-        headless=True,
-        args=[
-            "--disable-background-networking",
-            "--disable-sync",
-            "--disable-default-apps",
-            "--no-first-run",
-            "--disable-extensions",
-            "--disable-component-update",
-            "--no-pings",
-            "--disable-lcd-text",
-            "--font-render-hinting=none",
-        ],
-    )
 
 
 def htmlp(page, f):
@@ -403,16 +387,19 @@ def test(p, theme, motion, results):
     )
 
 
+parser = argparse.ArgumentParser()
+parser.add_argument(
+    "--channel", choices=CHANNELS, default="msedge" if sys.platform == "win32" else None
+)
+args = parser.parse_args()
 with sync_playwright() as pl:
-    b = play(pl)
+    b = launch(pl, args.channel)
     errors = []
     net = []
     results = []
     for theme in ["light", "dark"]:
         for mot in ["no-preference", "reduce"]:
-            p = b.new_page(
-                viewport=dict(width=1366, height=960), reduced_motion=mot, offline=True
-            )
+            p = local_page(b, viewport=dict(width=1366, height=960), reduced_motion=mot)
             p.on("pageerror", lambda e: errors.append(str(e)[:160]))
             p.on(
                 "request",

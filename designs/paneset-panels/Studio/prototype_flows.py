@@ -1,6 +1,7 @@
 from pathlib import Path
 import argparse
 from playwright.sync_api import sync_playwright
+from browser_check import CHANNELS, launch, local_page
 from review_flows import review
 
 root = Path(__file__).resolve().parent.parent
@@ -265,6 +266,7 @@ def settings(page, entry):
     for key in ["Alt+O", "Alt+S", "Alt+↑/↓", "两次 Enter"]:
         assert key in loc(".hints").inner_text()
     click("record-0")
+    assert action(page, "record-0").evaluate("n=>n===document.activeElement")
     k.press("Shift+Tab")
     assert action(page, "record-0").locator("kbd").all_inner_texts() == [
         "Ctrl",
@@ -418,7 +420,7 @@ def sample_drag(page, entry):
         k.up("Alt")
         assert "已取消试拖" in loc(message).inner_text()
         k.press("Escape")
-        assert action(page, "tryDrag").inner_text() == "试拖窗口"
+        assert action(page, "tryDrag").inner_text().strip() == "试拖窗口"
         assert loc(".modKeys .on").inner_text() == "Alt"
         assert loc("[data-do=tryDrag]:focus").count() == 1
         click("tryDrag")
@@ -842,6 +844,7 @@ def touch(page, entry):
     for width, height in [(390, 844), (320, 568), (667, 375)]:
         page.set_viewport_size(dict(width=width, height=height))
         page.goto(entry + "#phone")
+        page.evaluate("document.fonts.ready")
         page.reload()
         page.evaluate("document.fonts.ready")
         fits()
@@ -965,21 +968,12 @@ def isolated(page, entry):
 
 def verify():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--channel", choices=["msedge", "chrome", "chromium"])
+    parser.add_argument("--channel", choices=CHANNELS)
     parser.add_argument("--standalone", type=Path)
     args = parser.parse_args()
     entry = (args.standalone or root / "PaneSet.html").resolve().as_uri()
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(
-            headless=True,
-            channel=args.channel,
-            args=[
-                "--disable-background-networking",
-                "--disable-sync",
-                "--disable-extensions",
-                "--disable-component-update",
-            ],
-        )
+        browser = launch(pw, args.channel)
         for run in (
             review,
             drag,
@@ -995,8 +989,8 @@ def verify():
             isolated if args.standalone else navigation,
         ):
             errors = []
-            page = browser.new_page(
-                offline=True,
+            page = local_page(
+                browser,
                 has_touch=run == touch,
                 is_mobile=run == touch,
                 device_scale_factor=2 if run == touch else 1,
