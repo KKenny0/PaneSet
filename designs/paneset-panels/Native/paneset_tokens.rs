@@ -247,6 +247,7 @@ pub mod shape {
 
 pub mod radius {
     pub const RADIUS_NONE: f64 = 0.0;
+    pub const RADIUS_SYMBOL: f64 = 2.0;
     pub const RADIUS_KEY: f64 = 5.0;
     pub const RADIUS_CONTROL: f64 = 8.0;
     pub const RADIUS_TILE: f64 = 10.0;

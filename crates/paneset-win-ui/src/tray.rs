@@ -56,6 +56,9 @@ use crate::theme::ThemeMode;
 use crate::tray_popover::{PopoverCommand, TrayPopover, WM_APP_POPOVER_ACTION, rect_center};
 use crate::undo_toast::{UndoToast, WM_APP_TOAST_UNDO};
 
+#[cfg(feature = "panels-preview")]
+pub const HOST_WINDOW_CLASS: windows::core::PCWSTR = w!("PaneSetPanelsPreviewHost");
+#[cfg(not(feature = "panels-preview"))]
 pub const HOST_WINDOW_CLASS: windows::core::PCWSTR = w!("PaneSetAppHostWindow");
 const WM_TRAY_CALLBACK: u32 = 0x8000 + 0x50;
 pub const WM_APP_SUMMON_HUD: u32 = 0x8000 + 0x51;
@@ -106,8 +109,13 @@ impl Default for AppOptions {
             socket_path: std::env::var_os("PANESET_IPC_SOCKET")
                 .map(PathBuf::from)
                 .or_else(|| {
-                    cfg!(feature = "paper-preview")
-                        .then(|| PathBuf::from(r"\\.\pipe\paneset-paper-preview-v1"))
+                    cfg!(feature = "paper-preview").then(|| {
+                        PathBuf::from(if cfg!(feature = "panels-preview") {
+                            r"\\.\pipe\paneset-panels-preview-v1"
+                        } else {
+                            r"\\.\pipe\paneset-paper-preview-v1"
+                        })
+                    })
                 }),
             state_dir: std::env::var_os("PANESET_STATE_DIR")
                 .map(PathBuf::from)
@@ -121,7 +129,12 @@ impl Default for AppOptions {
     }
 }
 
+#[cfg(feature = "panels-preview")]
+mod preview;
+
 pub fn run_app(options: AppOptions) -> Result<(), String> {
+    #[cfg(feature = "panels-preview")]
+    let show_on_launch = preview::show_on_launch(&options);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -133,7 +146,10 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     let _single_instance = match SingleInstanceGuard::acquire(mutex_name) {
         Ok(guard) => guard,
         Err(DaemonHostError::AlreadyRunning) => {
-            if cfg!(feature = "paper-preview") {
+            if cfg!(all(
+                feature = "paper-preview",
+                not(feature = "panels-preview")
+            )) {
                 use windows::Win32::UI::WindowsAndMessaging::{
                     MB_ICONINFORMATION, MB_OK, MessageBoxW,
                 };
@@ -153,6 +169,17 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
                 && !existing.0.is_null()
             {
                 unsafe {
+                    #[cfg(feature = "panels-preview")]
+                    {
+                        use windows::Win32::UI::WindowsAndMessaging::{
+                            AllowSetForegroundWindow, GetWindowThreadProcessId,
+                        };
+                        let mut pid = 0;
+                        GetWindowThreadProcessId(existing, Some(&mut pid));
+                        if pid != 0 {
+                            let _ = AllowSetForegroundWindow(pid);
+                        }
+                    }
                     let _ = PostMessageW(Some(existing), WM_APP_SUMMON_HUD, WPARAM(0), LPARAM(0));
                 }
             }
@@ -209,7 +236,11 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
     let theme = settings.theme.resolve(query_system_theme());
     let tray_icon = build_tray_icon();
     let tray_added = register_tray_icon(hwnd, tray_icon, NIM_ADD);
+    #[cfg(not(feature = "panels-preview"))]
     let hotkeys = HotkeyManager::register_from_config(hwnd, &settings.hotkeys);
+    #[cfg(feature = "panels-preview")]
+    let (hotkeys, first_notice) =
+        preview::initial_keys(hwnd, &mut settings, !settings_path.exists());
     let hud_actions = Rc::new(RefCell::new(VecDeque::new()));
     graphics.set_transparency(settings.transparency);
     let hud = OverviewHud::create(hwnd, Rc::clone(&graphics), Rc::clone(&hud_actions), theme)
@@ -271,6 +302,14 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
         tray_icon,
         tray_added,
         theme,
+        #[cfg(feature = "panels-preview")]
+        first_notice: settings_warn
+            .as_ref()
+            .map(|text| HudNotice {
+                severity: NoticeSeverity::Warning,
+                text: text.clone(),
+            })
+            .or(first_notice),
         last_notice: settings_warn.map(|text| HudNotice {
             severity: NoticeSeverity::Warning,
             text,
@@ -282,6 +321,13 @@ pub fn run_app(options: AppOptions) -> Result<(), String> {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr);
     }
 
+    #[cfg(feature = "panels-preview")]
+    if show_on_launch {
+        app_state.borrow_mut().summon_hud(WindowScope::TargetScreen);
+    } else {
+        let _ = app_state.borrow_mut().route_stage();
+    }
+    #[cfg(not(feature = "panels-preview"))]
     let _ = app_state.borrow_mut().route_stage();
     paneset_platform::windows::release_startup_memory();
     let mut msg = MSG::default();
@@ -323,6 +369,8 @@ struct HostApp {
     tray_icon: HICON,
     tray_added: bool,
     theme: ThemeMode,
+    #[cfg(feature = "panels-preview")]
+    first_notice: Option<HudNotice>,
     last_notice: Option<HudNotice>,
     output: Option<crate::stage_output::Output>,
 }
@@ -373,7 +421,11 @@ impl HostApp {
             self.hud.focus();
             return;
         }
-        self.summon_hud(WindowScope::AllScreens);
+        self.summon_hud(if cfg!(feature = "panels-preview") {
+            WindowScope::TargetScreen
+        } else {
+            WindowScope::AllScreens
+        });
     }
 
     fn stage_status(&mut self) -> Result<StageStatus, IpcError> {
@@ -430,6 +482,10 @@ impl HostApp {
             self.settings.default_layout,
         );
         state.stage_output_active = self.output.is_some();
+        #[cfg(feature = "panels-preview")]
+        {
+            state.stage_output_paused = self.output.as_ref().is_some_and(|o| o.paused());
+        }
         state.stage = Some(status);
         state.notice = notice;
         self.hud.show(state, started);
@@ -439,6 +495,8 @@ impl HostApp {
         if self.hud.stage_controls() {
             self.hud.set_output_active(
                 self.output.is_some(),
+                #[cfg(feature = "panels-preview")]
+                self.output.as_ref().is_some_and(|o| o.paused()),
                 error.map(|text| HudNotice {
                     severity: NoticeSeverity::Warning,
                     text: text.into(),
@@ -466,6 +524,28 @@ impl HostApp {
                 self.output_notice(Some("无法创建演示输出，请勿共享桌面"));
             }
         }
+    }
+
+    #[cfg(feature = "panels-preview")]
+    fn pause_output(&mut self) {
+        let Some(mut output) = self.output.take() else {
+            self.output_notice(None);
+            return;
+        };
+        if output.paused()
+            && !self
+                .stage_status()
+                .is_ok_and(|status| output.sync(&status).is_ok())
+        {
+            self.output_notice(Some("放行列表已变化，演示输出已关闭"));
+            return;
+        }
+        if output.set_paused(!output.paused()).is_err() {
+            self.output_notice(Some("无法切换暂停状态，演示输出已关闭"));
+            return;
+        }
+        self.output = Some(output);
+        self.output_notice(None);
     }
 
     fn render_output(&mut self) {
@@ -579,6 +659,11 @@ impl HostApp {
             self.settings.default_layout,
         );
         state.set_scope(scope);
+        #[cfg(feature = "panels-preview")]
+        {
+            state.group = self.live_group_chrome.active_group();
+            state.notice = self.first_notice.take();
+        }
         state.stage = stage;
         state.gap_px = self.settings.gap_px;
         state.create_live_group = self.settings.default_live_group;
@@ -824,6 +909,14 @@ impl HostApp {
             match action {
                 HudAction::Stage(command) => self.handle_stage(command),
                 HudAction::ToggleOutput => self.toggle_output(),
+                #[cfg(feature = "panels-preview")]
+                HudAction::ToggleOutputPause => self.pause_output(),
+                #[cfg(feature = "panels-preview")]
+                HudAction::Replace {
+                    target,
+                    work_area,
+                    dpi,
+                } => self.replace_member(target, None, work_area, dpi),
                 HudAction::CommitArrange {
                     window_ids,
                     display_id,
@@ -876,6 +969,8 @@ impl HostApp {
                             }
                         }
                     }
+                    #[cfg(feature = "panels-preview")]
+                    self.result_toast(Some(display_id), true);
                 }
                 HudAction::QuickMru {
                     count,
@@ -939,6 +1034,8 @@ impl HostApp {
                             }
                         }
                     }
+                    #[cfg(feature = "panels-preview")]
+                    self.result_toast(display_id, true);
                 }
                 HudAction::SetDefaultLiveGroup(enabled) => {
                     self.settings.default_live_group = enabled;
@@ -946,6 +1043,8 @@ impl HostApp {
                 }
                 HudAction::UndoLatest => {
                     self.run_undo(1);
+                    #[cfg(feature = "panels-preview")]
+                    self.hud.sync_group(self.live_group_chrome.active_group());
                     if self.hud.is_visible()
                         && let Ok(paneset_protocol::Overview {
                             displays,
@@ -992,6 +1091,8 @@ impl HostApp {
         if self.live_group_chrome.is_active() {
             self.sync_live_group_from_daemon();
         }
+        #[cfg(feature = "panels-preview")]
+        self.result_toast(None, true);
     }
 
     fn run_arrange_screen(&mut self) {
@@ -1019,16 +1120,59 @@ impl HostApp {
         if self.live_group_chrome.is_active() {
             self.sync_live_group_from_daemon();
         }
+        #[cfg(feature = "panels-preview")]
+        self.result_toast(fallback_display, true);
+    }
+
+    #[cfg(feature = "panels-preview")]
+    fn replace_member(
+        &mut self,
+        target: crate::replacement::Target,
+        before: Option<paneset_protocol::PreDragSnapshot>,
+        work_area: paneset_protocol::Rect,
+        dpi: u32,
+    ) {
+        let (severity, text, shortcut) =
+            match self.daemon.client().live_group_replace(target, before) {
+                Ok(group) => {
+                    self.sync_scroll_with_group(Some(&group));
+                    self.live_group_chrome.sync(Some(group));
+                    self.live_group_chrome.anchor_above_leader();
+                    (
+                        NoticeSeverity::Info,
+                        format!("已替换第 {} 窗，原窗口已归位", target.index + 1),
+                        self.undo_shortcut(),
+                    )
+                }
+                Err(err) => {
+                    self.sync_live_group_from_daemon();
+                    (NoticeSeverity::Warning, err.to_string(), String::new())
+                }
+            };
+        self.undo_toast.show(work_area, dpi, text.clone(), shortcut);
+        self.last_notice = Some(HudNotice { severity, text });
     }
 
     fn commit_drag_drop(&mut self, req: DragDropRequest) {
-        let zone_label = drag_zone_label(req.commit.template, req.commit.zone_index);
+        #[cfg(feature = "panels-preview")]
+        if preview::drag_in_use(&self.settings) {
+            return;
+        }
+        let commit = match req.destination {
+            crate::drag_monitor::DragDestination::Zone(commit) => commit,
+            #[cfg(feature = "panels-preview")]
+            crate::drag_monitor::DragDestination::Replace(target) => {
+                self.replace_member(target, req.pre_drag, req.work_area, req.dpi);
+                return;
+            }
+        };
+        let zone_label = drag_zone_label(commit.template, commit.zone_index);
         match self.call_daemon(|c| {
             c.place_window(
                 req.window_id,
                 req.display_id,
-                req.commit.template,
-                req.commit.zone_index,
+                commit.template,
+                commit.zone_index,
                 Some(req.gap_px),
                 req.pre_drag.clone(),
             )
@@ -1090,6 +1234,10 @@ impl HostApp {
         if self.live_group_chrome.is_active() {
             self.sync_live_group_from_daemon();
         }
+        #[cfg(feature = "panels-preview")]
+        if !self.hud.is_visible() {
+            self.result_toast(None, false);
+        }
     }
 
     fn undo_shortcut(&self) -> String {
@@ -1119,7 +1267,12 @@ impl HostApp {
                 w!("快捷键与偏好设置…\tCtrl+,"),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("退出 PaneSet"));
+            let label = if cfg!(feature = "panels-preview") {
+                w!("退出 PaneSet 预览版")
+            } else {
+                w!("退出 PaneSet")
+            };
+            let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, label);
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -1246,7 +1399,12 @@ fn register_tray_icon(
     action: windows::Win32::UI::Shell::NOTIFY_ICON_MESSAGE,
 ) -> bool {
     let mut tip = [0u16; 128];
-    for (dst, src) in tip.iter_mut().zip("PaneSet".encode_utf16()) {
+    let name = if cfg!(feature = "panels-preview") {
+        "PaneSet · 连通面板预览版"
+    } else {
+        "PaneSet"
+    };
+    for (dst, src) in tip.iter_mut().zip(name.encode_utf16()) {
         *dst = src;
     }
     let nid = NOTIFYICONDATAW {
@@ -1296,6 +1454,10 @@ unsafe extern "system" fn host_wnd_proc(
                     return LRESULT(0);
                 };
                 let combo = app.settings.hotkeys.binding(slot).combo;
+                #[cfg(feature = "panels-preview")]
+                if preview::drag_hotkey(combo, &app.settings) {
+                    return LRESULT(0);
+                }
                 let quick = matches!(slot, HotkeySlot::ArrangeMru2 | HotkeySlot::ArrangeScreen);
                 if app.drag_monitor.has_session()
                     || app.settings_window.capture_hotkey(combo)
@@ -1354,6 +1516,11 @@ unsafe extern "system" fn host_wnd_proc(
                 return LRESULT(0);
             }
             WM_APP_DRAG_START => {
+                #[cfg(feature = "panels-preview")]
+                if preview::drag_in_use(&app.settings) {
+                    app.drag_monitor.cancel_session();
+                    return LRESULT(0);
+                }
                 if !crate::daemon_host::stage_enabled()
                     || app
                         .stage_status()
@@ -1361,6 +1528,21 @@ unsafe extern "system" fn host_wnd_proc(
                 {
                     app.drag_monitor
                         .on_move_size_start(HWND(wparam.0 as *mut core::ffi::c_void));
+                    #[cfg(feature = "panels-preview")]
+                    if app.drag_monitor.has_session()
+                        && let Some(group) = app.live_group_chrome.active_group()
+                    {
+                        let app = &mut *app;
+                        match app.daemon.client().live_group_get() {
+                            Ok(Some(current)) if current == group => {
+                                app.drag_monitor.set_group(group, app.daemon.client());
+                            }
+                            _ => {
+                                app.drag_monitor.cancel_session();
+                                app.sync_live_group_from_daemon();
+                            }
+                        }
+                    }
                 }
                 return LRESULT(0);
             }
@@ -1380,6 +1562,10 @@ unsafe extern "system" fn host_wnd_proc(
                 }
                 if wparam.0 == TIMER_DRAG_TICK {
                     app.drag_monitor.on_tick();
+                    #[cfg(feature = "panels-preview")]
+                    if app.undo_toast.is_visible() && app.drag_monitor.overlay().is_visible() {
+                        app.undo_toast.hide();
+                    }
                     return LRESULT(0);
                 }
                 if wparam.0 == TIMER_LIVEGROUP_LIVENESS {
@@ -1463,6 +1649,7 @@ mod tests {
     fn native_menu_reads_saved_shortcuts_on_each_open() {
         let mut config = HotkeyConfig::default();
         config.summon.combo = HotkeyCombo::ctrl_alt(b'O' as u32);
+        config.screen_select.enabled = false;
         config.mru2.combo = HotkeyCombo::ctrl_shift(b'2' as u32);
         config.screen_all.enabled = false;
         config.undo.combo = HotkeyCombo::ctrl_shift(b'Z' as u32);
@@ -1471,9 +1658,17 @@ mod tests {
                 HotkeyConfig::default(),
                 [
                     "Ctrl+Alt+Space",
-                    "已禁用",
+                    if cfg!(feature = "panels-preview") {
+                        "Ctrl+Shift+2"
+                    } else {
+                        "已禁用"
+                    },
                     "Ctrl+Alt+2",
-                    "Ctrl+Alt+1",
+                    if cfg!(feature = "panels-preview") {
+                        "Ctrl+Shift+1"
+                    } else {
+                        "Ctrl+Alt+1"
+                    },
                     "Ctrl+Alt+Z",
                 ],
             ),

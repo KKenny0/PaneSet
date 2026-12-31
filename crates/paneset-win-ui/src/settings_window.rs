@@ -28,7 +28,13 @@ use crate::d2d::{
     DCompSurface, FramePainter, GraphicsContext, TextAlign, TextStyle, apply_window_backdrop,
     rect_to_protocol, resolve_backdrop,
 };
-use crate::layout_box::{DipRect, DpiScale, controls as dim};
+#[cfg(not(feature = "panels-preview"))]
+use crate::layout_box::controls as dim;
+use crate::layout_box::{DipRect, DpiScale};
+#[cfg(feature = "panels-preview")]
+pub(crate) mod controls;
+#[cfg(feature = "panels-preview")]
+mod panels;
 use crate::settings::{
     AppSettings, DragModifier, HotkeyCombo, HotkeySlot, ThemePreference, is_modifier_vk,
 };
@@ -40,9 +46,9 @@ pub const WM_APP_SETTINGS_CHANGED: u32 = 0x8000 + 0x45;
 
 const SETTINGS_W_DIP: f32 = 880.0;
 const SETTINGS_H_DIP: f32 = 660.0;
-#[cfg(feature = "paper-ui")]
+#[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
 use crate::paper::{self, tokens, windows::rgba};
-#[cfg(feature = "paper-ui")]
+#[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
 const SETTINGS_RADIUS_DIP: f32 = tokens::RADIUS_SHELL;
 #[cfg(not(feature = "paper-ui"))]
 const SETTINGS_RADIUS_DIP: f32 = 20.0;
@@ -63,6 +69,10 @@ struct SettingsInner {
     inline_feedback: Option<String>,
     hovered: Option<HitTarget>,
     hit_map: HitMap,
+    #[cfg(feature = "panels-preview")]
+    scroll: f32,
+    #[cfg(feature = "panels-preview")]
+    limit: f32,
     dpi: u32,
     visible: bool,
 }
@@ -128,6 +138,10 @@ impl SettingsWindow {
             inline_feedback: None,
             hovered: None,
             hit_map: HitMap::default(),
+            #[cfg(feature = "panels-preview")]
+            scroll: 0.,
+            #[cfg(feature = "panels-preview")]
+            limit: 0.,
             dpi,
             visible: false,
         }));
@@ -151,6 +165,11 @@ impl SettingsWindow {
     pub fn select_tab(&self, tab: SettingsTab) {
         let mut inner = self.inner.borrow_mut();
         inner.tab = tab;
+        #[cfg(feature = "panels-preview")]
+        {
+            inner.scroll = 0.;
+            inner.hovered = None;
+        }
         inner.recording_slot = None;
         inner.inline_feedback = None;
         if inner.visible {
@@ -190,6 +209,18 @@ impl SettingsWindow {
         feedback: Option<String>,
     ) {
         let mut inner = self.inner.borrow_mut();
+        #[cfg(feature = "panels-preview")]
+        let feedback = feedback.or_else(|| {
+            os_conflicts
+                .iter()
+                .find(|c| !inner.os_conflicts.contains(c))
+                .map(|c| {
+                    format!(
+                        "{} 注册失败，仍可从托盘选择「{}」",
+                        c.shortcut, c.action_label
+                    )
+                })
+        });
         inner.settings = settings;
         inner.os_conflicts = os_conflicts;
         inner.status = status;
@@ -208,6 +239,9 @@ impl SettingsWindow {
         status: Option<DaemonStatus>,
     ) {
         let work_area = active_monitor_work_area();
+        #[cfg(feature = "panels-preview")]
+        let dpi = controls::monitor_dpi(work_area, self.hwnd);
+        #[cfg(not(feature = "panels-preview"))]
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
         let scale = DpiScale::from_dpi(dpi);
         let width_px = scale.to_px_i32(SETTINGS_W_DIP).min(work_area.width - 32);
@@ -217,6 +251,11 @@ impl SettingsWindow {
 
         {
             let mut inner = self.inner.borrow_mut();
+            #[cfg(feature = "panels-preview")]
+            {
+                inner.scroll = 0.;
+                inner.hovered = None;
+            }
             inner.settings = settings;
             inner.os_conflicts = os_conflicts;
             inner.status = status;
@@ -352,11 +391,18 @@ fn render_settings(_hwnd: HWND, inner: &mut SettingsInner) {
     };
 
     let _ = surface.render_panel(&graphics, |p| {
+        #[cfg(not(feature = "panels-preview"))]
         paint_settings(p, &palette, backdrop, &view, hit_map);
+        #[cfg(feature = "panels-preview")]
+        {
+            inner.limit = panels::paint(p, &palette, backdrop, &view, hit_map, inner.scroll);
+            inner.scroll = inner.scroll.min(inner.limit);
+        }
         hit_map.feedback(p, view.hovered, &palette);
     });
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_settings(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -1299,11 +1345,13 @@ fn record_combo(hwnd: HWND, inner: &mut SettingsInner, slot: HotkeySlot, combo: 
     binding.combo = combo;
     binding.enabled = true;
     inner.recording_slot = None;
-    inner.inline_feedback = Some(format!(
-        "已更新「{}」为 {}",
-        slot.label(),
-        combo.format_label()
-    ));
+    let feedback = format!("已更新「{}」为 {}", slot.label(), combo.format_label());
+    #[cfg(feature = "panels-preview")]
+    let feedback = match panels::shortcut_hint(&inner.settings, combo) {
+        Some(hint) => format!("已设置 {}。{hint}", combo.format_label()),
+        None => feedback,
+    };
+    inner.inline_feedback = Some(feedback);
     render_settings(hwnd, inner);
     notify_settings_changed(inner);
 }
@@ -1331,6 +1379,57 @@ unsafe extern "system" fn settings_wnd_proc(
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_NCLBUTTONDBLCLK => LRESULT(0),
+        #[cfg(feature = "panels-preview")]
+        windows::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
+            if cell.try_borrow().is_ok_and(|inner| inner.visible) && lparam.0 != 0 {
+                let suggested = unsafe { *(lparam.0 as *const windows::Win32::Foundation::RECT) };
+                let dpi = (wparam.0 as u32 & 0xffff).max(96);
+                let rect = panels::fit_window(suggested, dpi);
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                        windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                            | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+                    );
+                }
+                if let Ok(mut inner) = cell.try_borrow_mut() {
+                    inner.dpi = dpi;
+                    ensure_settings_surface(
+                        &mut inner,
+                        hwnd,
+                        rect.width as u32,
+                        rect.height as u32,
+                    );
+                    render_settings(hwnd, &mut inner);
+                }
+            }
+            LRESULT(0)
+        }
+        #[cfg(feature = "panels-preview")]
+        windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS => {
+            if let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.recording_slot.take().is_some()
+            {
+                inner.inline_feedback = None;
+                render_settings(hwnd, &mut inner);
+            }
+            LRESULT(0)
+        }
+        #[cfg(feature = "panels-preview")]
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL => {
+            if let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.visible
+                && inner.preview.is_none()
+            {
+                panels::scroll(hwnd, &mut inner, -((wparam.0 >> 16) as i16 as f32) * 0.45);
+            }
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
             let mut pt = POINT {
                 x: (lparam.0 & 0xFFFF) as i16 as i32,
@@ -1398,6 +1497,17 @@ unsafe extern "system" fn settings_wnd_proc(
                     return LRESULT(0);
                 }
                 if try_capture_key(hwnd, &mut inner, vk) {
+                    return LRESULT(0);
+                }
+                #[cfg(feature = "panels-preview")]
+                if msg == WM_KEYDOWN && matches!(vk, 0x21..=0x24) {
+                    let delta = match vk {
+                        0x21 => -156.,
+                        0x22 => 156.,
+                        0x23 => inner.limit,
+                        _ => -inner.limit,
+                    };
+                    panels::scroll(hwnd, &mut inner, delta);
                     return LRESULT(0);
                 }
                 if msg == WM_KEYDOWN && vk == VK_ESCAPE.0 as u32 {
@@ -1494,6 +1604,11 @@ unsafe extern "system" fn settings_wnd_proc(
                 if let Some(target) = hit {
                     handle_settings_click(hwnd, &mut inner, target);
                 }
+                #[cfg(feature = "panels-preview")]
+                if hit.is_none() && inner.recording_slot.take().is_some() {
+                    inner.inline_feedback = None;
+                    render_settings(hwnd, &mut inner);
+                }
             }
             LRESULT(0)
         }
@@ -1502,10 +1617,19 @@ unsafe extern "system" fn settings_wnd_proc(
 }
 
 fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarget) {
+    #[cfg(feature = "panels-preview")]
+    if !matches!(target, HitTarget::SettingsRecordHotkey(_)) {
+        inner.recording_slot = None;
+    }
     let mut changed = false;
     match target {
         HitTarget::SettingsTab(tab) => {
             inner.tab = tab;
+            #[cfg(feature = "panels-preview")]
+            {
+                inner.scroll = 0.;
+                inner.hovered = None;
+            }
             inner.recording_slot = None;
             inner.inline_feedback = None;
         }
@@ -1548,11 +1672,25 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
         }
         HitTarget::SettingsToggleDragEnabled => {
             inner.settings.drag_enabled = !inner.settings.drag_enabled;
-            inner.inline_feedback = Some(if inner.settings.drag_enabled {
-                "已启用单窗拖动投放蓝图".into()
-            } else {
-                "已关闭单窗拖动投放蓝图".into()
-            });
+            #[cfg(feature = "panels-preview")]
+            {
+                inner.inline_feedback = Some(if inner.settings.drag_enabled {
+                    format!(
+                        "按住 {} 拖动标题栏，显示投放分区",
+                        inner.settings.drag_modifier.label()
+                    )
+                } else {
+                    "已关闭投放分区".into()
+                });
+            }
+            #[cfg(not(feature = "panels-preview"))]
+            {
+                inner.inline_feedback = Some(if inner.settings.drag_enabled {
+                    "已启用单窗拖动投放蓝图".into()
+                } else {
+                    "已关闭单窗拖动投放蓝图".into()
+                });
+            }
             changed = true;
         }
         HitTarget::SettingsDragModifier(modifier) => {
@@ -1595,11 +1733,22 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
         }
         HitTarget::SettingsToggleDefaultLiveGroup => {
             inner.settings.default_live_group = !inner.settings.default_live_group;
-            inner.inline_feedback = Some(if inner.settings.default_live_group {
-                "已开启：排布后默认建立活组 (LiveGroup)".into()
-            } else {
-                "已关闭：排布后不自动建立活组".into()
-            });
+            #[cfg(feature = "panels-preview")]
+            {
+                inner.inline_feedback = Some(if inner.settings.default_live_group {
+                    "排布后自动创建活组".into()
+                } else {
+                    "已关闭自动创建活组".into()
+                });
+            }
+            #[cfg(not(feature = "panels-preview"))]
+            {
+                inner.inline_feedback = Some(if inner.settings.default_live_group {
+                    "已开启：排布后默认建立活组 (LiveGroup)".into()
+                } else {
+                    "已关闭：排布后不自动建立活组".into()
+                });
+            }
             changed = true;
         }
         HitTarget::SettingsTheme(pref) => {
@@ -1623,7 +1772,14 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
                 SettingsTab::General => {
                     inner.settings.launch_at_startup = defaults.launch_at_startup
                 }
-                SettingsTab::Shortcuts => inner.settings.hotkeys.reset_defaults(),
+                SettingsTab::Shortcuts => {
+                    inner.settings.hotkeys.reset_defaults();
+                    #[cfg(feature = "panels-preview")]
+                    {
+                        inner.settings.drag_modifier = defaults.drag_modifier;
+                        inner.settings.drag_enabled = defaults.drag_enabled;
+                    }
+                }
                 SettingsTab::Layout => {
                     inner.settings.default_layout = defaults.default_layout;
                     inner.settings.gap_px = defaults.gap_px;
@@ -1654,3 +1810,6 @@ fn handle_settings_click(hwnd: HWND, inner: &mut SettingsInner, target: HitTarge
         notify_settings_changed(inner);
     }
 }
+
+#[cfg(all(test, feature = "panels-preview"))]
+mod panel_surfaces;

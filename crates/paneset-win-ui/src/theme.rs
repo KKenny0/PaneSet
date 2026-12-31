@@ -106,7 +106,11 @@ pub struct Palette {
 }
 
 impl Palette {
-    #[cfg(feature = "paper-ui")]
+    #[cfg(feature = "panels-preview")]
+    pub const fn for_mode(mode: ThemeMode) -> Self {
+        crate::panels::for_mode(mode)
+    }
+    #[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
     pub const fn for_mode(mode: ThemeMode) -> Self {
         crate::paper::windows::for_mode(mode)
     }
@@ -218,6 +222,9 @@ impl Palette {
     pub const fn hud_fill(&self, backdrop: BackdropKind) -> Rgba {
         if self.transparency.is_some() && !matches!(backdrop, BackdropKind::SolidFallback) {
             return self.hud_bg_translucent;
+        }
+        if cfg!(feature = "panels-preview") {
+            return self.hud_bg_solid;
         }
         match backdrop {
             BackdropKind::SolidFallback => self.hud_bg_solid,

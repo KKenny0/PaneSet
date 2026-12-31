@@ -314,13 +314,20 @@ impl Default for HotkeyConfig {
                 combo: HotkeyCombo::ctrl_alt(VK_SPACE_CODE),
                 enabled: true,
             },
-            screen_select: inactive_screen_selection(),
+            screen_select: HotkeyBinding {
+                enabled: cfg!(feature = "panels-preview"),
+                ..inactive_screen_selection()
+            },
             mru2: HotkeyBinding {
                 combo: HotkeyCombo::ctrl_alt(b'2' as u32),
                 enabled: true,
             },
             screen_all: HotkeyBinding {
-                combo: HotkeyCombo::ctrl_alt(b'1' as u32),
+                combo: if cfg!(feature = "panels-preview") {
+                    HotkeyCombo::ctrl_shift(b'1' as u32)
+                } else {
+                    HotkeyCombo::ctrl_alt(b'1' as u32)
+                },
                 enabled: true,
             },
             undo: HotkeyBinding {
@@ -411,7 +418,11 @@ impl Default for AppSettings {
             gap_px: DEFAULT_GAP,
             default_layout: ArrangementKind::Automatic,
             drag_enabled: true,
-            drag_modifier: DragModifier::Shift,
+            drag_modifier: if cfg!(feature = "panels-preview") {
+                DragModifier::CtrlShift
+            } else {
+                DragModifier::Shift
+            },
             default_live_group: false,
             launch_at_startup: false,
             hotkeys: HotkeyConfig::default(),
@@ -731,7 +742,11 @@ pub(crate) fn preview_directory() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("PaneSet-Paper-Preview")
+        .join(if cfg!(feature = "panels-preview") {
+            "PaneSet-Panels-Preview"
+        } else {
+            "PaneSet-Paper-Preview"
+        })
 }
 
 pub fn default_settings_path() -> PathBuf {

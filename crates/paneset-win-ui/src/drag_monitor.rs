@@ -50,6 +50,9 @@ use crate::layout_box::{DpiScale, compute_drag_toolbar};
 use crate::settings::DragModifier;
 use crate::theme::ThemeMode;
 
+#[cfg(all(test, feature = "panels-preview"))]
+mod preview_tests;
+
 pub const WM_APP_DRAG_START: u32 = 0x8000 + 0x56;
 pub const WM_APP_DRAG_END: u32 = 0x8000 + 0x57;
 pub const TIMER_DRAG_TICK: usize = 72;
@@ -211,6 +214,8 @@ impl HookTarget {
 struct HookState {
     target: Option<HookTarget>,
     pending: Option<ZoneTemplate>,
+    #[cfg(feature = "panels-preview")]
+    shown: Option<DragDestination>,
     release: Option<(Point, Instant)>,
     cancelled: bool,
     input: DragTemplateInput,
@@ -220,6 +225,10 @@ impl HookState {
     fn suspend(&mut self) {
         self.target = None;
         self.pending = None;
+        #[cfg(feature = "panels-preview")]
+        {
+            self.shown = None;
+        }
         self.input.wheel = 0;
     }
 
@@ -232,6 +241,10 @@ impl HookState {
     fn route(&mut self, action: TemplateAction) -> bool {
         if let TemplateAction::Select(template) = action {
             self.pending = Some(template);
+            #[cfg(feature = "panels-preview")]
+            {
+                self.shown = None;
+            }
             wake_drag();
         }
         action != TemplateAction::Pass
@@ -257,11 +270,83 @@ fn wake_drag() {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DragDestination {
+    Zone(DragPlacementCommit),
+    #[cfg(feature = "panels-preview")]
+    Replace(crate::replacement::Target),
+}
+
+#[cfg(feature = "panels-preview")]
+impl DragDestination {
+    fn preview(
+        frame: &DragOverlayFrame,
+        replacement: Option<crate::replacement::Target>,
+    ) -> Option<Self> {
+        if let Some(target) = replacement {
+            return Some(Self::Replace(target));
+        }
+        let zone_index = frame.hit_zone?;
+        Some(Self::Zone(DragPlacementCommit {
+            template: frame.active_template,
+            zone_index,
+            zone: *frame.view.zones.get(zone_index)?,
+            work_area: frame.work_area,
+        }))
+    }
+}
+
+#[cfg(feature = "panels-preview")]
+impl HookState {
+    fn can_present(&self) -> bool {
+        !self.cancelled && self.release.is_none() && self.pending.is_none()
+    }
+
+    fn publish_preview(&mut self, preview: Option<DragDestination>) -> bool {
+        if !self.can_present() {
+            self.shown = None;
+            return false;
+        }
+        self.shown = preview;
+        true
+    }
+
+    fn confirmed_drop(
+        &self,
+        machine: &DragPlacementStateMachine,
+        view: &DragZoneView,
+        replacement: Option<crate::replacement::Target>,
+        primary_down: bool,
+    ) -> Option<DragDestination> {
+        let (pointer, time) = self.release?;
+        if self.cancelled
+            || self.pending.is_some()
+            || primary_down
+            || time.elapsed() > Duration::from_secs(1)
+            || !view.work_area.contains(pointer)
+            || view.toolbar.bounds.contains(pointer)
+        {
+            return None;
+        }
+        let shown = self.shown.as_ref()?;
+        let current = if let Some(target) = replacement {
+            DragDestination::Replace(target)
+        } else {
+            let zone = machine.should_commit(view, true, primary_down)?;
+            if !zone.zone.contains(pointer) {
+                return None;
+            }
+            DragDestination::Zone(zone)
+        };
+        (shown == &current).then_some(current)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DragDropRequest {
     pub window_id: WindowId,
     pub display_id: DisplayId,
-    pub commit: DragPlacementCommit,
+    pub destination: DragDestination,
     pub pre_drag: Option<PreDragSnapshot>,
     pub gap_px: i32,
     pub work_area: Rect,
@@ -284,6 +369,8 @@ pub struct DragMonitor {
     session_hwnd: Option<HWND>,
     session_pre_drag: Option<PreDragSnapshot>,
     session_title: String,
+    #[cfg(feature = "panels-preview")]
+    replacements: Option<crate::replacement::Choices>,
     view: DragZoneView,
     current_dpi: u32,
     monitor: HMONITOR,
@@ -328,6 +415,8 @@ impl DragMonitor {
             session_hwnd: None,
             session_pre_drag: None,
             session_title: String::new(),
+            #[cfg(feature = "panels-preview")]
+            replacements: None,
             view: DragZoneView {
                 work_area: Rect::default(),
                 zones: Vec::new(),
@@ -408,6 +497,37 @@ impl DragMonitor {
         }
     }
 
+    #[cfg(feature = "panels-preview")]
+    pub(crate) fn set_group(
+        &mut self,
+        group: paneset_protocol::LiveGroupInfo,
+        client: &crate::ipc_client::IpcClient,
+    ) {
+        let Some(hwnd) = self.session_hwnd else {
+            return;
+        };
+        let source = WindowId(hwnd.0 as usize as u64);
+        if group.member_ids.contains(&source) {
+            return;
+        }
+        let Some(choices) = client
+            .list_windows(None, false)
+            .ok()
+            .and_then(|windows| crate::replacement::Choices::bind(group, source, windows.iter()))
+        else {
+            self.cancel_session();
+            return;
+        };
+        self.replacements = Some(choices);
+    }
+
+    #[cfg(feature = "panels-preview")]
+    pub(crate) fn cancel_session(&mut self) {
+        if self.has_session() {
+            self.finish();
+        }
+    }
+
     pub fn on_tick(&mut self) {
         let Some(hwnd) = self.session_hwnd else {
             self.release_idle_hooks(false);
@@ -480,26 +600,61 @@ impl DragMonitor {
         } else {
             TemplateShortcuts::Hover
         };
+        #[cfg(feature = "panels-preview")]
+        if !HOOKS.with_borrow(HookState::can_present) {
+            return;
+        }
         self.machine
             .update_template(requested, pointer, &mut self.view, self.gap_px);
         let template = self.machine.active_template();
-        self.overlay.show_with_shortcuts(
-            DragOverlayFrame {
-                work_area,
-                dpi,
-                view: self.view.clone(),
-                active_template: template,
-                hit_zone: self.machine.hit_zone_index(),
-                source_title: self.session_title.clone(),
-                modifier_label: self.modifier.label().into(),
-            },
+        #[cfg(feature = "panels-preview")]
+        let replacement = {
+            if requested.is_some()
+                || self
+                    .view
+                    .toolbar
+                    .slots
+                    .iter()
+                    .any(|s| s.rect.contains(pointer))
+            {
+                self.replacements = None;
+            }
+            self.replacement_at(pointer)
+        };
+        let frame = DragOverlayFrame {
+            work_area,
+            dpi,
+            view: self.view.clone(),
+            active_template: template,
+            hit_zone: self.machine.hit_zone_index(),
+            source_title: self.session_title.clone(),
+            modifier_label: self.modifier.label().into(),
+        };
+        #[cfg(feature = "panels-preview")]
+        let preview = DragDestination::preview(&frame, replacement);
+        self.overlay.show_drag(
+            frame,
             shortcuts,
+            #[cfg(feature = "panels-preview")]
+            replacement
+                .zip(self.replacements.as_ref())
+                .map(
+                    |(target, choices)| crate::drag_overlay::ReplacementPreview {
+                        members: choices.group.member_bounds.clone(),
+                        index: target.index,
+                    },
+                ),
         );
         if !self.overlay.is_visible() {
             self.hide();
             return;
         }
         HOOKS.with_borrow_mut(|h| {
+            #[cfg(feature = "panels-preview")]
+            if !h.publish_preview(preview) {
+                return;
+            }
+            #[cfg(not(feature = "panels-preview"))]
             if h.cancelled || h.release.is_some() {
                 return;
             }
@@ -531,9 +686,20 @@ impl DragMonitor {
         request
     }
 
+    #[cfg(feature = "panels-preview")]
+    fn replacement_at(&self, pointer: Point) -> Option<crate::replacement::Target> {
+        if self.view.toolbar.bounds.contains(pointer) {
+            return None;
+        }
+        self.replacements.as_ref()?.at(
+            DisplayId(self.monitor.0 as usize as u64),
+            self.view.work_area,
+            pointer,
+        )
+    }
+
     fn drop_request(&mut self, hwnd: HWND) -> Option<DragDropRequest> {
-        let (release, pending, cancelled) =
-            HOOKS.with_borrow(|h| (h.release, h.pending, h.cancelled));
+        let (release, cancelled) = HOOKS.with_borrow(|h| (h.release, h.cancelled));
         let (pointer, _) = release?;
         if cancelled
             || hwnd.0.is_null()
@@ -549,15 +715,28 @@ impl DragMonitor {
         if monitor != self.monitor || work_area != self.view.work_area || dpi != self.current_dpi {
             return None;
         }
-        self.machine
-            .update_template(pending, pointer, &mut self.view, self.gap_px);
-        let commit = self
-            .machine
-            .should_commit(&self.view, true, logical_primary_button_down())?;
+        let display = DisplayId(monitor.0 as usize as u64);
+        let primary_down = logical_primary_button_down();
+        #[cfg(not(feature = "panels-preview"))]
+        let destination = {
+            let pending = HOOKS.with_borrow(|h| h.pending);
+            self.machine
+                .update_template(pending, pointer, &mut self.view, self.gap_px);
+            DragDestination::Zone(self.machine.should_commit(&self.view, true, primary_down)?)
+        };
+        #[cfg(feature = "panels-preview")]
+        let destination = HOOKS.with_borrow(|h| {
+            h.confirmed_drop(
+                &self.machine,
+                &self.view,
+                self.replacement_at(pointer),
+                primary_down,
+            )
+        })?;
         Some(DragDropRequest {
             window_id: WindowId(hwnd.0 as usize as u64),
-            display_id: DisplayId(monitor.0 as usize as u64),
-            commit,
+            display_id: display,
+            destination,
             pre_drag: self.session_pre_drag.take(),
             gap_px: self.gap_px,
             work_area,
@@ -584,6 +763,10 @@ impl DragMonitor {
         self.machine.end();
         self.session_hwnd = None;
         self.session_title.clear();
+        #[cfg(feature = "panels-preview")]
+        {
+            self.replacements = None;
+        }
         self.session_pre_drag = None;
         self.monitor = HMONITOR::default();
     }

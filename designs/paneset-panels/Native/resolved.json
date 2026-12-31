@@ -255,6 +255,7 @@
     },
     "radius": {
       "radius-none": 0,
+      "radius-symbol": 2,
       "radius-key": 5,
       "radius-control": 8,
       "radius-tile": 10,

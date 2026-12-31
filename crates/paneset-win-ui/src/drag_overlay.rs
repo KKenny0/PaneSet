@@ -18,7 +18,9 @@ use windows::core::w;
 
 use crate::d2d::{DCompSurface, FramePainter, GraphicsContext, TextAlign, TextStyle};
 use crate::layout_box::{DipRect, DpiScale, controls as dim, drag_zone_label};
-use crate::theme::{Palette, Rgba, ThemeMode};
+#[cfg(not(feature = "panels-preview"))]
+use crate::theme::Rgba;
+use crate::theme::{Palette, ThemeMode};
 
 pub const DRAG_OVERLAY_CLASS: windows::core::PCWSTR = w!("PaneSetDragOverlayWindow");
 
@@ -41,7 +43,19 @@ pub enum TemplateShortcuts {
     DigitsAndWheel,
 }
 
+#[cfg(feature = "panels-preview")]
+mod panels;
+
+#[cfg(feature = "panels-preview")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReplacementPreview {
+    pub members: Vec<Rect>,
+    pub index: usize,
+}
+
 struct OverlayInner {
+    #[cfg(feature = "panels-preview")]
+    replacement: Option<ReplacementPreview>,
     shortcuts: TemplateShortcuts,
     graphics: Rc<GraphicsContext>,
     surface: Option<DCompSurface>,
@@ -105,6 +119,8 @@ impl DragOverlay {
             graphics,
             surface: None,
             shortcuts: TemplateShortcuts::Hover,
+            #[cfg(feature = "panels-preview")]
+            replacement: None,
             theme,
             frame: None,
             visible: false,
@@ -141,14 +157,40 @@ impl DragOverlay {
         frame: DragOverlayFrame,
         shortcuts: TemplateShortcuts,
     ) {
+        self.show_drag(
+            frame,
+            shortcuts,
+            #[cfg(feature = "panels-preview")]
+            None,
+        );
+    }
+
+    pub(crate) fn show_drag(
+        &self,
+        frame: DragOverlayFrame,
+        shortcuts: TemplateShortcuts,
+        #[cfg(feature = "panels-preview")] replacement: Option<ReplacementPreview>,
+    ) {
         let visible = self.is_visible();
         let mut inner = self.inner.borrow_mut();
-        if visible && inner.shortcuts == shortcuts && inner.frame.as_ref() == Some(&frame) {
+        #[cfg(feature = "panels-preview")]
+        let same_target = inner.replacement == replacement;
+        #[cfg(not(feature = "panels-preview"))]
+        let same_target = true;
+        if visible
+            && same_target
+            && inner.shortcuts == shortcuts
+            && inner.frame.as_ref() == Some(&frame)
+        {
             return;
         }
         let work = frame.work_area;
         let dpi = frame.dpi.max(96);
         inner.shortcuts = shortcuts;
+        #[cfg(feature = "panels-preview")]
+        {
+            inner.replacement = replacement;
+        }
         let needs_move = !visible
             || inner
                 .frame
@@ -231,9 +273,33 @@ fn render_overlay(inner: &mut OverlayInner) -> bool {
     let palette = Palette::for_mode(inner.theme);
     surface
         .render(&inner.graphics, |p| {
+            #[cfg(feature = "panels-preview")]
+            panels::draw(
+                p,
+                &palette,
+                frame,
+                inner.shortcuts,
+                inner.replacement.as_ref(),
+            );
+            #[cfg(not(feature = "panels-preview"))]
             paint_blueprint(p, &palette, frame, inner.shortcuts);
         })
         .is_ok()
+}
+
+fn fit_hint(ctx: &GraphicsContext, bounds: DipRect, text: String) -> Option<(String, DipRect)> {
+    let width = ctx.measure_text_width(&text, TextStyle::SmallMedium, dim::SIZE_960);
+    let w = width.ceil() + 2. * (dim::DRAG_HINT_INSET + dim::SPACE_2);
+    if width <= 0. || w + 2. * dim::SPACE_20 > bounds.w {
+        return None;
+    }
+    let pill = DipRect::new(
+        (bounds.w - w) * 0.5,
+        bounds.h - (dim::DRAG_HINT_HEIGHT + dim::SPACE_16),
+        w,
+        dim::DRAG_HINT_HEIGHT,
+    );
+    Some((text, pill))
 }
 
 fn drag_hint(
@@ -253,20 +319,7 @@ fn drag_hint(
     } else {
         "移入分区后松开鼠标"
     };
-    let fit = |text: String| {
-        let width = ctx.measure_text_width(&text, TextStyle::SmallMedium, dim::SIZE_960);
-        let w = width.ceil() + 2. * (dim::DRAG_HINT_INSET + dim::SPACE_2);
-        if width <= 0. || w + 2. * dim::SPACE_20 > bounds.w {
-            return None;
-        }
-        let pill = DipRect::new(
-            (bounds.w - w) * 0.5,
-            bounds.h - (dim::DRAG_HINT_HEIGHT + dim::SPACE_16),
-            w,
-            dim::DRAG_HINT_HEIGHT,
-        );
-        Some((text, pill))
-    };
+    let fit = |text| fit_hint(ctx, bounds, text);
     fit(format!(
         "{switch} · {action} · 松开 {modifier} 继续移动 · Esc 或右键取消"
     ))
@@ -299,6 +352,7 @@ fn label_area(zone: DipRect, dock: DipRect, hint: DipRect) -> Option<DipRect> {
     Some(DipRect::new(zone.x + (zone.w - w) * 0.5, y, w, h))
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_blueprint(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -497,6 +551,7 @@ fn paint_blueprint(
     );
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_reticle_corners(p: &mut FramePainter<'_>, r: DipRect, color: Rgba) {
     let arm = 12.0f32.min(r.w * 0.25).min(r.h * 0.25);
     let sw = (p.one_px() * 2.0).max(2.0);

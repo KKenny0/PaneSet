@@ -31,13 +31,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-use crate::d2d::{
-    DCompSurface, GraphicsContext, TextAlign, TextStyle, apply_window_backdrop, resolve_backdrop,
-};
+#[cfg(not(feature = "panels-preview"))]
+use crate::d2d::resolve_backdrop;
+use crate::d2d::{DCompSurface, GraphicsContext, TextAlign, TextStyle, apply_window_backdrop};
 use crate::layout_box::{DipRect, DpiScale};
 use crate::state::{HitMap, HitTarget};
 use crate::theme::{BackdropKind, Palette, ThemeMode};
 
+#[cfg(feature = "panels-preview")]
+mod panels;
+#[cfg(feature = "panels-preview")]
+use panels::{
+    compute_capsule_x, compute_capsule_y, preview_seam, readout, render_badge, render_capsule,
+    render_gutters, render_strips,
+};
+#[cfg(feature = "panels-preview")]
+use windows::Win32::UI::WindowsAndMessaging::{
+    HTCLIENT, HTTRANSPARENT, WM_NCHITTEST, WS_EX_NOREDIRECTIONBITMAP,
+};
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 pub const WM_APP_LIVEGROUP_SYNC: u32 = 0x8000 + 0x58;
@@ -50,7 +61,11 @@ const CAPSULE_CLASS: windows::core::PCWSTR = w!("PaneSetLiveGroupCapsule");
 const GUTTER_CLASS: windows::core::PCWSTR = w!("PaneSetLiveGroupGutter");
 const BADGE_CLASS: windows::core::PCWSTR = w!("PaneSetLiveGroupBadge");
 
+#[cfg(not(feature = "panels-preview"))]
 const STRIP_THICKNESS_PX: i32 = 12;
+#[cfg(feature = "panels-preview")]
+const CAPSULE_H_DIP: f32 = 48.;
+#[cfg(not(feature = "panels-preview"))]
 const CAPSULE_H_DIP: f32 = 36.0;
 const BADGE_H_DIP: f32 = 38.0;
 const MAX_GUTTERS: usize = 2;
@@ -126,7 +141,10 @@ struct ChromeInner {
     capsule_hwnd: HWND,
     capsule_surface: Option<DCompSurface>,
     capsule_rect: Rect,
+    #[cfg(not(feature = "panels-preview"))]
     capsule_drag: Option<(i32, i32)>,
+    #[cfg(feature = "panels-preview")]
+    capsule_drag: Option<panels::Gesture>,
     capsule_moved: bool,
     capsule_hovered: Option<HitTarget>,
     capsule_mouse_inside: bool,
@@ -172,6 +190,12 @@ impl LiveGroupChrome {
 
         let ex_click_through = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
         let ex_interactive = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+
+        #[cfg(feature = "panels-preview")]
+        let (ex_click_through, ex_interactive) = (
+            ex_click_through | WS_EX_NOREDIRECTIONBITMAP,
+            ex_interactive | WS_EX_NOREDIRECTIONBITMAP,
+        );
 
         let make_strip = |side: StripSide| -> windows::core::Result<StripWindow> {
             let hwnd = create_popup(
@@ -333,6 +357,8 @@ impl LiveGroupChrome {
                             release_gutter(g.hwnd);
                         }
                     }
+                    #[cfg(feature = "panels-preview")]
+                    panels::cancel_gesture(&mut inner);
                     inner.capsule_moved = false;
                     inner.capsule_drag = None;
                 }
@@ -378,6 +404,9 @@ impl LiveGroupChrome {
             }
         }
 
+        #[cfg(feature = "panels-preview")]
+        let hit_w = panels::gutter_width(info.gap, scale);
+        #[cfg(not(feature = "panels-preview"))]
         let hit_w = info.gap.max(12);
         for (idx, gutter) in inner.gutters.iter_mut().enumerate() {
             if !gutter.dragging
@@ -403,6 +432,8 @@ impl LiveGroupChrome {
             }
         }
         inner.group = Some(info);
+        #[cfg(feature = "panels-preview")]
+        render_capsule(&mut inner);
     }
 
     pub fn anchor_above_leader(&self) {
@@ -415,6 +446,10 @@ impl LiveGroupChrome {
         let Some(first_seam) = inner.group.as_ref().map(|g| g.seams.first().cloned()) else {
             return;
         };
+        #[cfg(feature = "panels-preview")]
+        if inner.gutters.iter().any(|slot| slot.dragging) {
+            return;
+        }
         inner.sync_pulse = true;
         if let Some(seam) = first_seam {
             inner.badge_text = "同步滚动中".into();
@@ -517,6 +552,11 @@ fn create_popup(
             None,
         )
     }
+}
+
+#[cfg(feature = "panels-preview")]
+fn resolve_backdrop() -> BackdropKind {
+    BackdropKind::SolidFallback
 }
 
 fn extend_transparent_frame(hwnd: HWND) {
@@ -680,6 +720,8 @@ fn hide_inner(inner: &mut ChromeInner) {
         let _ = KillTimer(Some(inner.host_hwnd), TIMER_LIVEGROUP_LIVENESS);
         let _ = KillTimer(Some(inner.host_hwnd), TIMER_LIVEGROUP_PULSE);
     }
+    #[cfg(feature = "panels-preview")]
+    panels::cancel_gesture(inner);
     inner.group = None;
     inner.sync_pulse = false;
     inner.capsule_hovered = None;
@@ -753,8 +795,10 @@ fn layout_and_show(inner: &mut ChromeInner) {
     let dpi = inner.dpi;
     let scale = DpiScale::from_dpi(dpi);
     let bbox = group.bounding_box;
-    let pad = 4;
-    let t = STRIP_THICKNESS_PX;
+    #[cfg(not(feature = "panels-preview"))]
+    let (pad, t) = (4, STRIP_THICKNESS_PX);
+    #[cfg(feature = "panels-preview")]
+    let (pad, t) = (0, scale.to_px_i32(12.));
 
     let outer_x = bbox.x - pad;
     let outer_y = bbox.y - pad;
@@ -788,7 +832,10 @@ fn layout_and_show(inner: &mut ChromeInner) {
 
     // Capsule adaptive positioning: above frame if room exists, else docked cleanly at top seam.
     let cap_h_px = scale.to_px_i32(CAPSULE_H_DIP);
+    #[cfg(not(feature = "panels-preview"))]
     let cap_w_px = scale.to_px_i32(224.).min(group.work_area.width - 16);
+    #[cfg(feature = "panels-preview")]
+    let cap_w_px = scale.to_px_i32(252.).min(group.work_area.width).max(1);
     let cap_x = if inner.capsule_moved {
         inner.capsule_rect.x
     } else {
@@ -799,6 +846,8 @@ fn layout_and_show(inner: &mut ChromeInner) {
     } else {
         compute_capsule_y(&group, cap_h_px)
     };
+    #[cfg(feature = "panels-preview")]
+    let (cap_x, cap_y) = panels::clamp_position(group.work_area, cap_x, cap_y, cap_w_px, cap_h_px);
     inner.capsule_rect = Rect::new(cap_x, cap_y, cap_w_px, cap_h_px);
     ensure_surface(
         &mut inner.capsule_surface,
@@ -810,6 +859,9 @@ fn layout_and_show(inner: &mut ChromeInner) {
     );
 
     // Vernier Gutters (1 per vertical seam, max 2)
+    #[cfg(feature = "panels-preview")]
+    let hit_w = panels::gutter_width(group.gap, scale);
+    #[cfg(not(feature = "panels-preview"))]
     let hit_w = group.gap.max(12);
     for (idx, gutter) in inner.gutters.iter_mut().enumerate() {
         if let Some(seam) = group.seams.get(idx) {
@@ -841,6 +893,10 @@ fn layout_and_show(inner: &mut ChromeInner) {
     }
     for strip in &inner.strips {
         position_window(strip.hwnd, insert_after, strip.rect);
+    }
+    #[cfg(feature = "panels-preview")]
+    if inner.badge_visible {
+        position_window(inner.badge_hwnd, insert_after, inner.badge_rect);
     }
     position_window(inner.capsule_hwnd, insert_after, inner.capsule_rect);
 }
@@ -908,6 +964,7 @@ fn anchor_z_order(inner: &ChromeInner) {
     let insert_after = resolve_z_insert_after(inner, group);
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     unsafe {
+        #[cfg(not(feature = "panels-preview"))]
         if inner.badge_visible {
             let _ = SetWindowPos(inner.badge_hwnd, Some(insert_after), 0, 0, 0, 0, flags);
         }
@@ -919,10 +976,15 @@ fn anchor_z_order(inner: &ChromeInner) {
         for strip in &inner.strips {
             let _ = SetWindowPos(strip.hwnd, Some(insert_after), 0, 0, 0, 0, flags);
         }
+        #[cfg(feature = "panels-preview")]
+        if inner.badge_visible {
+            let _ = SetWindowPos(inner.badge_hwnd, Some(insert_after), 0, 0, 0, 0, flags);
+        }
         let _ = SetWindowPos(inner.capsule_hwnd, Some(insert_after), 0, 0, 0, 0, flags);
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn compute_capsule_x(group: &LiveGroupInfo, cap_w_px: i32) -> i32 {
     let bbox = group.bounding_box;
     let anchor_x = group
@@ -936,6 +998,7 @@ fn compute_capsule_x(group: &LiveGroupInfo, cap_w_px: i32) -> i32 {
     )
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn compute_capsule_y(group: &LiveGroupInfo, cap_h_px: i32) -> i32 {
     if group.bounding_box.y - group.work_area.y >= cap_h_px + 8 {
         group.bounding_box.y - cap_h_px - 6
@@ -965,6 +1028,7 @@ fn render_all(inner: &mut ChromeInner) {
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn render_strips(inner: &mut ChromeInner) {
     let pal = Palette::for_mode(inner.theme)
         .with_transparency(inner.graphics.transparency.get(), inner.backdrop);
@@ -1016,6 +1080,7 @@ fn render_strips(inner: &mut ChromeInner) {
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn render_capsule(inner: &mut ChromeInner) {
     let Some(group) = inner.group.as_ref() else {
         return;
@@ -1147,6 +1212,7 @@ fn render_capsule(inner: &mut ChromeInner) {
         }
     });
 }
+#[cfg(not(feature = "panels-preview"))]
 fn render_gutters(inner: &mut ChromeInner) {
     let Some(group) = inner.group.as_ref() else {
         return;
@@ -1210,8 +1276,15 @@ fn show_badge_at_seam(inner: &mut ChromeInner, seam: &LiveGroupSeam) {
     let badge_w_dip = (text_w + detent_w + 30.0).max(120.0);
     let badge_w_px = scale.to_px_i32(badge_w_dip);
     let badge_h_px = scale.to_px_i32(BADGE_H_DIP);
+    #[cfg(feature = "panels-preview")]
+    let badge_w_px = inner
+        .group
+        .as_ref()
+        .map_or(badge_w_px, |group| badge_w_px.min(group.work_area.width));
     let bx = seam.x - badge_w_px / 2;
     let by = seam.y + (seam.height - badge_h_px) / 2;
+    #[cfg(feature = "panels-preview")]
+    let (bx, by) = panels::badge_position(inner, bx, by, badge_w_px, badge_h_px);
     let next_rect = Rect::new(bx, by, badge_w_px, badge_h_px);
 
     let needs_repaint = !inner.badge_visible
@@ -1221,7 +1294,10 @@ fn show_badge_at_seam(inner: &mut ChromeInner, seam: &LiveGroupSeam) {
         || inner.badge_rect.height != next_rect.height;
 
     if !needs_repaint {
-        if (seam.x - inner.last_badge_x).abs() >= 1 {
+        let moved = (seam.x - inner.last_badge_x).abs() >= 1;
+        #[cfg(feature = "panels-preview")]
+        let moved = moved || inner.badge_rect != next_rect;
+        if moved {
             inner.badge_rect = next_rect;
             inner.last_badge_x = seam.x;
             unsafe {
@@ -1262,6 +1338,7 @@ fn show_badge_at_seam(inner: &mut ChromeInner, seam: &LiveGroupSeam) {
     position_window(inner.badge_hwnd, insert_after, next_rect);
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn render_badge(inner: &mut ChromeInner) {
     let Some(surface) = inner.badge_surface.as_mut() else {
         return;
@@ -1337,7 +1414,36 @@ fn dispatch_action(inner: &ChromeInner, action: LiveGroupAction) {
     }
 }
 
-fn format_ratio_readout(work_area_w: i32, gap: i32, seam_count: usize, ratio_bps: u16) -> String {
+#[cfg(not(feature = "panels-preview"))]
+fn preview_seam(group: &LiveGroupInfo, slot_idx: usize, x: i32) -> Option<LiveGroupSeam> {
+    let mut seam = group.seams.get(slot_idx)?.clone();
+    let work = group.work_area;
+    let raw_bps = if work.width > 0 {
+        let rel = (x - work.x).clamp(0, work.width) as u64;
+        ((rel * BPS_SCALE as u64) / work.width as u64) as u16
+    } else {
+        5000
+    };
+
+    let avail = (work.width - group.gap * group.seams.len() as i32).max(1);
+    let min_b =
+        ((MIN_PANE_WIDTH as u64 * BPS_SCALE as u64).div_ceil(avail as u64)).clamp(1, 4999) as u16;
+    let max_b = (BPS_SCALE as u16).saturating_sub(min_b);
+    let (snapped, detent) = apply_magnetic_detent(raw_bps, min_b, max_b);
+    seam.x = work.x + ((work.width as i64 * snapped as i64) / 10000) as i32;
+    seam.ratio_bps = snapped;
+    seam.detent_label = detent.map(String::from);
+    Some(seam)
+}
+
+#[cfg(not(feature = "panels-preview"))]
+fn readout(group: &LiveGroupInfo, seam: &LiveGroupSeam) -> String {
+    let (work_area_w, gap, seam_count, ratio_bps) = (
+        group.work_area.width,
+        group.gap,
+        group.seams.len(),
+        seam.ratio_bps,
+    );
     let pct_l = ((ratio_bps as u32 + 50) / 100).clamp(1, 99);
     let pct_r = 100 - pct_l;
     let avail = (work_area_w - gap * seam_count as i32).max(1);
@@ -1353,6 +1459,8 @@ unsafe extern "system" fn perimeter_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        #[cfg(feature = "panels-preview")]
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             unsafe {
@@ -1372,6 +1480,8 @@ unsafe extern "system" fn badge_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        #[cfg(feature = "panels-preview")]
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             unsafe {
@@ -1397,6 +1507,20 @@ unsafe extern "system" fn capsule_wnd_proc(
     let cell = unsafe { &*ptr };
 
     match msg {
+        #[cfg(feature = "panels-preview")]
+        WM_NCHITTEST => {
+            let Ok(inner) = cell.try_borrow() else {
+                return LRESULT(HTTRANSPARENT as isize);
+            };
+            let r = inner.capsule_rect;
+            let x = (lparam.0 as i16 as i32) - r.x;
+            let y = ((lparam.0 >> 16) as i16 as i32) - r.y;
+            LRESULT(if panels::contains(&inner, x, y) {
+                HTCLIENT as i32
+            } else {
+                HTTRANSPARENT
+            } as isize)
+        }
         WM_ERASEBKGND => LRESULT(1),
         windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == crate::motion::TIMER => {
             if let Ok(mut inner) = cell.try_borrow_mut() {
@@ -1408,6 +1532,12 @@ unsafe extern "system" fn capsule_wnd_proc(
             let capture = if let Ok(mut inner) = cell.try_borrow_mut() {
                 let x = (lparam.0 as i32 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 as i32 >> 16) & 0xffff) as i16 as i32;
+                #[cfg(feature = "panels-preview")]
+                {
+                    inner.capsule_drag = panels::gesture(&inner, x, y);
+                    inner.capsule_drag.is_some()
+                }
+                #[cfg(not(feature = "panels-preview"))]
                 if x < inner.capsule_rect.width - DpiScale::from_dpi(inner.dpi).to_px_i32(110.) {
                     inner.capsule_drag = Some((x, y));
                     true
@@ -1440,7 +1570,14 @@ unsafe extern "system" fn capsule_wnd_proc(
             let Ok(mut inner) = cell.try_borrow_mut() else {
                 return LRESULT(0);
             };
-            if let Some((dx, dy)) = inner.capsule_drag
+            #[cfg(feature = "panels-preview")]
+            let offset = match inner.capsule_drag {
+                Some(panels::Gesture::Move(x, y)) => Some((x, y)),
+                _ => None,
+            };
+            #[cfg(not(feature = "panels-preview"))]
+            let offset = inner.capsule_drag;
+            if let Some((dx, dy)) = offset
                 && let Some(group) = inner.group.as_ref()
             {
                 let area = group.work_area;
@@ -1500,6 +1637,28 @@ unsafe extern "system" fn capsule_wnd_proc(
             }
             LRESULT(0)
         }
+        #[cfg(feature = "panels-preview")]
+        WM_LBUTTONUP => {
+            let Ok(mut inner) = cell.try_borrow_mut() else {
+                return LRESULT(0);
+            };
+            let x = lparam.0 as i16 as i32;
+            let y = (lparam.0 >> 16) as i16 as i32;
+            let pressed = inner.capsule_drag.take();
+            if let Some(group) = &inner.group
+                && let Some(action) = panels::action(group, pressed, panels::gesture(&inner, x, y))
+            {
+                dispatch_action(&inner, action);
+            }
+            drop(inner);
+            unsafe {
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
+            LRESULT(0)
+        }
+        #[cfg(not(feature = "panels-preview"))]
         WM_LBUTTONUP => {
             let dragged = cell
                 .try_borrow_mut()
@@ -1591,12 +1750,7 @@ unsafe extern "system" fn gutter_wnd_proc(
                 slot.preview_bps = seam.ratio_bps;
                 slot.last_sent_bps = seam.ratio_bps;
                 slot.last_sent_at = None;
-                inner.badge_text = format_ratio_readout(
-                    group.work_area.width,
-                    group.gap,
-                    group.seams.len(),
-                    seam.ratio_bps,
-                );
+                inner.badge_text = readout(&group, &seam);
                 inner.badge_detent = seam.detent_label.clone();
                 show_badge_at_seam(&mut inner, &seam);
                 render_strips(&mut inner);
@@ -1650,44 +1804,29 @@ unsafe extern "system" fn gutter_wnd_proc(
             unsafe {
                 let _ = GetCursorPos(&mut pt);
             }
-            let work = group.work_area;
-            let raw_bps = if work.width > 0 {
-                let rel = (pt.x - work.x).clamp(0, work.width) as u64;
-                ((rel * BPS_SCALE as u64) / work.width as u64) as u16
-            } else {
-                5000
+            let Some(seam) = preview_seam(&group, slot_idx, pt.x) else {
+                return LRESULT(0);
             };
-
-            let avail = (work.width - group.gap * group.seams.len() as i32).max(1);
-            let min_b = ((MIN_PANE_WIDTH as u64 * BPS_SCALE as u64).div_ceil(avail as u64))
-                .clamp(1, 4999) as u16;
-            let max_b = (BPS_SCALE as u16).saturating_sub(min_b);
-            let (snapped, detent) = apply_magnetic_detent(raw_bps, min_b, max_b);
-
-            if let Some(mut seam) = group.seams.get(slot_idx).cloned() {
-                let preview_x = work.x + ((work.width as i64 * snapped as i64) / 10000) as i32;
-                let gx = preview_x - inner.gutters[slot_idx].rect.width / 2;
-                if gx != inner.gutters[slot_idx].rect.x {
-                    inner.gutters[slot_idx].rect.x = gx;
-                    unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            None,
-                            gx,
-                            seam.y,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                    }
+            let snapped = seam.ratio_bps;
+            let gx = seam.x - inner.gutters[slot_idx].rect.width / 2;
+            if gx != inner.gutters[slot_idx].rect.x {
+                inner.gutters[slot_idx].rect.x = gx;
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        gx,
+                        seam.y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                 }
-                seam.x = preview_x;
-                seam.ratio_bps = snapped;
-                inner.badge_text =
-                    format_ratio_readout(work.width, group.gap, group.seams.len(), snapped);
-                inner.badge_detent = detent.map(String::from);
-                show_badge_at_seam(&mut inner, &seam);
             }
+
+            inner.badge_text = readout(&group, &seam);
+            inner.badge_detent = seam.detent_label.clone();
+            show_badge_at_seam(&mut inner, &seam);
 
             inner.gutters[slot_idx].preview_bps = snapped;
             let should_send = {

@@ -1,4 +1,8 @@
 mod keyboard;
+#[cfg(feature = "panels-preview")]
+mod panels_preview;
+#[cfg(feature = "panels-preview")]
+use panels_preview::{CARD_GAP_DIP, card_height, columns, preview_rect};
 
 use crate::badges::{Badge, BadgeLayer, Label};
 use std::cell::RefCell;
@@ -40,7 +44,9 @@ use crate::d2d::{
     DCompSurface, FramePainter, GraphicsContext, TextAlign, TextStyle, apply_window_backdrop,
     rect_to_protocol, resolve_backdrop,
 };
-use crate::layout_box::{DipRect, DpiScale, controls as dim, project_rect_into};
+#[cfg(not(feature = "panels-preview"))]
+use crate::layout_box::controls as dim;
+use crate::layout_box::{DipRect, DpiScale, project_rect_into};
 use crate::motion::Track;
 use crate::state::{
     FocusZone, HitMap, HitTarget, HudNotice, NoticeSeverity, Surface1State, WindowScope,
@@ -53,13 +59,18 @@ pub const WM_APP_HUD_ACTION: u32 = 0x8000 + 0x41;
 
 const STAGE_TIMER: usize = 0xD004;
 #[cfg(feature = "paper-ui")]
-use crate::paper::{self, tokens, windows::rgba};
-#[cfg(feature = "paper-ui")]
+use crate::paper;
+#[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
+use crate::paper::{tokens, windows::rgba};
+#[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
 const HUD_RADIUS_DIP: f32 = tokens::RADIUS_SHELL;
-#[cfg(not(feature = "paper-ui"))]
+#[cfg(any(not(feature = "paper-ui"), feature = "panels-preview"))]
 const HUD_RADIUS_DIP: f32 = 20.;
+#[cfg(not(feature = "panels-preview"))]
 const HUD_TOPBAR_H_DIP: f32 = 72.;
+#[cfg(not(feature = "panels-preview"))]
 const HUD_FOOTER_H_DIP: f32 = 48.;
+#[cfg(not(feature = "panels-preview"))]
 fn columns(w: f32) -> usize {
     if w < 680. {
         2
@@ -69,24 +80,37 @@ fn columns(w: f32) -> usize {
         4
     }
 }
-fn card_height(w: f32) -> f32 {
+#[cfg(not(feature = "panels-preview"))]
+fn card_height(viewport: DipRect) -> f32 {
+    let w = viewport.w;
     let c = columns(w) as f32;
     (((w - (c - 1.) * CARD_GAP_DIP) / c) * 0.60 + 60.)
         .clamp(152., 218.)
         .round()
 }
+#[cfg(not(feature = "panels-preview"))]
 fn preview_rect(cell: DipRect) -> DipRect {
     cell.inset(3., 3.).split_bottom(55., 0.).0
 }
+#[cfg(not(feature = "panels-preview"))]
 fn grid_inner(pane: DipRect) -> DipRect {
     pane.inset(if pane.w < 640. { 14. } else { 24. }, 14.)
 }
+#[cfg(not(feature = "panels-preview"))]
 const CARD_GAP_DIP: f32 = 16.0;
 
 #[derive(Debug, Clone)]
 pub enum HudAction {
     Stage(paneset_protocol::Command),
     ToggleOutput,
+    #[cfg(feature = "panels-preview")]
+    ToggleOutputPause,
+    #[cfg(feature = "panels-preview")]
+    Replace {
+        target: crate::replacement::Target,
+        work_area: Rect,
+        dpi: u32,
+    },
     CommitArrange {
         window_ids: Vec<WindowId>,
         display_id: DisplayId,
@@ -126,6 +150,8 @@ struct HudInner {
     preview_started: Option<Instant>,
     last_scroll_ms: (f64, f64),
     pending_scroll: Option<f32>,
+    #[cfg(feature = "panels-preview")]
+    row_wheel: std::cell::Cell<i32>,
 }
 
 pub struct OverviewHud {
@@ -199,6 +225,8 @@ impl OverviewHud {
             preview_started: None,
             last_scroll_ms: (0., 0.),
             pending_scroll: None,
+            #[cfg(feature = "panels-preview")]
+            row_wheel: std::cell::Cell::new(0),
         }));
         let ptr = (&*inner as *const RefCell<HudInner>) as isize;
         unsafe {
@@ -347,6 +375,15 @@ impl OverviewHud {
         true
     }
 
+    #[cfg(feature = "panels-preview")]
+    pub(crate) fn sync_group(&self, group: Option<paneset_protocol::LiveGroupInfo>) {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(state) = &mut inner.state {
+            state.group = group;
+            state.replacement = None;
+        }
+    }
+
     pub fn update_after_undo(
         &self,
         displays: Vec<DisplayArea>,
@@ -385,10 +422,19 @@ impl OverviewHud {
         self.update_stage(Some(status), None);
     }
 
-    pub(crate) fn set_output_active(&self, active: bool, notice: Option<HudNotice>) {
+    pub(crate) fn set_output_active(
+        &self,
+        active: bool,
+        #[cfg(feature = "panels-preview")] paused: bool,
+        notice: Option<HudNotice>,
+    ) {
         let mut inner = self.inner.borrow_mut();
         if let Some(state) = inner.state.as_mut() {
             state.stage_output_active = active;
+            #[cfg(feature = "panels-preview")]
+            {
+                state.stage_output_paused = active && paused;
+            }
             state.notice = notice;
             render_and_sync_hud(self.hwnd, &mut inner);
         }
@@ -429,7 +475,11 @@ impl OverviewHud {
 
         let work_w_dip = scale.to_dip(work_area.width as f32);
         let work_h_dip = scale.to_dip(work_area.height as f32);
+        #[cfg(feature = "panels-preview")]
+        let (width_dip, height_dip) = panels_preview::size(work_w_dip, work_h_dip, &state);
+        #[cfg(not(feature = "panels-preview"))]
         let width_dip = (work_w_dip - 32.).clamp(1., 1240.);
+        #[cfg(not(feature = "panels-preview"))]
         let height_dip = (work_h_dip - 16.).clamp(1., 800.);
 
         if self.stage_controls() {
@@ -470,6 +520,8 @@ impl OverviewHud {
             inner.showing = true;
             inner.preview_started = Some(started_at);
             inner.dpi = target_dpi;
+            #[cfg(feature = "panels-preview")]
+            inner.row_wheel.set(0);
             inner.pending_scroll = None;
             inner.thumbnails.invalidate_sizes();
             inner.state = Some(state);
@@ -597,6 +649,7 @@ fn ensure_hud_surface(inner: &mut HudInner, hwnd: HWND, width_px: u32, height_px
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn hud_inspector_width(body_w: f32) -> f32 {
     if body_w < 745. {
         262.
@@ -613,10 +666,17 @@ fn grid_geometry(
     count: usize,
 ) -> (usize, f32, DipRect, f32) {
     let cols = columns(viewport.w);
-    let height = card_height(viewport.w);
+    let height = card_height(viewport);
     let grid_rows = count.div_ceil(cols);
     let cards_h = if grid_rows == 0 {
-        116.0
+        #[cfg(feature = "panels-preview")]
+        {
+            (viewport.h - 50.).max(116.)
+        }
+        #[cfg(not(feature = "panels-preview"))]
+        {
+            116.0
+        }
     } else {
         grid_rows as f32 * height + (grid_rows.saturating_sub(1) as f32) * CARD_GAP_DIP
     };
@@ -624,11 +684,18 @@ fn grid_geometry(
         0.0
     } else if state.minimized_expanded {
         let pill_rows = state.minimized_windows.len().div_ceil(2) as f32;
-        14.0 + 32.0 + 8.0 + pill_rows * 30.0 + 6.0
+        #[cfg(feature = "panels-preview")]
+        let stride = 32.;
+        #[cfg(not(feature = "panels-preview"))]
+        let stride = 30.;
+        14.0 + 32.0 + 8.0 + pill_rows * stride + 6.0
     } else {
         14.0 + 32.0 + 4.0
     };
+    #[cfg(not(feature = "panels-preview"))]
     let content_h = cards_h + min_block_h + 6.0;
+    #[cfg(feature = "panels-preview")]
+    let content_h = cards_h + min_block_h;
     state.max_scroll_y = (content_h - viewport.h).max(0.0);
     state.scroll_y = state.scroll_y.clamp(0.0, state.max_scroll_y);
 
@@ -642,23 +709,30 @@ fn grid_geometry(
 
     (cols, height, content_area, cards_h)
 }
-pub(crate) fn compute_grid_thumb_slots(
-    bounds_dip: DipRect,
-    scale: DpiScale,
-    state: &mut Surface1State,
-) -> (Vec<ThumbnailSlot>, DipRect) {
+#[cfg(not(feature = "panels-preview"))]
+fn grid_viewport(bounds_dip: DipRect, state: &Surface1State) -> DipRect {
     let root = bounds_dip.inset(1.0, 1.0);
     let (_, body_and_footer) = root.split_top(HUD_TOPBAR_H_DIP, 1.0);
     let (body, _) = body_and_footer.split_bottom(HUD_FOOTER_H_DIP, 1.0);
     let inspector_w = hud_inspector_width(body.w);
     let (left_pane, _) = body.split_right(inspector_w, 1.0);
     let inner = grid_inner(left_pane);
-    let (_, mut rest) = inner.split_top(dim::SEGMENT_HEIGHT, dim::SCOPE_GAP);
+    let (_, rest) = inner.split_top(dim::SEGMENT_HEIGHT, dim::SCOPE_GAP);
     if state.notice.is_some() {
-        let (_, next) = rest.split_top(34.0, 10.0);
-        rest = next;
+        rest.split_top(34.0, 10.0).1
+    } else {
+        rest
     }
-    let viewport = rest;
+}
+pub(crate) fn compute_grid_thumb_slots(
+    bounds_dip: DipRect,
+    scale: DpiScale,
+    state: &mut Surface1State,
+) -> (Vec<ThumbnailSlot>, DipRect) {
+    #[cfg(not(feature = "panels-preview"))]
+    let viewport = grid_viewport(bounds_dip, state);
+    #[cfg(feature = "panels-preview")]
+    let viewport = panels_preview::Layout::new(bounds_dip, state).grid;
     let viewport_px = viewport.to_px(scale);
 
     let filtered = state.filtered_candidate_indices();
@@ -666,6 +740,10 @@ pub(crate) fn compute_grid_thumb_slots(
     let mut slots = Vec::with_capacity(filtered.len());
     for (filt_idx, &cand_idx) in filtered.iter().enumerate() {
         let cell = content_area.grid_cell(cols, CARD_GAP_DIP, CARD_GAP_DIP, height, filt_idx);
+        #[cfg(feature = "panels-preview")]
+        if !state.candidates()[cand_idx].valid {
+            continue;
+        }
         let thumb_canvas = preview_rect(cell);
         slots.push(ThumbnailSlot {
             window_id: state.candidates()[cand_idx].info.identity.id,
@@ -716,13 +794,42 @@ fn render_and_sync_hud(_hwnd: HWND, inner: &mut HudInner) -> (f64, f64) {
     paint_hud_frame(inner);
     (thumbs_ms, started.elapsed().as_secs_f64() * 1000.)
 }
+#[cfg(feature = "panels-preview")]
+fn next_scroll(inner: &HudInner, current: f32, delta: f32, limit: f32) -> f32 {
+    let view = inner.cards_viewport_dip;
+    let height = card_height(view);
+    let stride = height + CARD_GAP_DIP;
+    if height + stride <= view.h {
+        inner.row_wheel.set(0);
+        return (current - delta * 56. / 120.).clamp(0., limit);
+    }
+    let previous = inner.row_wheel.get();
+    let step = delta as i32;
+    let accumulated = if previous.signum() == step.signum() {
+        previous + step
+    } else {
+        step
+    };
+    inner.row_wheel.set(accumulated % 120);
+    let rows = accumulated / 120;
+    if rows == 0 {
+        return current;
+    }
+    let row = if rows < 0 {
+        (current / stride).floor()
+    } else {
+        (current / stride).ceil()
+    };
+    ((row - rows as f32) * stride).clamp(0., limit)
+}
+
 fn update_scroll_focus(state: &mut Surface1State, viewport: DipRect) {
     state.hovered = None;
     if state.focus_zone != FocusZone::Grid {
         return;
     }
     let cols = columns(viewport.w);
-    let height = card_height(viewport.w);
+    let height = card_height(viewport);
     let stride = height + CARD_GAP_DIP;
     let top = (state.focused_filtered_idx / cols) as f32 * stride - state.scroll_y;
     if top >= 0. && top + height <= viewport.h {
@@ -812,7 +919,7 @@ fn paint_surface1(
     if let Some(status) = &state.stage
         && state.stage_controls()
     {
-        #[cfg(feature = "paper-ui")]
+        #[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
         {
             let panel = p.bounds_dip.inset_all(p.one_px());
             p.fill_rounded_rect(panel, HUD_RADIUS_DIP, rgba(tokens::STAGE_FILL, pal.mode));
@@ -821,6 +928,25 @@ fn paint_surface1(
         return POINT::default();
     }
 
+    #[cfg(feature = "panels-preview")]
+    {
+        panels_preview::paint(p, pal, state, available_thumbs, hit_map, badges)
+    }
+    #[cfg(not(feature = "panels-preview"))]
+    {
+        paint_overview(p, pal, state, available_thumbs, hit_map, badges)
+    }
+}
+
+#[cfg(not(feature = "panels-preview"))]
+fn paint_overview(
+    p: &mut FramePainter<'_>,
+    pal: &Palette,
+    state: &mut Surface1State,
+    available_thumbs: &HashSet<WindowId>,
+    hit_map: &mut HitMap,
+    badges: &mut Vec<Badge>,
+) -> POINT {
     let root = p.bounds_dip.inset(1.0, 1.0);
     let (topbar, body_and_footer) = root.split_top(HUD_TOPBAR_H_DIP, 1.0);
     let (body, footer) = body_and_footer.split_bottom(HUD_FOOTER_H_DIP, 1.0);
@@ -853,6 +979,7 @@ fn paint_surface1(
     search_caret_px
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_topbar(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -1082,6 +1209,7 @@ fn paint_topbar(
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_left_grid(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -1192,7 +1320,6 @@ fn paint_left_grid(
     let viewport = rest;
 
     let (cols, height, content_area, cards_h) = grid_geometry(viewport, state, filtered.len());
-    let content_h = content_area.h;
     p.push_clip(viewport);
 
     if filtered.is_empty() {
@@ -1383,6 +1510,19 @@ fn paint_left_grid(
         }
     }
 
+    paint_grid_end(p, pal, state, hit_map, viewport, content_area, cards_h);
+}
+
+fn paint_grid_end(
+    p: &mut FramePainter<'_>,
+    pal: &Palette,
+    state: &Surface1State,
+    hit_map: &mut HitMap,
+    viewport: DipRect,
+    content_area: DipRect,
+    cards_h: f32,
+) {
+    let content_h = content_area.h;
     if !state.minimized_windows.is_empty() {
         let disc_y = content_area.y + cards_h + 14.0;
         let trigger = DipRect::new(content_area.x, disc_y, content_area.w, 32.0);
@@ -1441,7 +1581,6 @@ fn paint_left_grid(
     }
 
     p.pop_clip();
-
     if state.max_scroll_y > 1.0 {
         let track = DipRect::new(
             viewport.right() - 5.0,
@@ -1461,6 +1600,7 @@ fn paint_left_grid(
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_right_inspector(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -1906,6 +2046,7 @@ fn paint_right_inspector(
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 #[derive(Clone, Copy)]
 enum MiniOrderGlyph {
     Up,
@@ -1913,6 +2054,7 @@ enum MiniOrderGlyph {
     Close,
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_mini_icon_btn(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -1937,6 +2079,7 @@ fn paint_mini_icon_btn(
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_display_minimap(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -2029,6 +2172,7 @@ fn paint_display_minimap(
         hit_map.push(tile, target);
     }
 }
+#[cfg(not(feature = "panels-preview"))]
 fn paint_bottom_strip(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -2229,7 +2373,7 @@ fn dispatch_action(inner: &HudInner, action: HudAction) {
 
 fn ensure_focused_card_visible(state: &mut Surface1State, vp: DipRect) {
     let viewport_h = vp.h;
-    let height = card_height(vp.w);
+    let height = card_height(vp);
     if viewport_h <= 1.0 {
         return;
     }
@@ -2333,6 +2477,21 @@ unsafe extern "system" fn hud_wnd_proc(
             LRESULT(0)
         }
         WM_NCLBUTTONDBLCLK => LRESULT(0),
+        #[cfg(feature = "panels-preview")]
+        windows::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
+            if lparam.0 != 0
+                && let Ok(mut inner) = cell.try_borrow_mut()
+            {
+                let rect = unsafe { *(lparam.0 as *const windows::Win32::Foundation::RECT) };
+                panels_preview::change_dpi(
+                    hwnd,
+                    &mut inner,
+                    rect,
+                    (wparam.0 as u32 & 0xffff).max(96),
+                );
+            }
+            LRESULT(0)
+        }
         WM_NCHITTEST => {
             let mut pt = POINT {
                 x: (lparam.0 & 0xFFFF) as i16 as i32,
@@ -2564,8 +2723,17 @@ unsafe extern "system" fn hud_wnd_proc(
                 let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut cursor) };
                 let x = DpiScale::from_dpi(inner.dpi).to_dip(cursor.x as f32);
                 if inner.surface.as_ref().is_some_and(|v| {
-                    let w = v.bounds_dip().w;
-                    x >= w - hud_inspector_width(w)
+                    #[cfg(feature = "panels-preview")]
+                    {
+                        inner.state.as_ref().is_some_and(|s| {
+                            x >= panels_preview::Layout::new(v.bounds_dip(), s).rail.x
+                        })
+                    }
+                    #[cfg(not(feature = "panels-preview"))]
+                    {
+                        let w = v.bounds_dip().w;
+                        x >= w - hud_inspector_width(w)
+                    }
                 }) {
                     if let Some(state) = inner.state.as_mut()
                         && state.queue_limit > 0
@@ -2587,6 +2755,9 @@ unsafe extern "system" fn hud_wnd_proc(
                         .pending_scroll
                         .or(inner.thumbnails.scrolling())
                         .unwrap_or(state.scroll_y);
+                    #[cfg(feature = "panels-preview")]
+                    let next = next_scroll(&inner, current, delta, state.max_scroll_y);
+                    #[cfg(not(feature = "panels-preview"))]
                     let next = (current - delta * 56. / 120.).clamp(0., state.max_scroll_y);
                     if next != current {
                         inner.pending_scroll = Some(next);
@@ -2653,8 +2824,87 @@ unsafe extern "system" fn hud_wnd_proc(
 }
 
 fn handle_hud_click(hwnd: HWND, inner: &mut HudInner, target: HitTarget) {
+    #[cfg(feature = "panels-preview")]
+    if let Some(state) = &mut inner.state
+        && !matches!(
+            target,
+            HitTarget::SelectReplacement(_)
+                | HitTarget::ConfirmReplacement
+                | HitTarget::CancelReplacement
+        )
+    {
+        state.replacement = None;
+    }
+    #[cfg(feature = "panels-preview")]
+    if let Some(state) = &mut inner.state
+        && matches!(
+            target,
+            HitTarget::LayoutKind(_)
+                | HitTarget::DisplayTile(_)
+                | HitTarget::Scope(_)
+                | HitTarget::MoveSelected(..)
+                | HitTarget::RotateSelected
+                | HitTarget::ToggleLiveGroup
+                | HitTarget::SearchBox
+        )
+    {
+        panels_preview::clear_hint(state);
+    }
     match target {
+        #[cfg(feature = "panels-preview")]
+        HitTarget::BeginReplacement => {
+            if let Some(state) = &mut inner.state {
+                state.replacement = state.begin_replacement();
+                state.notice = state.replacement.is_none().then(|| HudNotice {
+                    severity: NoticeSeverity::Info,
+                    text: "先在活组所在屏幕选中一个组外窗口".into(),
+                });
+                state.focus_zone = FocusZone::Grid;
+                render_and_sync_hud(hwnd, inner);
+            }
+        }
+        #[cfg(feature = "panels-preview")]
+        HitTarget::SelectReplacement(index) => {
+            if let Some(choices) = inner.state.as_mut().and_then(|s| s.replacement.as_mut())
+                && index < choices.targets.len()
+            {
+                choices.selected = index;
+                paint_hud_frame(inner);
+            }
+        }
+        #[cfg(feature = "panels-preview")]
+        HitTarget::CancelReplacement => {
+            if let Some(state) = &mut inner.state {
+                state.replacement = None;
+                render_and_sync_hud(hwnd, inner);
+            }
+        }
+        #[cfg(feature = "panels-preview")]
+        HitTarget::ConfirmReplacement => {
+            let Some(state) = inner.state.as_ref() else {
+                return;
+            };
+            let Some(choices) = &state.replacement else {
+                return;
+            };
+            let target = choices.targets[choices.selected];
+            if state.replacement_source() != Some(target.source_id) {
+                return;
+            }
+            let Some(display) = state.target_display_area() else {
+                return;
+            };
+            let action = HudAction::Replace {
+                target,
+                work_area: display.work_area,
+                dpi: (display.scale_factor * 96.).round() as u32,
+            };
+            hide_hud_inner(hwnd, inner);
+            dispatch_action(inner, action);
+        }
         HitTarget::ToggleOutput => dispatch_action(inner, HudAction::ToggleOutput),
+        #[cfg(feature = "panels-preview")]
+        HitTarget::ToggleOutputPause => dispatch_action(inner, HudAction::ToggleOutputPause),
         HitTarget::EnterStage => {
             if let Some(state) = &inner.state {
                 let allow = state.selected_window_ids();

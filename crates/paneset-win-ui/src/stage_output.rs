@@ -1,5 +1,7 @@
 use paneset_platform::windows::stage::bound;
 use paneset_protocol::{StagePhase, StageSource, StageStatus};
+#[cfg(feature = "panels-preview")]
+use std::sync::{Arc, Weak};
 use std::{
     sync::mpsc::{Receiver, SyncSender, sync_channel},
     time::{Duration, Instant},
@@ -15,6 +17,10 @@ use windows::Win32::{
     UI::WindowsAndMessaging::*,
 };
 use windows::core::{Error, Result, w};
+
+#[cfg(all(test, feature = "panels-preview"))]
+#[path = "stage/panels/tests.rs"]
+mod tests;
 
 pub const TIMER: usize = 0xD006;
 const WIDTH: i32 = 960;
@@ -120,7 +126,11 @@ fn responds(hwnd: HWND) -> bool {
     }
 }
 
-fn render_client(source: &StageSource, requested: Instant) -> Option<Rendered> {
+fn render_client(
+    source: &StageSource,
+    requested: Instant,
+    #[cfg(feature = "panels-preview")] destination: &FrameDestination,
+) -> Option<Rendered> {
     let hwnd = HWND(source.identity.id.0 as usize as *mut _);
     if !drawable(source, hwnd) {
         return None;
@@ -147,6 +157,10 @@ fn render_client(source: &StageSource, requested: Instant) -> Option<Rendered> {
         if !drawable(source, hwnd) {
             return None;
         }
+        #[cfg(feature = "panels-preview")]
+        if destination.strong_count() == 0 {
+            return None;
+        }
         PrintWindow(
             hwnd,
             mem.0,
@@ -160,9 +174,18 @@ fn render_client(source: &StageSource, requested: Instant) -> Option<Rendered> {
     }
 }
 
+#[cfg(feature = "panels-preview")]
+type FrameDestination = Weak<SyncSender<Option<Rendered>>>;
+#[cfg(feature = "panels-preview")]
+type CaptureRequest = (Instant, FrameDestination);
+#[cfg(not(feature = "panels-preview"))]
+type CaptureRequest = Instant;
+
 // PrintWindow 同步等待目标进程。限制并发和帧龄，目标失去响应时控制栏仍可退出。
 struct Capture {
-    request: SyncSender<Instant>,
+    request: SyncSender<CaptureRequest>,
+    #[cfg(feature = "panels-preview")]
+    destination: Arc<SyncSender<Option<Rendered>>>,
     response: Receiver<Option<Rendered>>,
     last: Option<Rendered>,
 }
@@ -185,7 +208,7 @@ impl Capture {
             }
         }
         let lease = Lease;
-        let (request, rx) = sync_channel(0);
+        let (request, rx) = sync_channel::<CaptureRequest>(0);
         let (tx, response) = sync_channel(1);
         std::thread::Builder::new()
             .name("stage-client".into())
@@ -196,6 +219,18 @@ impl Capture {
                     if drawable(&source, hwnd) && !responds(hwnd) {
                         continue;
                     }
+                    #[cfg(feature = "panels-preview")]
+                    {
+                        let (requested, destination) = t;
+                        if destination.strong_count() == 0 {
+                            continue;
+                        }
+                        let frame = render_client(&source, requested, &destination);
+                        if let Some(sender) = destination.upgrade() {
+                            let _ = sender.try_send(frame);
+                        }
+                    }
+                    #[cfg(not(feature = "panels-preview"))]
                     if tx.send(render_client(&source, t)).is_err() {
                         break;
                     }
@@ -204,14 +239,29 @@ impl Capture {
             .map_err(|_| Error::from_hresult(E_FAIL))?;
         Ok(Self {
             request,
+            #[cfg(feature = "panels-preview")]
+            destination: Arc::new(tx),
             response,
             last: None,
         })
     }
+    #[cfg(feature = "panels-preview")]
+    fn discard(&mut self) {
+        let (tx, rx) = sync_channel(1);
+        self.destination = Arc::new(tx);
+        self.response = rx;
+        self.last = None;
+    }
+
     fn frame(&mut self, dc: HDC, size: (i32, i32)) -> Option<MemoryDc> {
         while let Ok(frame) = self.response.try_recv() {
             self.last = frame
         }
+        #[cfg(feature = "panels-preview")]
+        let _ = self
+            .request
+            .try_send((Instant::now(), Arc::downgrade(&self.destination)));
+        #[cfg(not(feature = "panels-preview"))]
         let _ = self.request.try_send(Instant::now());
         let frame = self.last.as_ref()?;
         if frame.size != size || frame.requested.elapsed() > Duration::from_millis(400) {
@@ -298,7 +348,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
+#[cfg(feature = "panels-preview")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Playback {
+    Playing,
+    Paused,
+    AwaitingAuthorization,
+}
+
 pub struct Output {
+    #[cfg(feature = "panels-preview")]
+    playback: Playback,
     host: HWND,
     hwnd: HWND,
     sources: Vec<StageSource>,
@@ -339,6 +399,8 @@ impl Output {
                 None,
             )?;
             let mut out = Self {
+                #[cfg(feature = "panels-preview")]
+                playback: Playback::Playing,
                 host,
                 hwnd,
                 sources: vec![],
@@ -380,6 +442,23 @@ impl Output {
         {
             return Err(Error::from_hresult(E_FAIL));
         }
+        #[cfg(feature = "panels-preview")]
+        {
+            if self.playback != Playback::Playing && !status.sources.iter().all(bound) {
+                return Err(Error::from_hresult(E_FAIL));
+            }
+            self.captures.retain(|token, _| {
+                self.sources
+                    .iter()
+                    .any(|source| source.token == *token && status.sources.contains(source))
+            });
+            if self.paused() {
+                self.sources.clone_from(&status.sources);
+                self.checked = Instant::now();
+                return Ok(());
+            }
+        }
+        #[cfg(not(feature = "panels-preview"))]
         self.captures
             .retain(|token, _| status.sources.iter().any(|s| s.token == *token));
         for s in &status.sources {
@@ -391,12 +470,60 @@ impl Output {
         }
         self.sources.clone_from(&status.sources);
         self.checked = std::time::Instant::now();
+        #[cfg(feature = "panels-preview")]
+        {
+            self.playback = Playback::Playing;
+        }
         Ok(())
     }
+
+    #[cfg(feature = "panels-preview")]
+    pub fn paused(&self) -> bool {
+        self.playback == Playback::Paused
+    }
+
+    #[cfg(feature = "panels-preview")]
+    pub fn set_paused(&mut self, value: bool) -> Result<()> {
+        if value == self.paused() {
+            return Ok(());
+        }
+        if !value {
+            self.playback = Playback::AwaitingAuthorization;
+            self.checked = Instant::now() - Duration::from_millis(250);
+            return Ok(());
+        }
+        self.playback = Playback::Paused;
+        let result = ClientDc::get(self.hwnd)
+            .ok_or_else(|| Error::from_hresult(E_FAIL))
+            .and_then(|front| Self::blackout(front.1, self.dc));
+        if result.is_err() {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+        for capture in self.captures.values_mut() {
+            capture.discard();
+        }
+        result
+    }
+
+    #[cfg(feature = "panels-preview")]
+    fn blackout(front: HDC, back: HDC) -> Result<()> {
+        unsafe {
+            PatBlt(front, 0, 0, WIDTH, HEIGHT, BLACKNESS).ok()?;
+            PatBlt(back, 0, 0, WIDTH, HEIGHT, BLACKNESS).ok()?;
+            GdiFlush().ok()
+        }
+    }
+
     pub fn visible(&self) -> bool {
         unsafe { IsWindowVisible(self.hwnd).as_bool() }
     }
     pub fn draw(&mut self) -> Result<()> {
+        #[cfg(feature = "panels-preview")]
+        if self.playback != Playback::Playing {
+            return Ok(());
+        }
         let cols = (self.sources.len() as f64).sqrt().ceil() as i32;
         let rows = (self.sources.len() as i32 + cols - 1) / cols;
         unsafe {

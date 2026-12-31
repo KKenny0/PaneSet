@@ -55,6 +55,26 @@ impl Slide {
         )
     }
 }
+#[cfg(feature = "panels-preview")]
+pub(crate) fn ease(x: f32) -> f32 {
+    use crate::panels::paneset_tokens::motion::EASE_OUT;
+    let cubic = |t: f32, a: f64, b: f64| {
+        let u = 1.0 - t;
+        3.0 * u * t * (u * a as f32 + t * b as f32) + t * t * t
+    };
+    let [x1, y1, x2, y2] = EASE_OUT;
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..12 {
+        let t = (lo + hi) * 0.5;
+        if cubic(t, x1, x2) < x {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    cubic(hi, y1, y2)
+}
+#[cfg(not(feature = "panels-preview"))]
 pub(crate) fn ease(x: f32) -> f32 {
     let (mut lo, mut hi) = (0., 1.);
     for _ in 0..12 {
@@ -142,7 +162,16 @@ impl Motion {
     }
     pub fn rect(&mut self, key: Track, to: DipRect) -> DipRect {
         let now = self.now;
-        #[cfg(feature = "paper-ui")]
+        #[cfg(feature = "panels-preview")]
+        let ms = {
+            use crate::panels::paneset_tokens::motion::*;
+            match key {
+                Track::Hover | Track::Feedback(_) | Track::Badge(_) => TIME_FAST as f32,
+                Track::Preview(_) => TIME_LINK as f32,
+                _ => TIME_SHIFT as f32,
+            }
+        };
+        #[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
         let ms = crate::paper::windows::duration_ms(key, false) as f32;
         #[cfg(not(feature = "paper-ui"))]
         let ms = match key {

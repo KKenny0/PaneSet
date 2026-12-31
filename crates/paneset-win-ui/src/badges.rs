@@ -1,11 +1,10 @@
+#[cfg(any(not(feature = "paper-ui"), feature = "panels-preview"))]
+use crate::d2d::{TextAlign, TextStyle};
+#[cfg(not(feature = "paper-ui"))]
+use crate::theme::Rgba;
 use crate::{
     d2d::{DCompSurface, GraphicsContext},
     layout_box::{DipRect, DpiScale, PxRect},
-};
-#[cfg(not(feature = "paper-ui"))]
-use crate::{
-    d2d::{TextAlign, TextStyle},
-    theme::Rgba,
 };
 use windows::{
     Win32::{
@@ -28,6 +27,24 @@ pub struct Badge {
     pub label: Label,
     pub alpha: f32,
     pub mode: crate::theme::ThemeMode,
+}
+
+#[cfg(feature = "panels-preview")]
+pub(crate) fn order(
+    p: &crate::d2d::FramePainter<'_>,
+    r: DipRect,
+    n: usize,
+    pal: &crate::theme::Palette,
+) {
+    p.fill_rounded_rect(r, r.h * 0.5, pal.accent);
+    p.draw_text_tabular(
+        &n.to_string(),
+        r,
+        TextStyle::SmallMedium,
+        pal.hud_bg_solid,
+        TextAlign::Center,
+        true,
+    );
 }
 
 pub struct BadgeLayer {
@@ -168,8 +185,15 @@ impl BadgeLayer {
                 p.opacity = b.alpha;
                 let number = match b.label {
                     Label::Key(key, _) => {
-                        let mut pal = crate::theme::Palette::for_mode(b.mode);
-                        pal.kbd_bg = pal.hud_bg_solid;
+                        let pal = crate::theme::Palette::for_mode(b.mode);
+                        #[cfg(not(feature = "panels-preview"))]
+                        let pal = {
+                            let mut pal = pal;
+                            pal.kbd_bg = pal.hud_bg_solid;
+                            pal
+                        };
+                        #[cfg(feature = "panels-preview")]
+                        p.fill_rounded_rect(DipRect { y: r.y + 1., ..r }, 5., pal.shell_shadow);
                         let label = char::from(key).to_string();
                         #[cfg(feature = "paper-ui")]
                         crate::paper::keycap(p, r, &label, &pal);
@@ -199,7 +223,11 @@ impl BadgeLayer {
                     }
                     Label::Order(n) => n,
                 };
-                #[cfg(feature = "paper-ui")]
+                #[cfg(feature = "panels-preview")]
+                if let Some(n) = number {
+                    order(p, r, n, &crate::theme::Palette::for_mode(b.mode));
+                }
+                #[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
                 if let Some(n) = number {
                     crate::paper::badge(p, r, n, b.mode);
                 }

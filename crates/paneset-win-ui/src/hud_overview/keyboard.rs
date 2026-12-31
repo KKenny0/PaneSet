@@ -18,7 +18,12 @@ fn letters(cols: usize) -> &'static [u8] {
         return &[];
     }
     match cols {
+        #[cfg(feature = "panels-preview")]
+        1 => b"QAZ",
         2 => b"QWASZX",
+        #[cfg(feature = "panels-preview")]
+        3 => b"QWEASDZXC",
+        #[cfg(not(feature = "panels-preview"))]
         3 => b"QWEASD",
         _ => b"QWERASDF",
     }
@@ -78,6 +83,8 @@ fn alt_target(state: &mut Surface1State, key: VIRTUAL_KEY) -> Option<HitTarget> 
         VK_3 => HitTarget::LayoutKind(ArrangementKind::Grid),
         VK_S => HitTarget::RotateSelected,
         VK_G => HitTarget::ToggleLiveGroup,
+        #[cfg(feature = "panels-preview")]
+        VK_R => HitTarget::BeginReplacement,
         VK_L => HitTarget::Scope(match state.scope {
             WindowScope::AllScreens => WindowScope::TargetScreen,
             WindowScope::TargetScreen => WindowScope::AllScreens,
@@ -135,10 +142,39 @@ pub(super) fn handle_key(
     {
         return false;
     }
+    #[cfg(feature = "panels-preview")]
+    if let Some(choices) = &state.replacement {
+        let n = choices.targets.len();
+        let current = choices.selected;
+        let choice = match (mods, key) {
+            (0, VK_ESCAPE) | (MOD_ALT_BIT, VK_R) => HitTarget::CancelReplacement,
+            (0, VK_RETURN) => HitTarget::ConfirmReplacement,
+            (0, VK_LEFT | VK_UP) => HitTarget::SelectReplacement((current + n - 1) % n),
+            (0, VK_RIGHT | VK_DOWN) => HitTarget::SelectReplacement((current + 1) % n),
+            (0, k) if (VK_1.0..=VK_9.0).contains(&k.0) => {
+                HitTarget::SelectReplacement((k.0 - VK_1.0) as usize)
+            }
+            (0, k) if (VK_NUMPAD1.0..=VK_NUMPAD9.0).contains(&k.0) => {
+                HitTarget::SelectReplacement((k.0 - VK_NUMPAD1.0) as usize)
+            }
+            _ => return true,
+        };
+        handle_hud_click(hwnd, inner, choice);
+        return true;
+    }
     let viewport = inner.cards_viewport_dip;
     let cols = columns(viewport.w);
     state.hovered = None;
     let target = match (mods, key) {
+        #[cfg(feature = "panels-preview")]
+        (MOD_CTRL_BIT, VK_Z) if state.focus_zone == FocusZone::Grid || state.search.is_empty() => {
+            if state.undo_selection() {
+                ensure_focused_card_visible(state, viewport);
+            } else {
+                feedback(state, "没有可撤销的选择");
+            }
+            None
+        }
         (MOD_CTRL_BIT, VK_F) => Some(HitTarget::SearchBox),
         (MOD_CTRL_BIT, VK_OEM_COMMA) => Some(HitTarget::OpenSettings),
         (MOD_CTRL_BIT, VK_RETURN) if state.can_quick_arrange() => Some(HitTarget::MruQuick(2)),
@@ -164,6 +200,8 @@ pub(super) fn handle_key(
             None
         }
         (0, VK_ESCAPE) => Some(HitTarget::CloseHud),
+        #[cfg(feature = "panels-preview")]
+        (0, VK_RETURN) if state.replacement_source().is_some() => Some(HitTarget::BeginReplacement),
         (0, VK_RETURN) => Some(HitTarget::CommitArrange),
         (0, VK_BACK) => {
             if state.search.on_key(SearchKey::Backspace) != SearchAction::Changed {
@@ -185,6 +223,8 @@ pub(super) fn handle_key(
                 VK_UP => -(cols as isize),
                 _ => cols as isize,
             };
+            #[cfg(feature = "panels-preview")]
+            super::panels_preview::clear_hint(state);
             state.navigate_grid(delta);
             ensure_focused_card_visible(state, viewport);
             None
@@ -195,7 +235,10 @@ pub(super) fn handle_key(
             state.toggle_focused();
             None
         }
-        (0, _) if state.focus_zone == FocusZone::Grid && letters(cols).contains(&(key.0 as u8)) => {
+        (0, _)
+            if state.focus_zone == FocusZone::Grid
+                && reserved_letter(cols, &inner.badges, key.0 as u8) =>
+        {
             let Some(index) = inner.badges.candidate_for_key(key.0 as u8) else {
                 return true;
             };
@@ -211,18 +254,33 @@ pub(super) fn handle_key(
     true
 }
 
+fn reserved_letter(cols: usize, _badges: &crate::badges::BadgeLayer, key: u8) -> bool {
+    #[cfg(feature = "panels-preview")]
+    if cols == 3 && b"ZXC".contains(&key) {
+        return _badges.candidate_for_key(key).is_some();
+    }
+    letters(cols).contains(&key)
+}
+
 pub(super) fn character(hwnd: HWND, inner: &mut HudInner, ch: char) {
     let Some(state) = inner.state.as_mut() else {
         return;
     };
+    #[cfg(feature = "panels-preview")]
+    if state.replacement.is_some() {
+        return;
+    }
     if ch.is_control() || state.stage_controls() || !inner.visible {
         return;
     }
     if state.focus_zone == FocusZone::Grid
         && ch.is_ascii()
         && (ch == ' '
-            || letters(columns(inner.cards_viewport_dip.w))
-                .contains(&(ch.to_ascii_uppercase() as u8)))
+            || reserved_letter(
+                columns(inner.cards_viewport_dip.w),
+                &inner.badges,
+                ch.to_ascii_uppercase() as u8,
+            ))
     {
         return;
     }

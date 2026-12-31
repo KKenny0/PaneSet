@@ -1,3 +1,5 @@
+#[cfg(feature = "panels-preview")]
+mod panels;
 #[cfg(feature = "paper-ui")]
 pub mod titles;
 #[cfg(feature = "paper-ui")]
@@ -265,7 +267,29 @@ impl GraphicsContext {
                 ),
             }
         };
-        #[cfg(feature = "paper-ui")]
+        #[cfg(feature = "panels-preview")]
+        let format = |style| {
+            use crate::panels::paneset_tokens::typography as text;
+            use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT;
+            let [size, _, weight, _] = match style {
+                TextStyle::Heading => text::HEADING,
+                TextStyle::Brand => text::SUBHEAD,
+                TextStyle::Search | TextStyle::Body => text::BODY,
+                TextStyle::BodyMedium | TextStyle::BodySemiBold => text::BODY_MEDIUM,
+                TextStyle::Small => text::DETAIL,
+                TextStyle::SmallMedium | TextStyle::Mono => text::LABEL,
+                TextStyle::Caption => text::CAPTION,
+                TextStyle::Badge | TextStyle::MonoSmall => text::HINT,
+            };
+            create_text_format(
+                &dwrite_factory,
+                w!("Segoe UI"),
+                DWRITE_FONT_WEIGHT(weight as i32),
+                size as f32,
+                true,
+            )
+        };
+        #[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
         let format = {
             use crate::paper::{tokens, windows::typography};
             use windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT;
@@ -384,6 +408,8 @@ pub struct DCompSurface {
     layouts: Layouts,
     motion: crate::motion::Motion,
     icons: crate::icons::Cache,
+    #[cfg(all(feature = "panels-preview", precompiled_logo))]
+    fog: panels::Scene,
     dc: ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
     swap_chain: IDXGISwapChain1,
@@ -466,6 +492,8 @@ impl DCompSurface {
             layouts: Default::default(),
             motion: crate::motion::Motion::new(hwnd),
             icons: Default::default(),
+            #[cfg(all(feature = "panels-preview", precompiled_logo))]
+            fog: Default::default(),
             dc,
             brush,
             swap_chain,
@@ -617,6 +645,8 @@ impl DCompSurface {
             opacity: 1.,
             motion: &mut self.motion,
             icons: &mut self.icons,
+            #[cfg(all(feature = "panels-preview", precompiled_logo))]
+            fog: &self.fog,
             dc: &self.dc,
             brush: &self.brush,
             ctx,
@@ -673,6 +703,8 @@ pub struct FramePainter<'a> {
     pub opacity: f32,
     pub motion: &'a mut crate::motion::Motion,
     icons: &'a mut crate::icons::Cache,
+    #[cfg(all(feature = "panels-preview", precompiled_logo))]
+    fog: &'a panels::Scene,
     dc: &'a ID2D1DeviceContext,
     brush: &'a ID2D1SolidColorBrush,
     pub(crate) ctx: &'a GraphicsContext,
@@ -946,7 +978,9 @@ impl<'a> FramePainter<'a> {
             pal.ink_secondary.with_alpha(0.58).mix(pal.accent, t),
             Rgba::from_hex(0xffffff, 1.),
         );
-        #[cfg(feature = "paper-ui")]
+        #[cfg(feature = "panels-preview")]
+        let (track, thumb) = (pal.border_strong.mix(pal.accent, t), pal.hud_bg_solid);
+        #[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
         let (track, thumb) = {
             use crate::paper::{tokens, windows::rgba};
             let color = |pair| rgba(pair, pal.mode);
@@ -1000,6 +1034,7 @@ impl<'a> FramePainter<'a> {
             true,
         );
     }
+    #[cfg(not(feature = "panels-preview"))]
     pub fn draw_paneset_mark(&mut self, origin_x: f32, origin_y: f32, size: f32, color: Rgba) {
         if self.bitmap_icon(0, DipRect::new(origin_x, origin_y, size, size)) {
             return;
@@ -1020,6 +1055,7 @@ impl<'a> FramePainter<'a> {
         self.stroke_rounded_rect(bot_r, 1.8 * s, (1.6 * s).max(self.one_px()), color);
     }
 
+    #[cfg(not(feature = "panels-preview"))]
     pub fn draw_layout_glyph(&self, rect: DipRect, kind: ArrangementKind, color: Rgba) {
         let sw = self.one_px().max(1.2);
         let gap = 2.0;
@@ -1651,6 +1687,10 @@ pub fn apply_window_backdrop(hwnd: HWND, mode: ThemeMode, requested: BackdropKin
 /// Renders the 1+2 optical geometric PaneSet mark into a 32-bit ARGB Win32 `HICON`
 /// sized for the notification area so no external `.ico` asset is needed.
 pub fn create_tray_icon(light_taskbar: bool, size_px: i32) -> Option<HICON> {
+    #[cfg(feature = "panels-preview")]
+    if let Some(icon) = panels::tray_icon(light_taskbar, size_px.clamp(16, 64)) {
+        return Some(icon);
+    }
     if let Some(icon) = crate::icons::logo(size_px.clamp(16, 64)) {
         return Some(icon);
     }

@@ -249,6 +249,10 @@ def profile_bytes(profile, gap):
     }
     if profile == "alt2":
         bindings["screen_all"]["combo"] = {"modifiers": 1, "vk": ord("2")}
+    if profile == "selection":
+        bindings["mru2"]["combo"] = {"modifiers": 1, "vk": wc.VK_UP}
+        bindings["screen_all"]["combo"] = {"modifiers": 2, "vk": ord("Z")}
+        bindings["screen_select"]["combo"]["modifiers"] = 15
     data = {
         "default_layout": "columns",
         "default_live_group": False,
@@ -262,7 +266,10 @@ def profile_bytes(profile, gap):
     return json.dumps(data).encode(), combos
 
 
-def launch(folder, temp, windows, gap, profile):
+def launch(folder, temp, windows, gap, profile, panels):
+    if panels:
+        import panels_keyboard as preview
+
     exe = folder / "paneset-app.exe"
     name = desktop_name() + profile
     settings = temp / f"keys-{profile}.json"
@@ -278,18 +285,26 @@ def launch(folder, temp, windows, gap, profile):
         PANESET_SINGLE_INSTANCE_MUTEX="Local\\" + name,
         PANESET_SETTINGS_PATH=str(settings),
     )
+    if panels:
+        env["PANESET_ENABLE_STAGE"] = "0"
     before = {hwnd: bounds(hwnd) for hwnd in windows}
 
     def moved():
         return [hwnd for hwnd in windows if bounds(hwnd) != before[hwnd]]
 
     with subprocess.Popen([str(exe)], env=env) as app:
+        host = None
         try:
-            host = wait(lambda: locate(app.pid, "PaneSetAppHostWindow"))
+            host_class = (
+                "PaneSetPanelsPreviewHost" if panels else "PaneSetAppHostWindow"
+            )
+            host = wait(lambda: locate(app.pid, host_class))
             hud = wait(lambda: locate(app.pid, "PaneSetOverviewHudWindow"))
             proc = psutil.Process(app.pid)
             wait(lambda: len(proc.children(recursive=True)) >= 2)
             children = proc.children(recursive=True)
+            if panels:
+                preview.check_isolation(app.pid, children, env, windows, hud, host)
 
             def hotkey(slot, mods=None):
                 bits, vk = combos[slot - 1]
@@ -301,12 +316,17 @@ def launch(folder, temp, windows, gap, profile):
                 gui.PostMessage(hud, wc.WM_KEYDOWN, vk, 1)
                 gui.PostMessage(hud, wc.WM_KEYUP, vk, 0xC0000001)
 
-            def check_and_restore(counts, action, main_first=False):
+            def check_and_restore(
+                counts, action, main_first=False, expected_order=None
+            ):
                 wait(lambda: len(moved()) in counts)
                 time.sleep(0.18)
                 changed = moved()
                 assert len(changed) in counts, (action, changed, before)
                 target = sorted(bounds(h) for h in changed)
+                if expected_order is not None:
+                    actual = sorted(changed, key=bounds)
+                    assert actual == expected_order, (action, actual, expected_order)
                 gaps = [right[0] - left[2] for left, right in zip(target, target[1:])]
                 assert gaps and all(v == gap for v in gaps), (action, gap, gaps, target)
                 assert all(r[1::2] == target[0][1::2] for r in target)
@@ -327,6 +347,10 @@ def launch(folder, temp, windows, gap, profile):
                 hotkey(2)
             hotkey(3, mods=7 if legacy else 6)
             hotkey(5, mods=7 if legacy else 6)
+            if panels:
+                for slot in (1, 3, 5):
+                    bits, _ = combos[slot - 1]
+                    hotkey(slot, mods=bits ^ 8)
             time.sleep(0.18)
             assert not moved() and not gui.IsWindowVisible(hud)
             gui.PostMessage(host, wc.WM_APP + 0x54, 0, 0)
@@ -340,8 +364,11 @@ def launch(folder, temp, windows, gap, profile):
                 gui.SendMessage(panel, wc.WM_LBUTTONDOWN, wc.MK_LBUTTON, pos)
                 gui.SendMessage(panel, wc.WM_LBUTTONUP, 0, pos)
 
-            click(90, 143)
-            click(704, 201)
+            if panels:
+                preview.record_shortcut(panel)
+            else:
+                click(90, 143)
+                click(704, 201)
             hotkey(3)
             time.sleep(0.18)
             assert not moved(), "录制已有组合键时触发了本屏全部排布"
@@ -388,6 +415,7 @@ def launch(folder, temp, windows, gap, profile):
                 "alt2": "Alt+2 在总览中应用主辅",
                 "standard": "本屏选窗后切换全部屏幕",
                 "legacy": "旧版 Ctrl+Shift 本屏选窗",
+                "selection": "四修饰键选窗后切换全部屏幕",
             }[profile]
             check_and_restore({2}, action, main_first=shared_key)
             hotkey(3)
@@ -415,9 +443,26 @@ def launch(folder, temp, windows, gap, profile):
                 check_window_changes(
                     env["PANESET_IPC_SOCKET"], host, hud, windows, hotkey, key
                 )
+            if profile == "selection":
+                preview.check_home(app.pid, host, hud, hotkey)
+                preview.check_layout(host, panel, settings)
+                preview.check_selection(
+                    env["PANESET_IPC_SOCKET"],
+                    hud,
+                    windows,
+                    hotkey,
+                    key,
+                    check_and_restore,
+                    moved,
+                    expect_focus,
+                )
+                preview.check_defaults(host, panel, settings)
+                assert not moved() and not gui.IsWindowVisible(hud)
             gui.PostMessage(host, wc.WM_APP + 0x52, 0, 0)
             assert app.wait(6) == 0
             assert not psutil.wait_procs(children, timeout=5)[1]
+            if profile == "selection":
+                preview.check_drag_preview(env)
         except Exception:
             print(
                 "当前窗口位置",
@@ -428,10 +473,17 @@ def launch(folder, temp, windows, gap, profile):
             )
             raise
         finally:
+            if panels and host and app.poll() is None:
+                try:
+                    if win32process.GetWindowThreadProcessId(host)[1] == app.pid:
+                        gui.PostMessage(host, wc.WM_APP + 0x52, 0, 0)
+                        app.wait(5)
+                except (gui.error, subprocess.TimeoutExpired):
+                    pass
             close(app)
 
 
-def check(folder, temp):
+def check(folder, temp, *, panels=False):
     USER.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     windows = []
     thread = threading.Thread(target=create_windows, args=(windows,), daemon=True)
@@ -454,9 +506,11 @@ def check(folder, temp):
                 wc.SWP_NOACTIVATE | wc.SWP_NOZORDER,
             )
         DWM.DwmFlush()
-        launch(folder, temp, windows, 27, "standard")
-        launch(folder, temp, windows, 0, "alt2")
-        launch(folder, temp, windows, 12, "legacy")
+        launch(folder, temp, windows, 27, "standard", panels)
+        launch(folder, temp, windows, 0, "alt2", panels)
+        launch(folder, temp, windows, 12, "legacy", panels)
+        if panels:
+            launch(folder, temp, windows, 12, "selection", panels)
     finally:
         for hwnd in reversed(windows):
             close_window(hwnd)
@@ -467,4 +521,9 @@ def check(folder, temp):
 
 
 if __name__ == "__main__":
+    if "--panels" in sys.argv[1:]:
+        from panels_keyboard import run
+
+        sys.argv.remove("--panels")
+        sys.exit(run())
     sys.exit(main(__file__, check))

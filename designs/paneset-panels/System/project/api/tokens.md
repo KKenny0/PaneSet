@@ -165,6 +165,7 @@ Themes: `light` (浅色), `dark` (深色).
 | Token | Value | Usage |
 |---|---|---|
 | `--radius-none` | `0` | 满屏输出 |
+| `--radius-symbol` | `2px` | 小尺寸窗口图形和键盘图形 |
 | `--radius-key` | `5px` | 键帽 |
 | `--radius-control` | `8px` | 按钮与输入 |
 | `--radius-tile` | `10px` | 窗口缩略图 |

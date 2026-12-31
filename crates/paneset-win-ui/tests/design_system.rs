@@ -27,7 +27,27 @@ fn both_palettes_preserve_rgba_order_and_semantic_roles() {
         ] {
             assert_eq!(value.to_abgr_u32(), pair[index].swap_bytes());
         }
-        #[cfg(feature = "paper-ui")]
+        #[cfg(feature = "panels-preview")]
+        {
+            use paneset_win_ui::panels::paneset_tokens::{dark, light};
+            let active = theme::Palette::for_mode(mode);
+            for (actual, values) in [
+                (active.hud_bg_solid, [light::SURFACE, dark::SURFACE]),
+                (active.ink_primary, [light::FG, dark::FG]),
+                (active.rail_bg, [light::WORKSPACE, dark::WORKSPACE]),
+                (active.primary, [light::ACTION, dark::ACTION]),
+                (active.ink_inverse, [light::ON_ACTION, dark::ON_ACTION]),
+                (active.accent, [light::ACCENT, dark::ACCENT]),
+                (active.accent_soft, [light::SELECTED, dark::SELECTED]),
+                (active.accent_ring, [light::FOCUS, dark::FOCUS]),
+                (active.hud_bg_translucent, [light::GLASS, dark::GLASS]),
+                (active.amber, [light::WARNING, dark::WARNING]),
+                (active.crimson, [light::ALERT, dark::ALERT]),
+            ] {
+                assert_eq!(actual.to_abgr_u32(), values[index].swap_bytes());
+            }
+        }
+        #[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
         {
             let active = theme::Palette::for_mode(mode);
             assert_eq!(active.hud_bg_solid, p.hud_bg_solid);

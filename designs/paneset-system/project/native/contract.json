@@ -339,9 +339,14 @@
         "columns",
         "primary",
         "grid",
-        "summary"
+        "summary",
+        "replacement"
       ],
-      "actions": []
+      "actions": [
+        "SelectReplacement",
+        "ConfirmReplacement",
+        "CancelReplacement"
+      ]
     },
     "OrderList": {
       "tokens": [
@@ -483,10 +488,12 @@
         "closed",
         "active",
         "blocked",
-        "pending"
+        "pending",
+        "paused"
       ],
       "actions": [
         "ToggleOutput",
+        "ToggleOutputPause",
         "StageSelect",
         "ReleaseStage",
         "ExitStage"
@@ -568,7 +575,8 @@
         "EnterStage",
         "ToggleMinimized",
         "CommitArrange",
-        "UndoLatest"
+        "UndoLatest",
+        "BeginReplacement"
       ]
     },
     "Settings": {

@@ -58,6 +58,16 @@ pub enum HitTarget {
     CloseHud,
     EnterStage,
     ToggleOutput,
+    #[cfg(feature = "panels-preview")]
+    ToggleOutputPause,
+    #[cfg(feature = "panels-preview")]
+    BeginReplacement,
+    #[cfg(feature = "panels-preview")]
+    SelectReplacement(usize),
+    #[cfg(feature = "panels-preview")]
+    ConfirmReplacement,
+    #[cfg(feature = "panels-preview")]
+    CancelReplacement,
     StageSelect(WindowId),
     ReleaseStage(WindowId),
     ExitStage,
@@ -176,6 +186,12 @@ impl HitMap {
     }
 }
 
+#[cfg(feature = "panels-preview")]
+struct SelectionEdit {
+    candidate: usize,
+    previous_order: Option<usize>,
+}
+
 pub struct Surface1State {
     pub displays: Vec<DisplayArea>,
     pub target_display: DisplayId,
@@ -193,6 +209,8 @@ pub struct Surface1State {
     pub queue_limit: usize,
     pub(crate) reveal_selected: Option<usize>,
     selection_edited: bool,
+    #[cfg(feature = "panels-preview")]
+    selection_history: Vec<SelectionEdit>,
     pub hovered: Option<HitTarget>,
     pub minimized_windows: Vec<WindowInfo>,
     pub minimized_expanded: bool,
@@ -200,6 +218,12 @@ pub struct Surface1State {
     pub notice: Option<HudNotice>,
     pub stage: Option<paneset_protocol::StageStatus>,
     pub stage_output_active: bool,
+    #[cfg(feature = "panels-preview")]
+    pub stage_output_paused: bool,
+    #[cfg(all(windows, feature = "panels-preview"))]
+    pub(crate) group: Option<paneset_protocol::LiveGroupInfo>,
+    #[cfg(all(windows, feature = "panels-preview"))]
+    pub(crate) replacement: Option<crate::replacement::Choices>,
     pub stage_capture_excluded: bool,
     pub stage_selection: Option<WindowId>,
     #[cfg(all(windows, feature = "paper-ui"))]
@@ -267,6 +291,8 @@ impl Surface1State {
             queue_limit: 0,
             reveal_selected: None,
             selection_edited: false,
+            #[cfg(feature = "panels-preview")]
+            selection_history: Vec::new(),
             hovered: None,
             minimized_windows,
             minimized_expanded: false,
@@ -274,6 +300,12 @@ impl Surface1State {
             notice: None,
             stage: None,
             stage_output_active: false,
+            #[cfg(feature = "panels-preview")]
+            stage_output_paused: false,
+            #[cfg(all(windows, feature = "panels-preview"))]
+            group: None,
+            #[cfg(all(windows, feature = "panels-preview"))]
+            replacement: None,
             stage_capture_excluded: false,
             stage_selection: None,
             #[cfg(all(windows, feature = "paper-ui"))]
@@ -434,10 +466,49 @@ impl Surface1State {
         }
         self.notice = None;
         self.selection_edited = true;
-        let currently_selected = self.selection.order_of(candidate_idx).is_some();
+        let previous_order = self.selection.order_of(candidate_idx);
+        #[cfg(feature = "panels-preview")]
+        self.selection_history.push(SelectionEdit {
+            candidate: candidate_idx,
+            previous_order,
+        });
+        let currently_selected = previous_order.is_some();
         self.selection
             .set_selected(candidate_idx, !currently_selected);
         self.reveal_selected = self.order_of(candidate_idx);
+    }
+
+    #[cfg(feature = "panels-preview")]
+    pub(crate) fn undo_selection(&mut self) -> bool {
+        let Some(SelectionEdit {
+            candidate,
+            previous_order,
+        }) = self.selection_history.pop()
+        else {
+            return false;
+        };
+        if previous_order.is_some() {
+            let item = &self.candidates()[candidate];
+            if !item.valid || item.info.elevated {
+                self.notice = Some(HudNotice {
+                    severity: NoticeSeverity::Warning,
+                    text: "该窗口已不可用，无法重新选中".into(),
+                });
+                return true;
+            }
+        }
+        self.selection
+            .set_selected(candidate, previous_order.is_some());
+        if let Some(previous) = previous_order
+            && let Some(now) = self.order_of(candidate)
+        {
+            self.selection
+                .move_selected(candidate, previous as isize - now as isize);
+        }
+        self.reveal_selected = self.order_of(candidate);
+        self.focus_candidate(candidate);
+        self.notice = None;
+        true
     }
 
     pub fn toggle_focused(&mut self) {
@@ -448,7 +519,16 @@ impl Surface1State {
     }
 
     pub fn move_selected(&mut self, candidate_idx: usize, delta: isize) {
+        #[cfg(feature = "panels-preview")]
+        let previous_order = self.order_of(candidate_idx);
         self.selection.move_selected(candidate_idx, delta);
+        #[cfg(feature = "panels-preview")]
+        if previous_order != self.order_of(candidate_idx) {
+            self.selection_history.push(SelectionEdit {
+                candidate: candidate_idx,
+                previous_order,
+            });
+        }
         if let Some(order) = self.order_of(candidate_idx) {
             self.selection_edited = true;
             self.reveal_selected = Some(order);

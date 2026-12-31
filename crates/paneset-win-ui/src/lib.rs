@@ -17,8 +17,12 @@ pub mod ipc_client;
 pub mod layout_box;
 #[cfg(windows)]
 pub mod live_group_chrome;
+#[cfg(feature = "panels-preview")]
+pub mod panels;
 #[cfg(feature = "paper-ui")]
 pub mod paper;
+#[cfg(all(windows, feature = "panels-preview"))]
+mod replacement;
 pub mod settings;
 #[cfg(windows)]
 pub mod settings_window;

@@ -4,7 +4,11 @@ use windows::Win32::{Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 pub fn logo(size: i32) -> Option<HICON> {
     unsafe {
         CreateIconFromResourceEx(
-            include_bytes!("../../../designs/windows-c5/logo.png"),
+            if cfg!(feature = "panels-preview") {
+                include_bytes!("../../../designs/paneset-panels/Logo/Mark/blue-64.png")
+            } else {
+                include_bytes!("../../../designs/windows-c5/logo.png")
+            },
             true,
             0x30000,
             size,

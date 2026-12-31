@@ -28,7 +28,15 @@ use crate::state::{HitMap, HitTarget, NoticeSeverity, TrayPopoverState};
 use crate::theme::{BackdropKind, Palette, ThemeMode};
 
 const POPOVER_CLASS: windows::core::PCWSTR = w!("PaneSetTrayPopoverWindow");
+#[cfg(feature = "panels-preview")]
+mod panels;
+#[cfg(feature = "panels-preview")]
+use panels::{QuickRows, compute_popover_height, paint_popover};
+#[cfg(feature = "panels-preview")]
+const POPOVER_WIDTH_DIP: f32 = 368.;
+#[cfg(not(feature = "panels-preview"))]
 const POPOVER_WIDTH_DIP: f32 = 340.0;
+#[cfg(not(feature = "panels-preview"))]
 const POPOVER_RADIUS_DIP: f32 = 18.0;
 
 pub const WM_APP_POPOVER_ACTION: u32 = 0x8000 + 0x31;
@@ -47,6 +55,7 @@ pub enum PopoverCommand {
     RestoreSnapshotBase = 100,
 }
 
+#[cfg(not(feature = "panels-preview"))]
 const ACTIONS: [(&str, HotkeySlot, HitTarget); 5] = [
     (
         "打开窗口总览",
@@ -67,6 +76,7 @@ const ACTIONS: [(&str, HotkeySlot, HitTarget); 5] = [
     ("撤销上次排布", HotkeySlot::Undo, HitTarget::TrayUndoLatest),
 ];
 
+#[cfg(not(feature = "panels-preview"))]
 #[derive(Clone, Copy, Default)]
 struct QuickRows {
     #[cfg(feature = "paper-ui")]
@@ -74,6 +84,7 @@ struct QuickRows {
     wrapped: [bool; ACTIONS.len()],
 }
 
+#[cfg(not(feature = "panels-preview"))]
 impl QuickRows {
     fn measure(_state: &TrayPopoverState, _graphics: &GraphicsContext) -> Self {
         #[cfg(not(feature = "paper-ui"))]
@@ -215,11 +226,24 @@ impl TrayPopover {
         });
 
         let work_area = work_area_at_point(anchor);
+        #[cfg(feature = "panels-preview")]
+        let hmon_dpi = crate::settings_window::controls::monitor_dpi(work_area, self.hwnd);
+        #[cfg(not(feature = "panels-preview"))]
         let hmon_dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
         let scale = DpiScale::from_dpi(hmon_dpi);
+        #[cfg(feature = "panels-preview")]
+        let quick = QuickRows::measure(
+            &state,
+            &self.inner.borrow().graphics,
+            POPOVER_WIDTH_DIP
+                .min(scale.to_dip((work_area.width - 2 * scale.to_px_i32(8.)).max(1) as f32)),
+        );
+        #[cfg(not(feature = "panels-preview"))]
         let quick = QuickRows::measure(&state, &self.inner.borrow().graphics);
         let desired_h_dip = compute_popover_height(&state, quick);
         let width_px = scale.to_px_i32(POPOVER_WIDTH_DIP);
+        #[cfg(feature = "panels-preview")]
+        let desired_h_dip = desired_h_dip.min(684.);
         let height_px = scale.to_px_i32(desired_h_dip);
         let rect = anchor_popover(
             anchor.x,
@@ -303,6 +327,7 @@ fn work_area_at_point(pt: POINT) -> paneset_protocol::Rect {
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn compute_popover_height(state: &TrayPopoverState, quick: QuickRows) -> f32 {
     let mut h = 2.0 + 49.0 + 28.0 + 58.0; // outer + footer + inset + header
     if !state.hotkey_conflicts.is_empty() {
@@ -367,6 +392,7 @@ fn render_popover(_hwnd: HWND, inner: &mut PopoverInner) {
     });
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_popover(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -789,6 +815,14 @@ unsafe extern "system" fn popover_wnd_proc(
         }
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
+            #[cfg(feature = "panels-preview")]
+            if matches!(vk, 0x26 | 0x28 | 0x0d | 0x24 | 0x23)
+                && let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.visible
+            {
+                panels::key(hwnd, &mut inner, vk);
+                return LRESULT(0);
+            }
             let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             if ctrl_down && vk == crate::settings::VK_OEM_COMMA_CODE as u16 {
                 let host = if let Ok(mut inner) = cell.try_borrow_mut() {
@@ -867,6 +901,19 @@ unsafe extern "system" fn popover_wnd_proc(
         WM_LBUTTONUP => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as f32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            #[cfg(feature = "panels-preview")]
+            if let Ok(mut inner) = cell.try_borrow_mut()
+                && inner.visible
+            {
+                let scale = DpiScale::from_dpi(inner.dpi);
+                if let Some(target) = inner
+                    .hit_map
+                    .hit_test(scale.to_dip(x_px), scale.to_dip(y_px))
+                {
+                    panels::activate(hwnd, &mut inner, target);
+                }
+            }
+            #[cfg(not(feature = "panels-preview"))]
             let action = if let Ok(mut inner) = cell.try_borrow_mut() {
                 let scale = DpiScale::from_dpi(inner.dpi);
                 let hit = inner
@@ -901,6 +948,7 @@ unsafe extern "system" fn popover_wnd_proc(
             } else {
                 None
             };
+            #[cfg(not(feature = "panels-preview"))]
             if let Some((host, cmd)) = action {
                 unsafe {
                     let _ = PostMessageW(Some(host), WM_APP_POPOVER_ACTION, WPARAM(cmd), LPARAM(0));
@@ -927,3 +975,6 @@ pub fn rect_center(r: RECT) -> POINT {
         y: (r.top + r.bottom) / 2,
     }
 }
+
+#[cfg(all(test, feature = "panels-preview"))]
+mod panel_surfaces;

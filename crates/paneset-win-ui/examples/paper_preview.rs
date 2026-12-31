@@ -287,6 +287,8 @@ mod preview {
                         });
                         hud.show(state, Instant::now());
                     }
+                    #[cfg(feature = "panels-preview")]
+                    HudAction::ToggleOutputPause | HudAction::Replace { .. } => {}
                     HudAction::Stage(_) | HudAction::ToggleOutput | HudAction::UndoLatest => {}
                 }
             }

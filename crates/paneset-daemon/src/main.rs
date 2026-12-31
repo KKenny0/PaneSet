@@ -1,4 +1,5 @@
 mod ipc;
+mod replacement;
 mod review;
 mod stage;
 
@@ -345,16 +346,38 @@ impl DaemonState {
                         }
                         break;
                     }
-                    self.refresh_full();
+                    if self
+                        .engine
+                        .snapshots
+                        .peek()
+                        .is_some_and(|e| e.requires_readback())
+                    {
+                        self.refresh_checked()?;
+                    } else {
+                        self.refresh_full();
+                    }
                     let planned = self
                         .engine
                         .plan_undo()
                         .map_err(|e| err("undo-failed", e.to_string()))?;
-                    let results = self.driver.apply_batch(&planned.ops);
-                    let report = self.engine.commit_undo(planned, &results);
-                    self.refresh_full();
+                    let checked = planned.entry.requires_readback();
+                    let report = if let Some(plan) = planned.replacement {
+                        self.apply_replacement(*plan, None)
+                            .map_err(|e| err("undo-failed", e.message))?
+                    } else if checked {
+                        self.apply_checked_restore(planned)?
+                    } else {
+                        let results = self.driver.apply_batch(&planned.ops);
+                        let report = self.engine.commit_undo(planned, &results);
+                        self.refresh_full();
+                        report
+                    };
+                    let retry = checked && !report.all_succeeded();
                     all_outcomes.extend(report.outcomes);
                     executed_steps += 1;
+                    if retry {
+                        break;
+                    }
                 }
                 let ok_count = all_outcomes.iter().filter(|o| o.success).count();
                 let notice = if ok_count == all_outcomes.len() && ok_count > 0 {
@@ -405,6 +428,32 @@ impl DaemonState {
                 Ok(ResponsePayload::LiveGroupOperation { report, group })
             }
             Command::LiveGroupGet => Ok(ResponsePayload::LiveGroup(self.engine.live_group_info())),
+            Command::LiveGroupReplace {
+                guard,
+                group_id,
+                target_id,
+                window_id,
+                pre_drag,
+            } => {
+                let selected = self
+                    .engine
+                    .index
+                    .window(window_id)
+                    .map(|w| w.identity.clone());
+                self.refresh_checked()?;
+                if selected.is_some_and(|id| !self.engine.index.identity_matches(&id)) {
+                    return Err(err(
+                        "live-group-replace-failed",
+                        "换入窗口已关闭或重建。".into(),
+                    ));
+                }
+                let plan = self
+                    .engine
+                    .plan_live_group_replace(group_id, target_id, window_id, pre_drag)
+                    .map_err(|e| err("live-group-replace-failed", e.to_string()))?;
+                self.apply_replacement(plan, guard)?;
+                Ok(ResponsePayload::LiveGroup(self.engine.live_group_info()))
+            }
             Command::LiveGroupResize {
                 seam_index,
                 ratio_bps,
@@ -479,15 +528,32 @@ impl DaemonState {
                 Ok(ResponsePayload::LiveGroupOperation { report, group })
             }
             Command::LiveGroupDissolve { restore } => {
-                self.refresh_full();
+                if restore
+                    && self
+                        .engine
+                        .live_group
+                        .as_ref()
+                        .and_then(|g| g.origin_snapshot_id)
+                        .is_some_and(|id| self.engine.snapshots.needs_group_readback(id))
+                {
+                    self.refresh_checked()?;
+                } else {
+                    self.refresh_full();
+                }
                 let planned_undo = self
                     .engine
                     .plan_live_group_dissolve(restore)
                     .map_err(|e| err("live-group-dissolve-failed", e.to_string()))?;
                 let report = if let Some(undo) = planned_undo {
-                    let results = self.driver.apply_batch(&undo.ops);
-                    let mut rep = self.engine.commit_undo(undo, &results);
-                    self.refresh_full();
+                    let mut rep = if undo.entry.requires_readback() {
+                        self.apply_checked_restore(undo)
+                            .map_err(|e| err("live-group-dissolve-failed", e.message))?
+                    } else {
+                        let results = self.driver.apply_batch(&undo.ops);
+                        let report = self.engine.commit_undo(undo, &results);
+                        self.refresh_full();
+                        report
+                    };
                     rep.notice = format!("已解散活组 · {}", rep.notice);
                     rep
                 } else {

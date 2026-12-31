@@ -13,6 +13,8 @@ use thiserror::Error;
 pub enum IpcError {
     #[error("无法连接 panesetd: {0}")]
     Transport(#[from] std::io::Error),
+    #[error("请求发出后未收到完整结果，请先核对窗口状态。{0}")]
+    Incomplete(std::io::Error),
     #[error("IPC 协议错误: {0}")]
     Protocol(String),
     #[error("{message} [{code}]")]
@@ -255,6 +257,24 @@ impl IpcClient {
         }
     }
 
+    #[cfg(all(windows, feature = "panels-preview"))]
+    pub(crate) fn live_group_replace(
+        &self,
+        target: crate::replacement::Target,
+        pre_drag: Option<PreDragSnapshot>,
+    ) -> Result<LiveGroupInfo, IpcError> {
+        match self.send(Command::LiveGroupReplace {
+            guard: Some(target.guard),
+            group_id: target.group_id,
+            target_id: target.target_id,
+            window_id: target.source_id,
+            pre_drag,
+        })? {
+            ResponsePayload::LiveGroup(Some(group)) => Ok(group),
+            _ => Err(IpcError::Protocol("换窗后没有可用的活组".into())),
+        }
+    }
+
     pub fn live_group_get(&self) -> Result<Option<LiveGroupInfo>, IpcError> {
         match self.send(Command::LiveGroupGet)? {
             ResponsePayload::LiveGroup(group) => Ok(group),
@@ -331,11 +351,25 @@ fn send_request(socket: &Path, req: &Request) -> Result<Response, IpcError> {
 
     let mut line = serde_json::to_string(req).map_err(|e| IpcError::Protocol(e.to_string()))?;
     line.push('\n');
-    stream.write_all(line.as_bytes())?;
-    stream.flush()?;
+    stream
+        .write_all(line.as_bytes())
+        .map_err(IpcError::Incomplete)?;
+    stream.flush().map_err(IpcError::Incomplete)?;
 
     let mut resp_line = String::new();
     let mut reader = BufReader::new(stream);
-    reader.read_line(&mut resp_line)?;
-    serde_json::from_str::<Response>(&resp_line).map_err(|e| IpcError::Protocol(e.to_string()))
+    reader
+        .read_line(&mut resp_line)
+        .map_err(IpcError::Incomplete)?;
+    if !resp_line.ends_with('\n') {
+        return Err(IpcError::Incomplete(
+            std::io::ErrorKind::UnexpectedEof.into(),
+        ));
+    }
+    let response = serde_json::from_str::<Response>(&resp_line)
+        .map_err(|e| IpcError::Protocol(e.to_string()))?;
+    if response.id != req.id {
+        return Err(IpcError::Protocol("响应编号与当前请求不一致".into()));
+    }
+    Ok(response)
 }

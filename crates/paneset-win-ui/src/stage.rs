@@ -15,6 +15,12 @@ pub(crate) fn request(client: &IpcClient, command: Command) -> Result<StageStatu
     }
 }
 
+#[cfg(feature = "panels-preview")]
+mod panels;
+#[cfg(feature = "panels-preview")]
+pub(crate) use panels::{controls, entry};
+
+#[cfg(not(feature = "panels-preview"))]
 fn button(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -56,6 +62,7 @@ fn button(
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 pub(crate) fn entry(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -104,6 +111,7 @@ fn window_label(id: WindowId, show_title: bool) -> String {
     }
 }
 
+#[cfg(not(feature = "panels-preview"))]
 pub(crate) fn controls(
     p: &mut FramePainter<'_>,
     pal: &Palette,

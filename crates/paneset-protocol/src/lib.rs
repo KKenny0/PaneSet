@@ -166,6 +166,18 @@ pub struct SnapshotEntry {
     pub label: String,
     pub kind: SnapshotKind,
     pub windows: Vec<WindowStateSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_of: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instances: Option<std::collections::BTreeMap<WindowId, u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_scroll_before: Option<bool>,
+}
+
+impl SnapshotEntry {
+    pub fn requires_readback(&self) -> bool {
+        self.instances.is_some() || self.replacement_of.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +310,13 @@ pub struct ReviewBundle {
     pub gap: Option<i32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplacementGuard {
+    pub source_instance: u64,
+    pub target_instance: u64,
+    pub target_bounds: Rect,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Command {
@@ -378,6 +397,15 @@ pub enum Command {
         commit: bool,
     },
     LiveGroupSwap,
+    LiveGroupReplace {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guard: Option<ReplacementGuard>,
+        group_id: u64,
+        target_id: WindowId,
+        window_id: WindowId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pre_drag: Option<PreDragSnapshot>,
+    },
     LiveGroupDissolve {
         restore: bool,
     },

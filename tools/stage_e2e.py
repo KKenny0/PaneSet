@@ -19,7 +19,11 @@ import win32gui as gui
 import win32pipe
 import win32process
 
-BIN = Path(__file__).resolve().parents[1] / "target" / "release"
+BIN = Path(
+    os.environ.get(
+        "PANESET_TEST_BIN", Path(__file__).resolve().parents[1] / "target" / "release"
+    )
+).resolve()
 USER = ctypes.WinDLL("user32", use_last_error=True)
 USER.CreateDesktopW.restype = ctypes.c_void_p
 USER.GetThreadDesktop.restype = ctypes.c_void_p
@@ -215,12 +219,13 @@ def native_session(name, windows):
             return json.loads(output)["payload"]["Ok"]["data"]
 
         try:
-            wait(
-                lambda: (
-                    find("PaneSetAppHostWindow") and find("PaneSetOverviewHudWindow")
-                )
-            )
-            host = find("PaneSetAppHostWindow")
+
+            def app_host():
+                return find("PaneSetPanelsPreviewHost") or find("PaneSetAppHostWindow")
+
+            wait(lambda: app_host() and find("PaneSetOverviewHudWindow"))
+            host = app_host()
+            panels = gui.GetClassName(host) == "PaneSetPanelsPreviewHost"
             hud = find("PaneSetOverviewHudWindow")
             scale = USER.GetDpiForWindow(hud) / 96
 
@@ -393,6 +398,22 @@ def native_session(name, windows):
                 wait(lambda: pixel() == 0x20E020)
                 panel = find("PaneSetStageOutput")
                 assert panel not in status()["allowed"] + status()["hidden"]
+                if panels:
+                    click(256, 30)
+                    wait(lambda: pixel() == 0)
+                    gui.SendMessage(source, wc.WM_APP + 2, 0xE04020, 0)
+                    wait(lambda: client_pixel(source, 480, 270) == 0xE04020)
+                    start = time.monotonic()
+                    while time.monotonic() - start < 0.55:
+                        assert find("PaneSetStageOutput") == panel
+                        assert pixel() == pixel(10, 10) == pixel(948, 528) == 0
+                        time.sleep(0.02)
+                    assert status()["allowed"] == [source]
+                    click(256, 30)
+                    wait(lambda: pixel() == 0xE04020)
+                    gui.SendMessage(source, wc.WM_APP + 2, 0x20E020, 0)
+                    wait(lambda: pixel() == 0x20E020)
+                    print("paused output black, fresh content on resume", flush=True)
                 record_window(
                     name,
                     source,

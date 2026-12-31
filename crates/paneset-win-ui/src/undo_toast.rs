@@ -27,8 +27,15 @@ use crate::theme::{BackdropKind, Palette, ThemeMode};
 pub const UNDO_TOAST_CLASS: windows::core::PCWSTR = w!("PaneSetUndoToastWindow");
 pub const WM_APP_TOAST_UNDO: u32 = 0x8000 + 0x46;
 
+#[cfg(feature = "panels-preview")]
+mod panels;
+#[cfg(feature = "panels-preview")]
+use panels::paint_toast;
+#[cfg(not(feature = "panels-preview"))]
 const TOAST_W_DIP: f32 = 448.0;
+#[cfg(not(feature = "panels-preview"))]
 const TOAST_H_DIP: f32 = 52.0;
+#[cfg(not(feature = "panels-preview"))]
 const TOAST_RADIUS_DIP: f32 = 14.0;
 const TOAST_TIMER_ID: usize = 71;
 const TOAST_DURATION: Duration = Duration::from_secs(5);
@@ -135,6 +142,15 @@ impl UndoToast {
     pub fn show(&self, work_area: Rect, dpi: u32, message: String, undo_label: String) {
         let resolved_dpi = dpi.max(96);
         let scale = DpiScale::from_dpi(resolved_dpi);
+        #[cfg(feature = "panels-preview")]
+        let (width_px, height_px) = panels::size(
+            &self.inner.borrow().graphics,
+            work_area,
+            scale,
+            &message,
+            &undo_label,
+        );
+        #[cfg(not(feature = "panels-preview"))]
         let msg_w = {
             let inner = self.inner.borrow();
             let mw = inner
@@ -153,7 +169,9 @@ impl UndoToast {
                 .clamp(78.0, 158.0);
             (mw + uw + 104.0).clamp(TOAST_W_DIP, 560.0)
         };
+        #[cfg(not(feature = "panels-preview"))]
         let width_px = scale.to_px_i32(msg_w).min(work_area.width - 24);
+        #[cfg(not(feature = "panels-preview"))]
         let height_px = scale.to_px_i32(TOAST_H_DIP);
         let x = work_area.x + (work_area.width - width_px) / 2;
         let y = work_area.y + work_area.height - height_px - scale.to_px_i32(18.0);
@@ -263,6 +281,7 @@ fn render_toast(inner: &mut ToastInner) {
     });
 }
 
+#[cfg(not(feature = "panels-preview"))]
 fn paint_toast(
     p: &mut FramePainter<'_>,
     pal: &Palette,
@@ -520,3 +539,6 @@ mod tests {
         assert!(!toast.is_visible());
     }
 }
+
+#[cfg(all(test, feature = "panels-preview"))]
+mod panel_surfaces;

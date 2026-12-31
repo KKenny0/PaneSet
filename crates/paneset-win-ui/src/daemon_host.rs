@@ -11,7 +11,11 @@ use windows::core::PCWSTR;
 
 use crate::ipc_client::{IpcClient, default_socket_path};
 
-pub const DEFAULT_SINGLE_INSTANCE_MUTEX: &str = r"Local\PaneSetAppSingleInstance";
+pub const DEFAULT_SINGLE_INSTANCE_MUTEX: &str = if cfg!(feature = "panels-preview") {
+    r"Local\PaneSetPanelsPreview"
+} else {
+    r"Local\PaneSetAppSingleInstance"
+};
 const READY_TIMEOUT: Duration = Duration::from_millis(1_000);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(2_000);
 
@@ -61,7 +65,8 @@ impl Drop for SingleInstanceGuard {
 }
 
 pub(crate) fn stage_enabled() -> bool {
-    std::env::var_os("PANESET_ENABLE_STAGE").as_deref() == Some(std::ffi::OsStr::new("1"))
+    std::env::var_os("PANESET_ENABLE_STAGE")
+        .map_or(cfg!(feature = "panels-preview"), |value| value == "1")
 }
 
 pub struct DaemonHost {

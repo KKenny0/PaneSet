@@ -1,7 +1,19 @@
-#![cfg(windows)]
+#[cfg(all(windows, feature = "panels-preview"))]
+#[path = "visual/compact.rs"]
+mod compact;
+#[cfg(all(windows, feature = "panels-preview"))]
+#[path = "visual/panel_pixels.rs"]
+mod panel_pixels;
+#[cfg(feature = "panels-preview")]
+#[path = "visual/panels.rs"]
+mod panels;
+
+#[cfg(windows)]
 #[path = "visual/keyboard.rs"]
 mod keyboard;
+#[cfg(windows)]
 use paneset_protocol::*;
+#[cfg(windows)]
 use paneset_win_ui::{
     d2d::GraphicsContext,
     hud_overview::{HudAction, OverviewHud},
@@ -13,6 +25,7 @@ use paneset_win_ui::{
     tray_popover::TrayPopover,
     undo_toast::UndoToast,
 };
+#[cfg(windows)]
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -20,15 +33,18 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows::{
     Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*},
     core::w,
 };
 
+#[cfg(windows)]
 #[link(name = "user32")]
 unsafe extern "system" {
     fn PrintWindow(hwnd: HWND, dc: HDC, flags: u32) -> i32;
 }
+#[cfg(windows)]
 fn dispatch_pending() -> Vec<f64> {
     let mut callbacks = vec![];
     unsafe {
@@ -44,6 +60,7 @@ fn dispatch_pending() -> Vec<f64> {
     }
     callbacks
 }
+#[cfg(windows)]
 fn pump(ms: u64) {
     let end = Instant::now() + Duration::from_millis(ms);
     while Instant::now() < end {
@@ -51,6 +68,7 @@ fn pump(ms: u64) {
         std::thread::sleep(Duration::from_millis(2));
     }
 }
+#[cfg(windows)]
 #[track_caller]
 fn finish_scroll(hud: &OverviewHud) {
     let start = Instant::now();
@@ -68,7 +86,7 @@ fn finish_scroll(hud: &OverviewHud) {
         }
     }
 }
-#[cfg(feature = "paper-ui")]
+#[cfg(all(windows, feature = "paper-ui", not(feature = "panels-preview")))]
 fn check_selection_pixels(name: &str, pixels: &[u8], width: i32, height: i32) {
     use paneset_win_ui::paper::tokens;
     let Some((surface, theme)) = name.rsplit_once('_') else {
@@ -93,7 +111,7 @@ fn check_selection_pixels(name: &str, pixels: &[u8], width: i32, height: i32) {
     }
 }
 
-#[cfg(feature = "paper-ui")]
+#[cfg(all(windows, feature = "paper-ui", not(feature = "panels-preview")))]
 fn check_settings_pixels(name: &str, pixels: &[u8], width: i32, height: i32) {
     use paneset_win_ui::paper::tokens;
     let Some(tab) = name
@@ -147,6 +165,7 @@ fn check_settings_pixels(name: &str, pixels: &[u8], width: i32, height: i32) {
         );
     }
 }
+#[cfg(windows)]
 fn capture(hwnd: HWND, name: &str) {
     pump(275);
     let mut r = RECT::default();
@@ -173,15 +192,21 @@ fn capture(hwnd: HWND, name: &str) {
         let mut ptr = std::ptr::null_mut();
         let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut ptr, None, 0).unwrap();
         let old = SelectObject(dc, bitmap.into());
-        let ok = if name.starts_with("hud_") {
-            for (x, y) in [(30, 30), (width - 30, height - 30), (260, 161)] {
+        let group = cfg!(feature = "panels-preview") && name.starts_with("group_");
+        let ok = if name.starts_with("hud_") || group {
+            let probes = if group {
+                [width / 4, width * 161 / 252, width * 208 / 252].map(|x| (x, height / 2))
+            } else {
+                [(30, 30), (width - 30, height - 30), (260, 161)]
+            };
+            for (x, y) in probes {
                 let hit = WindowFromPoint(POINT {
                     x: r.left + x,
                     y: r.top + y,
                 });
                 assert!(
                     hit == hwnd || GetWindow(hit, GW_OWNER).ok() == Some(hwnd),
-                    "HUD occluded at {x},{y}"
+                    "{name} occluded at {x},{y}"
                 );
             }
             let screen = GetDC(None);
@@ -209,11 +234,12 @@ fn capture(hwnd: HWND, name: &str) {
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
         assert_ne!(ok, 0);
-        #[cfg(feature = "paper-ui")]
+        #[cfg(all(feature = "paper-ui", not(feature = "panels-preview")))]
         {
             check_settings_pixels(name, &pixels, width, height);
             check_selection_pixels(name, &pixels, width, height);
         }
+        #[cfg(not(feature = "panels-preview"))]
         if name.starts_with("hud_") {
             for x in [268, 550] {
                 #[cfg(feature = "paper-ui")]
@@ -260,14 +286,22 @@ fn capture(hwnd: HWND, name: &str) {
         assert!(pixels.iter().any(|v| *v > 0));
         std::fs::write(
             std::path::PathBuf::from(folder).join(format!("{name}_{width}x{height}.bgra")),
-            pixels,
+            &pixels,
         )
         .unwrap();
+        #[cfg(feature = "panels-preview")]
+        if name.starts_with("hud_compact_") {
+            compact::pixels(name, &pixels, width, height);
+        } else {
+            panel_pixels::record(name, &pixels, width, height);
+        }
     }
 }
 
+#[cfg(windows)]
 struct SampleTimer(std::os::windows::io::OwnedHandle);
 
+#[cfg(windows)]
 impl SampleTimer {
     fn new() -> Self {
         use std::os::windows::io::FromRawHandle;
@@ -302,14 +336,16 @@ impl SampleTimer {
     }
 }
 
+#[cfg(windows)]
 type PresentSample = (usize, u128, Option<u32>, Option<(u32, u32)>);
 
+#[cfg(windows)]
 struct PresentTrace {
     start: Instant,
     samples: Vec<PresentSample>,
 }
 
-#[cfg(feature = "dwm-profile")]
+#[cfg(all(windows, feature = "dwm-profile"))]
 fn check_thumbnail_transitions(destination: HWND, source: WindowId) {
     use paneset_win_ui::{
         layout_box::PxRect,
@@ -358,11 +394,12 @@ fn check_thumbnail_transitions(destination: HWND, source: WindowId) {
     renderer.shutdown();
 }
 
+#[cfg(windows)]
 fn timing_dir() -> Option<std::ffi::OsString> {
     std::env::var_os("PANESET_TIMING_DIR").or_else(|| std::env::var_os("PANESET_CAPTURE_DIR"))
 }
 
-#[cfg(feature = "dwm-profile")]
+#[cfg(all(windows, feature = "dwm-profile"))]
 fn save_timings(theme: &str, timings: &[paneset_win_ui::thumbnails::ThumbnailTiming]) {
     use std::fmt::Write;
     let mut csv = String::from("i,queue_us,delivery_us,end_draw_us,present_us,deferred");
@@ -427,6 +464,7 @@ fn save_timings(theme: &str, timings: &[paneset_win_ui::thumbnails::ThumbnailTim
     }
 }
 
+#[cfg(windows)]
 impl PresentTrace {
     fn new() -> Self {
         Self {
@@ -483,6 +521,7 @@ impl PresentTrace {
     }
 }
 
+#[cfg(windows)]
 fn report_presents(label: &str, baseline: Option<u32>, samples: &[Option<(u32, u32)>]) {
     let mut previous: Option<(u32, u32)> = None;
     let mut stale = 0;
@@ -521,6 +560,7 @@ fn report_presents(label: &str, baseline: Option<u32>, samples: &[Option<(u32, u
     );
 }
 
+#[cfg(windows)]
 fn click(hwnd: HWND, x: isize, y: isize) {
     unsafe {
         SendMessageW(
@@ -532,6 +572,7 @@ fn click(hwnd: HWND, x: isize, y: isize) {
     }
 }
 
+#[cfg(windows)]
 #[test]
 #[ignore = "需要独立 Windows 桌面"]
 fn windows_review() {
@@ -620,6 +661,18 @@ fn windows_review() {
         scale_factor: 1.,
         is_primary: true,
     };
+    #[cfg(feature = "panels-preview")]
+    let (short_hud, tall_hud, badge) = (
+        Rect::new(313, 265, 1294, 590),
+        Rect::new(313, 160, 1294, 800),
+        (292, 103),
+    );
+    #[cfg(not(feature = "panels-preview"))]
+    let (short_hud, tall_hud, badge) = (
+        Rect::new(340, 160, 1240, 800),
+        Rect::new(340, 160, 1240, 800),
+        (268, 162),
+    );
     for (theme, suffix) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
         let actions = Rc::new(RefCell::new(VecDeque::new()));
         let hud = OverviewHud::create(host, graphics.clone(), actions.clone(), theme).unwrap();
@@ -645,10 +698,10 @@ fn windows_review() {
                 w!("STATIC"),
                 None,
                 WS_POPUP | WS_VISIBLE,
-                340,
-                160,
-                1240,
-                800,
+                short_hud.x,
+                short_hud.y,
+                short_hud.width,
+                short_hud.height,
                 None,
                 None,
                 None,
@@ -669,7 +722,10 @@ fn windows_review() {
         );
         assert_eq!(hud.active_thumbnail_count(), 6);
         unsafe {
-            let mut pt = POINT { x: 268, y: 162 };
+            let mut pt = POINT {
+                x: badge.0,
+                y: badge.1,
+            };
             assert!(ClientToScreen(hud.hwnd(), &mut pt).as_bool());
             assert_eq!(WindowFromPoint(pt), hud.hwnd());
             SetWindowPos(
@@ -719,10 +775,20 @@ fn windows_review() {
             }
             SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, None, None);
         }
-        click(hud.hwnd(), 268, 162);
+        click(hud.hwnd(), badge.0 as isize, badge.1 as isize);
         pump(165);
-        click(hud.hwnd(), 268, 162);
+        click(hud.hwnd(), badge.0 as isize, badge.1 as isize);
         capture(hud.hwnd(), &format!("hud_reordered_{suffix}"));
+        #[cfg(feature = "panels-preview")]
+        {
+            click(hud.hwnd(), 1137, 297);
+            click(hud.hwnd(), 1224, 360);
+            capture(hud.hwnd(), &format!("hud_linked_{suffix}"));
+            assert!(matches!(
+                actions.borrow_mut().pop_front(),
+                Some(HudAction::SetDefaultLiveGroup(true))
+            ));
+        }
         unsafe {
             DestroyWindow(backing).unwrap();
             SendMessageW(hud.hwnd(), WM_KEYDOWN, Some(WPARAM(13)), None);
@@ -730,6 +796,16 @@ fn windows_review() {
         assert!(
             matches!(actions.borrow().back(),Some(HudAction::CommitArrange{window_ids,..}) if window_ids==&[windows[1].identity.id,windows[0].identity.id])
         );
+        #[cfg(feature = "panels-preview")]
+        assert!(matches!(
+            actions.borrow().back(),
+            Some(HudAction::CommitArrange {
+                kind: ArrangementKind::MainAndOthers,
+                create_live_group: true,
+                gap: Some(12),
+                ..
+            })
+        ));
         assert!(!hud.is_visible());
         let mut state = Surface1State::new(
             vec![display.clone()],
@@ -773,6 +849,8 @@ fn windows_review() {
         let mut timings = Vec::with_capacity(300);
         let dynamic = std::env::var_os("PANESET_DYNAMIC_SOURCES").is_some();
         let mut last = Instant::now();
+        #[cfg(feature = "panels-preview")]
+        let mut expected_scroll = 0_f32;
         for i in 0..300 {
             if dynamic {
                 let text = windows::core::HSTRING::from(format!("PaneSet {i}"));
@@ -797,6 +875,13 @@ fn windows_review() {
             assert!(unsafe { UpdateWindow(hud.hwnd()) }.as_bool());
             finish_scroll(&hud);
             assert!(hud.is_visible() && hud.active_thumbnail_count() > 0);
+            #[cfg(feature = "panels-preview")]
+            {
+                expected_scroll =
+                    (expected_scroll + if sign < 0 { 56. } else { -56. }).clamp(0., 1510.);
+                assert_eq!(hud.scroll_position(), Some(expected_scroll), "frame {i}");
+            }
+            #[cfg(not(feature = "panels-preview"))]
             assert_eq!(
                 hud.scroll_position(),
                 Some((30 - ((i as i32 % 60 + 1) - 30).abs()) as f32 * 56.)
@@ -1005,10 +1090,10 @@ fn windows_review() {
                 w!("STATIC"),
                 None,
                 WS_POPUP | WS_VISIBLE,
-                340,
-                160,
-                1240,
-                800,
+                tall_hud.x,
+                tall_hud.y,
+                tall_hud.width,
+                tall_hud.height,
                 None,
                 None,
                 None,
@@ -1061,6 +1146,9 @@ fn windows_review() {
             capture(hud.hwnd(), &format!("{situation}_{suffix}"));
             assert_eq!(hud.active_thumbnail_count(), 0, "{situation}");
             if situation != "empty" {
+                #[cfg(feature = "panels-preview")]
+                click(hud.hwnd(), 468, 358);
+                #[cfg(not(feature = "panels-preview"))]
                 click(hud.hwnd(), 440, 499);
                 pump(240);
                 finish_scroll(&hud);
@@ -1071,6 +1159,36 @@ fn windows_review() {
         }
         actions.borrow_mut().clear();
         keyboard::check(&hud, &windows, &display, &actions);
+        #[cfg(feature = "panels-preview")]
+        {
+            compact::check(&hud, &windows, &display, &actions, suffix);
+            let mut stage = Surface1State::new(
+                vec![display.clone()],
+                windows[..6].to_vec(),
+                Some(windows[0].identity.id),
+                None,
+                vec![],
+                ArrangementKind::Automatic,
+            );
+            stage.toggle_candidate(1);
+            stage.stage = Some(StageStatus {
+                phase: StagePhase::Idle,
+                sources: vec![],
+                allowed: vec![],
+                hidden: vec![],
+                blocked: vec![],
+            });
+            hud.show(stage, Instant::now());
+            finish_scroll(&hud);
+            capture(hud.hwnd(), &format!("hud_stage_{suffix}"));
+            click(hud.hwnd(), 1200, 606);
+            assert!(
+                matches!(actions.borrow_mut().pop_front(), Some(HudAction::Stage(Command::StageEnter{allow}))
+                if allow==[windows[0].identity.id,windows[1].identity.id])
+            );
+            assert!(actions.borrow().is_empty());
+            hud.hide();
+        }
         let settings =
             SettingsWindow::create(host, graphics.clone(), theme, AppSettings::default()).unwrap();
         settings.show(AppSettings::default(), vec![], None);
@@ -1079,6 +1197,16 @@ fn windows_review() {
             capture(settings.hwnd(), &format!("settings{i}_{suffix}"));
         }
         click(settings.hwnd(), 90, 189);
+        #[cfg(feature = "panels-preview")]
+        assert_eq!(
+            settings.current_settings().drag_modifier.label(),
+            "Ctrl+Shift"
+        );
+        #[cfg(feature = "panels-preview")]
+        {
+            click(settings.hwnd(), 630, 378);
+            assert_eq!(settings.current_settings().drag_modifier.label(), "Shift");
+        }
         click(settings.hwnd(), 630, 378);
         click(settings.hwnd(), 690, 378);
         click(settings.hwnd(), 750, 378);
@@ -1087,6 +1215,21 @@ fn windows_review() {
             "Ctrl+Alt"
         );
         capture(settings.hwnd(), &format!("modifier_{suffix}"));
+        #[cfg(feature = "panels-preview")]
+        {
+            click(settings.hwnd(), 90, 143);
+            capture(settings.hwnd(), &format!("key_modifier_{suffix}"));
+            click(settings.hwnd(), 704, 140);
+            capture(settings.hwnd(), &format!("key_record_{suffix}"));
+            unsafe {
+                SendMessageW(settings.hwnd(), WM_KEYDOWN, Some(WPARAM(27)), None);
+            }
+            assert!(settings.is_visible());
+            assert_eq!(
+                settings.current_settings().hotkeys,
+                AppSettings::default().hotkeys
+            );
+        }
         click(settings.hwnd(), 90, 281);
         if paneset_win_ui::d2d::resolve_backdrop()
             != paneset_win_ui::theme::BackdropKind::SolidFallback
@@ -1132,6 +1275,12 @@ fn windows_review() {
         }
         click(settings.hwnd(), 90, 189);
         click(settings.hwnd(), 750, 620);
+        #[cfg(feature = "panels-preview")]
+        assert_eq!(
+            settings.current_settings().drag_modifier.label(),
+            "Ctrl+Shift"
+        );
+        #[cfg(not(feature = "panels-preview"))]
         assert_eq!(settings.current_settings().drag_modifier.label(), "Shift");
         for y in [95, 143, 281, 189, 235] {
             click(settings.hwnd(), 90, y);
@@ -1173,6 +1322,8 @@ fn windows_review() {
             assert!(large.bottom >= normal.bottom && large.right == normal.right);
         }
         tray.hide();
+        #[cfg(feature = "panels-preview")]
+        panel_pixels::manual_selection(&tray, suffix);
         let snapshots = (1..=4)
             .map(|id| SnapshotSummary {
                 id,
@@ -1190,10 +1341,14 @@ fn windows_review() {
             Some(POINT { x: 1000, y: 100 }),
         );
         capture(tray.hwnd(), &format!("history_{suffix}"));
+        #[cfg(feature = "panels-preview")]
+        panel_pixels::restore_last(&tray, 4);
         tray.hide();
         let toast = UndoToast::create(host, graphics.clone(), theme).unwrap();
         toast.show(bounds, 96, "已排布 2 个窗口".into(), "Ctrl+Alt+Z".into());
         capture(toast.hwnd(), &format!("toast_{suffix}"));
+        #[cfg(feature = "panels-preview")]
+        panel_pixels::check_toast(&toast, true);
         toast.hide();
         #[cfg(feature = "paper-ui")]
         {
@@ -1202,8 +1357,16 @@ fn windows_review() {
             capture(toast.hwnd(), &format!("toast_long_{suffix}"));
             toast.hide();
         }
+        #[cfg(feature = "panels-preview")]
+        {
+            toast.show(bounds, 96, "已恢复上次排布".into(), String::new());
+            capture(toast.hwnd(), &format!("restored_{suffix}"));
+            panel_pixels::check_toast(&toast, false);
+            toast.hide();
+        }
+        let group_actions = Rc::new(RefCell::new(VecDeque::new()));
         let chrome =
-            LiveGroupChrome::create(host, graphics.clone(), Default::default(), theme).unwrap();
+            LiveGroupChrome::create(host, graphics.clone(), group_actions.clone(), theme).unwrap();
         chrome.sync(Some(LiveGroupInfo {
             id: 1,
             display_id: DisplayId(1),
@@ -1223,7 +1386,11 @@ fn windows_review() {
         let bar = chrome.owned_hwnds()[4];
         unsafe {
             use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
-            SendMessageW(bar, WM_LBUTTONDOWN, None, Some(LPARAM(10 | (10 << 16))));
+            #[cfg(feature = "panels-preview")]
+            let grip = panel_pixels::check_group_hits(bar, &group_actions);
+            #[cfg(not(feature = "panels-preview"))]
+            let grip = LPARAM(10 | (10 << 16));
+            SendMessageW(bar, WM_LBUTTONDOWN, None, Some(grip));
             assert_eq!(GetCapture(), bar);
             SendMessageW(bar, WM_MOUSEMOVE, None, Some(LPARAM(20 | (20 << 16))));
             click(bar, 20, 20);
@@ -1247,6 +1414,9 @@ fn windows_review() {
             active_template,
             hit_zone: Some(0),
             source_title: "项目资料".into(),
+            #[cfg(feature = "panels-preview")]
+            modifier_label: settings.current_settings().drag_modifier.label().into(),
+            #[cfg(not(feature = "panels-preview"))]
             modifier_label: "Shift".into(),
             view: DragZoneView {
                 work_area,
@@ -1293,4 +1463,6 @@ fn windows_review() {
             let _ = DeleteObject(bmp.into());
         }
     }
+    #[cfg(feature = "panels-preview")]
+    panel_pixels::finish();
 }

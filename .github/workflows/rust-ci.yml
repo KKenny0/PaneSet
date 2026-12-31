@@ -38,6 +38,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python tools/design_system.py
           python tools/design_system_guard_e2e.py
+          python designs/paneset-panels/Studio/build.py --check
           npm exec --yes --package=typescript@5.8.3 -- tsc --strict --noEmit --lib "es2022,dom" designs/paneset-system/project/components/index.d.ts
           rustc --edition=2024 --crate-name paneset_theme --crate-type lib designs/paneset-system/project/native/tokens.rs -D warnings --emit=metadata
 
@@ -47,6 +48,7 @@ jobs:
           python -m pip install --disable-pip-version-check playwright==1.60.0 pywin32==311 psutil==7.2.2
           python tools/design_system_e2e.py --channel msedge
           python tools/design_system_e2e.py --channel chrome
+          python designs/paneset-panels/Studio/flows.py
 
       - name: Check the optional Windows theme and preview
         run: |
@@ -55,6 +57,8 @@ jobs:
           cargo test --locked -p paneset-win-ui --features paper-ui -- --test-threads=1
           cargo clippy --locked -p paneset-win-ui --features paper-preview --all-targets -- -D warnings
           cargo test --locked -p paneset-win-ui --features paper-preview -- --test-threads=1
+          cargo clippy --locked --workspace --features paneset-win-ui/panels-preview --all-targets -- -D warnings
+          cargo test --locked --workspace --features paneset-win-ui/panels-preview -- --test-threads=1
 
       - name: Exercise the unpacked Windows preview on an isolated desktop
         run: |
@@ -64,6 +68,13 @@ jobs:
           $preview = Join-Path (Split-Path $package) 'check\PaneSet-Paper-Windows'
           python tools/paper_preview_e2e.py "$preview"
           python tools/keyboard_e2e.py (Join-Path $preview 'bin')
+          $package = ./tools/package-panels.ps1 -Check -TargetDirectory target | Select-Object -Last 1
+          $panels = Join-Path (Split-Path $package) 'check\PaneSet-Windows'
+          $bin = Join-Path $panels 'bin'
+          python tools/panels_startup_e2e.py "$panels"
+          python tools/panels_replace_e2e.py "$bin"
+          python tools/panels_host_e2e.py "$bin"
+          python tools/keyboard_e2e.py "$bin" --panels
 
   build-and-test:
     name: ${{ matrix.os }}
@@ -84,7 +95,9 @@ jobs:
 
       - name: Type-check macOS theme tokens
         if: runner.os == 'macOS'
-        run: swiftc -typecheck designs/paneset-system/project/native/PaneSetTokens.swift
+        run: |
+          swiftc -typecheck designs/paneset-system/project/native/PaneSetTokens.swift
+          swiftc -typecheck designs/paneset-panels/Native/PaneSetTokens.swift designs/paneset-panels/Native/PaneSetJoint.swift
 
       - name: Check formatting
         run: cargo fmt --all -- --check

@@ -6,14 +6,16 @@ pub mod windows {
     include!("../../../designs/paneset-system/project/native/windows.rs");
 }
 
+#[cfg(all(windows, not(feature = "panels-preview")))]
+use crate::theme::{Rgba, ThemeMode};
 #[cfg(windows)]
 use crate::{
     d2d::{FramePainter, TextAlign, TextStyle},
     layout_box::DipRect,
-    theme::{Palette, Rgba, ThemeMode},
+    theme::Palette,
 };
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "panels-preview")))]
 pub(crate) fn selected(
     p: &FramePainter<'_>,
     rect: DipRect,
@@ -33,12 +35,12 @@ pub(crate) fn selected(
     );
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "panels-preview")))]
 pub(crate) fn position(value: usize, mode: ThemeMode, colors: [tokens::ThemePair; 2]) -> Rgba {
     windows::rgba(colors[value.saturating_sub(1) % 2], mode)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "panels-preview")))]
 pub(crate) fn badge(p: &FramePainter<'_>, rect: DipRect, number: usize, mode: ThemeMode) {
     let radius = tokens::RADIUS_SMALL;
     let color = position(number, mode, [tokens::BADGE_A, tokens::BADGE_B]);
@@ -60,7 +62,7 @@ pub(crate) fn badge(p: &FramePainter<'_>, rect: DipRect, number: usize, mode: Th
     );
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "panels-preview")))]
 pub(crate) fn preview(
     p: &mut FramePainter<'_>,
     slot: DipRect,
@@ -132,7 +134,7 @@ pub(crate) fn preview(
     p.pop_clip();
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "panels-preview")))]
 pub(crate) fn theme_sample(p: &FramePainter<'_>, r: DipRect, index: usize, pal: &Palette) {
     let layer = |mode| {
         let paint = |color| windows::rgba(color, mode);
@@ -195,7 +197,7 @@ pub(crate) fn theme_sample(p: &FramePainter<'_>, r: DipRect, index: usize, pal: 
     p.stroke_rounded_rect(r, tokens::RADIUS_CONTROL, p.one_px(), pal.divider);
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "panels-preview")))]
 pub(crate) fn setting_lines(rect: DipRect) -> (DipRect, DipRect) {
     let height = tokens::TEXT_BODY.2 + tokens::SETTING_LINE_GAP + tokens::TEXT_CAPTION.2;
     if rect.h < height {
@@ -319,7 +321,7 @@ pub(crate) fn empty(
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(feature = "panels-preview")))]
 pub(crate) fn stage_message(
     p: &FramePainter<'_>,
     pal: &Palette,
@@ -465,6 +467,7 @@ impl<'a> ShortcutHint<'a> {
         }
     }
 
+    #[cfg(not(feature = "panels-preview"))]
     pub(crate) fn align_right(&self, row: DipRect) -> DipRect {
         DipRect::new(
             row.right() - self.width,

@@ -167,7 +167,33 @@ enum Sub {
         #[command(subcommand)]
         action: LiveGroupSub,
     },
+    #[command(about = "将新窗口换入活组的指定位置")]
+    LiveGroupReplace(ReplaceArgs),
     Shutdown,
+}
+
+#[derive(Debug, clap::Args)]
+struct ReplaceArgs {
+    #[arg(long, alias = "group")]
+    group_id: u64,
+    #[arg(long, alias = "target")]
+    target_id: u64,
+    #[arg(long, alias = "window")]
+    window_id: u64,
+    #[arg(long, value_parser = |s: &str| serde_json::from_str::<paneset_protocol::PreDragSnapshot>(s))]
+    pre_drag: Option<paneset_protocol::PreDragSnapshot>,
+}
+
+impl From<ReplaceArgs> for Command {
+    fn from(args: ReplaceArgs) -> Self {
+        Self::LiveGroupReplace {
+            guard: None,
+            group_id: args.group_id,
+            target_id: WindowId(args.target_id),
+            window_id: WindowId(args.window_id),
+            pre_drag: args.pre_drag,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -193,6 +219,7 @@ enum LiveGroupSub {
         commit: bool,
     },
     Swap,
+    Replace(ReplaceArgs),
     Dissolve {
         #[arg(long)]
         no_restore: bool,
@@ -405,6 +432,7 @@ fn main() {
         },
         Sub::Undo { steps } => Command::Undo { steps },
         Sub::Snapshots => Command::ListSnapshots,
+        Sub::LiveGroupReplace(args) => args.into(),
         Sub::LiveGroup { action } => match action {
             LiveGroupSub::Create {
                 windows,
@@ -428,6 +456,7 @@ fn main() {
                 commit,
             },
             LiveGroupSub::Swap => Command::LiveGroupSwap,
+            LiveGroupSub::Replace(args) => args.into(),
             LiveGroupSub::Dissolve { no_restore } => Command::LiveGroupDissolve {
                 restore: !no_restore,
             },

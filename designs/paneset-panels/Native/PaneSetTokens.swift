@@ -248,6 +248,7 @@ public enum PaneSetTokens {
 
     public enum Radius {
         public static let radiusNone: Double = 0.0
+        public static let radiusSymbol: Double = 2.0
         public static let radiusKey: Double = 5.0
         public static let radiusControl: Double = 8.0
         public static let radiusTile: Double = 10.0

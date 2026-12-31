@@ -22,7 +22,18 @@ fn logo_pixels(size: i32) -> &'static [u8] {
 
 pub fn logo(size: i32) -> Option<HICON> {
     #[cfg(precompiled_logo)]
-    return icon_from_pixels(size, logo_pixels(size));
+    {
+        let mut straight = logo_pixels(size).to_vec();
+        for pixel in straight.as_chunks_mut::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            if (1..255).contains(&alpha) {
+                for c in &mut pixel[..3] {
+                    *c = (u16::from(*c) * 255).div_ceil(alpha).min(255) as u8;
+                }
+            }
+        }
+        icon_from_pixels(size, &straight)
+    }
     #[cfg(not(precompiled_logo))]
     crate::icon_pixels::logo(size)
 }

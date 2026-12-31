@@ -226,7 +226,16 @@ fn legacy_screen_selection_keeps_its_own_action_and_never_moves_the_recent_pair(
 fn unbound_native_disabled_legacy_and_implicit_legacy_are_distinct() {
     let slot = HotkeySlot::from_id(5).unwrap();
     let defaults = AppSettings::default();
-    assert!(!defaults.hotkeys.binding(slot).enabled);
+    if cfg!(feature = "panels-preview") {
+        assert_eq!(
+            defaults.hotkeys.binding(slot).display_label(),
+            "Ctrl+Shift+2"
+        );
+        assert_eq!(defaults.hotkeys.screen_all.display_label(), "Ctrl+Shift+1");
+        assert_eq!(defaults.drag_modifier.label(), "Ctrl+Shift");
+    } else {
+        assert!(!defaults.hotkeys.binding(slot).enabled);
+    }
     assert_eq!(defaults.hotkeys.mru2.display_label(), "Ctrl+Alt+2");
     let implicit = SettingsFile::new(json!({"version":1,"shortcuts":{}})).load();
     assert_eq!(implicit.hotkeys.binding(slot).display_label(), "Ctrl+Alt+2");

@@ -12,6 +12,9 @@ use crate::layout::{DEFAULT_GAP, LayoutError, arrange, validate_min_size, zones}
 use crate::live_group::{CoActivateDecision, LiveGroup};
 use crate::snapshots::SnapshotStack;
 
+mod replacement;
+pub use replacement::PlannedReplacement;
+
 #[derive(Debug, Error)]
 pub enum EngineError {
     #[error("{0}")]
@@ -56,6 +59,7 @@ pub struct PlannedUndo {
     pub entry: SnapshotEntry,
     pub ops: Vec<WindowOp>,
     pub skipped: Vec<WindowOutcome>,
+    pub replacement: Option<Box<PlannedReplacement>>,
 }
 
 /// Pure coordinator combining `WindowIndex`, `SnapshotStack`, `LayoutEngine`, and `LiveGroup`.
@@ -230,13 +234,7 @@ impl PaneSetEngine {
             EngineError::Validation(format!("分区索引 {zone_index} 超出模板范围。"))
         })?;
 
-        let mut snap = snapshot_of(win);
-        if let Some(orig) = pre_drag {
-            snap.bounds = orig.bounds;
-            snap.normal_bounds = orig.normal_bounds;
-            snap.display_id = orig.display_id;
-            snap.maximized = orig.maximized;
-        }
+        let snap = before_drag(win, pre_drag);
         let op = WindowOp {
             window_id: win.identity.id,
             pid: win.identity.pid,
@@ -515,23 +513,26 @@ impl PaneSetEngine {
         &mut self,
         restore: bool,
     ) -> Result<Option<PlannedUndo>, EngineError> {
+        if restore
+            && let Some(id) = self.live_group.as_ref().and_then(|g| g.origin_snapshot_id)
+            && self.snapshots.needs_group_readback(id)
+        {
+            let entry = self
+                .snapshots
+                .group_origin(id)
+                .map_err(|e| EngineError::Validation(e.to_string()))?;
+            return Ok(Some(self.build_planned_undo(entry)));
+        }
         let Some(group) = self.live_group.take() else {
             return Err(EngineError::Validation("当前没有活跃的活组。".into()));
         };
-        if !restore {
-            return Ok(None);
-        }
-        let Some(snap_id) = group.origin_snapshot_id else {
+        let Some(id) = group.origin_snapshot_id.filter(|_| restore) else {
             return Ok(None);
         };
-        let Some(entry) = self
-            .snapshots
-            .take_by_id(snap_id)
-            .map_err(|e| EngineError::Validation(e.to_string()))?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(self.build_planned_undo(entry)))
+        self.snapshots
+            .take_by_id(id)
+            .map(|entry| entry.map(|entry| self.build_planned_undo(entry)))
+            .map_err(|e| EngineError::Validation(e.to_string()))
     }
 
     pub fn set_live_group_sync_scroll(
@@ -604,6 +605,16 @@ impl PaneSetEngine {
     }
 
     pub fn plan_undo(&mut self) -> Result<PlannedUndo, EngineError> {
+        if let Some(entry) = self.snapshots.peek()
+            && entry.replacement_of.is_some()
+            && let Some(group) = self.live_group.as_ref()
+            && group.origin_snapshot_id == entry.replacement_of
+        {
+            return self.plan_replace_undo(group, entry);
+        }
+        if let Some(entry) = self.snapshots.peek().filter(|e| e.requires_readback()) {
+            return Ok(self.build_planned_undo(entry.clone()));
+        }
         let entry = self
             .snapshots
             .pop()
@@ -629,24 +640,21 @@ impl PaneSetEngine {
                 continue;
             }
             let live = self.index.window(snap.identity.id).expect("verified alive");
-            ops.push(WindowOp {
-                window_id: snap.identity.id,
-                pid: snap.identity.pid,
-                target_bounds: snap.bounds,
-                current_bounds: live.bounds,
-                normal_bounds: snap.normal_bounds,
-                source_display: live.display_id,
-                target_display: snap.display_id,
-                unmaximize: live.maximized
-                    && (!snap.maximized || live.display_id != snap.display_id),
-                restore_maximized: snap.maximized,
-                raise: false,
-            });
+            if entry.requires_readback()
+                && (live.elevated
+                    || live.hidden_by_paneset
+                    || live.minimized
+                    || !replacement::valid_snapshot(&self.index, snap))
+            {
+                continue;
+            }
+            ops.push(restore_op(live, snap));
         }
         PlannedUndo {
             entry,
             ops,
             skipped,
+            replacement: None,
         }
     }
 
@@ -655,6 +663,10 @@ impl PaneSetEngine {
         planned: PlannedUndo,
         results: &[WindowOpResult],
     ) -> OperationReport {
+        if let Some(replacement) = planned.replacement {
+            return self.commit_live_group_replace(&replacement, results);
+        }
+        let checked = planned.entry.requires_readback();
         let mut outcomes = planned.skipped;
         let mut remaining = Vec::new();
 
@@ -662,22 +674,32 @@ impl PaneSetEngine {
             if outcomes.iter().any(|o| o.window_id == snap.identity.id) {
                 continue;
             }
-            match results.iter().find(|r| r.window_id == snap.identity.id) {
-                Some(r) if r.success => outcomes.push(WindowOutcome {
-                    window_id: snap.identity.id,
-                    title: snap.title.clone(),
-                    success: true,
-                    message: "已恢复".into(),
-                }),
+            let result = results.iter().find(|r| r.window_id == snap.identity.id);
+            let verified = !checked
+                || planned
+                    .ops
+                    .iter()
+                    .any(|op| op.verified(&self.index, &snap.identity));
+            match result {
+                Some(r) if r.success && verified && (!checked || !r.elevated) => {
+                    outcomes.push(WindowOutcome {
+                        window_id: snap.identity.id,
+                        title: snap.title.clone(),
+                        success: true,
+                        message: "已恢复".into(),
+                    })
+                }
                 Some(r) => {
-                    if self.index.identity_matches(&snap.identity) {
+                    if checked || self.index.identity_matches(&snap.identity) {
                         remaining.push(snap.clone());
                     }
                     outcomes.push(WindowOutcome {
                         window_id: snap.identity.id,
                         title: snap.title.clone(),
                         success: false,
-                        message: if r.elevated {
+                        message: if r.success && !verified {
+                            "实际位置与快照不符，记录已保留。".into()
+                        } else if r.elevated {
                             "该窗口以管理员权限运行，PaneSet 无法恢复它，已跳过。".into()
                         } else {
                             r.message.clone()
@@ -685,7 +707,7 @@ impl PaneSetEngine {
                     });
                 }
                 None => {
-                    if self.index.identity_matches(&snap.identity) {
+                    if checked || self.index.identity_matches(&snap.identity) {
                         remaining.push(snap.clone());
                     }
                     outcomes.push(WindowOutcome {
@@ -698,8 +720,28 @@ impl PaneSetEngine {
             }
         }
 
-        if !remaining.is_empty() {
+        if checked {
+            let dissolving = self.live_group.as_ref().and_then(|g| g.origin_snapshot_id)
+                == Some(planned.entry.id);
+            let saved = self.snapshots.finish_restore(planned.entry, remaining);
+            if dissolving {
+                self.live_group = None;
+            }
+            if let Err(error) = saved {
+                let notice = format!("恢复记录未能更新，已保留原快照。{error}");
+                for outcome in &mut outcomes {
+                    outcome.success = false;
+                    outcome.message = notice.clone();
+                }
+                return OperationReport {
+                    outcomes,
+                    snapshot_id: None,
+                    notice,
+                };
+            }
+        } else if !remaining.is_empty() {
             let mut retry_entry = planned.entry;
+            retry_entry.replacement_of = None;
             retry_entry.windows = remaining;
             let _ = self.snapshots.push_existing(retry_entry);
         }
@@ -759,6 +801,32 @@ impl PaneSetEngine {
             snapshots,
         })
     }
+}
+
+fn restore_op(live: &WindowInfo, snap: &WindowStateSnapshot) -> WindowOp {
+    WindowOp {
+        window_id: snap.identity.id,
+        pid: snap.identity.pid,
+        target_bounds: snap.bounds,
+        current_bounds: live.bounds,
+        normal_bounds: snap.normal_bounds,
+        source_display: live.display_id,
+        target_display: snap.display_id,
+        unmaximize: live.maximized && (!snap.maximized || live.display_id != snap.display_id),
+        restore_maximized: snap.maximized,
+        raise: false,
+    }
+}
+
+fn before_drag(win: &WindowInfo, pre_drag: Option<PreDragSnapshot>) -> WindowStateSnapshot {
+    let mut snap = snapshot_of(win);
+    if let Some(orig) = pre_drag {
+        snap.bounds = orig.bounds;
+        snap.normal_bounds = orig.normal_bounds;
+        snap.display_id = orig.display_id;
+        snap.maximized = orig.maximized;
+    }
+    snap
 }
 
 fn snapshot_of(win: &WindowInfo) -> WindowStateSnapshot {

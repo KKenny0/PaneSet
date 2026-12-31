@@ -13,6 +13,7 @@ name = "paper_preview"
 required-features = ["paper-ui"]
 
 [features]
+panels-preview = ["paper-preview"]
 paper-preview = ["paper-ui"]
 paper-ui = ["windows/Win32_Graphics_Imaging", "windows/Win32_System_Com"]
 dwm-profile = ["windows/Win32_System_WindowsProgramming"]
@@ -62,7 +63,7 @@ windows = { version = "0.101", features = [
 ] }
 
 [target.'cfg(windows)'.build-dependencies]
-windows = { version = "0.101", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Imaging", "Win32_System_Com"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(precompiled_logo)'] }
