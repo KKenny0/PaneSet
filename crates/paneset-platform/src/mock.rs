@@ -108,6 +108,150 @@ impl MockPlatformDriver {
             }),
         }
     }
+
+    pub fn with_six_window_desktop() -> Self {
+        let displays = vec![
+            DisplayArea {
+                id: DisplayId(1),
+                name: "显示器 1（主屏）".into(),
+                work_area: Rect::new(0, 40, 2560, 1400),
+                bounds: Rect::new(0, 0, 2560, 1440),
+                scale_factor: 2.0,
+                is_primary: true,
+            },
+            DisplayArea {
+                id: DisplayId(2),
+                name: "显示器 2".into(),
+                work_area: Rect::new(2560, 40, 1920, 1040),
+                bounds: Rect::new(2560, 0, 1920, 1080),
+                scale_factor: 1.0,
+                is_primary: false,
+            },
+        ];
+        let windows = vec![
+            WindowInfo {
+                identity: WindowIdentity {
+                    id: WindowId(101),
+                    pid: 2001,
+                    thread_id: 1,
+                    started_ticks: 20_000,
+                    class_name: "PreviewWindow".into(),
+                    generation: 0,
+                },
+                app_name: "Preview".into(),
+                title: "Architecture_Spec_v2.pdf".into(),
+                bounds: Rect::new(80, 100, 1040, 760),
+                normal_bounds: None,
+                display_id: DisplayId(1),
+                maximized: false,
+                minimized: false,
+                elevated: false,
+                hidden_by_paneset: false,
+            },
+            WindowInfo {
+                identity: WindowIdentity {
+                    id: WindowId(102),
+                    pid: 2001,
+                    thread_id: 1,
+                    started_ticks: 20_000,
+                    class_name: "PreviewWindow".into(),
+                    generation: 0,
+                },
+                app_name: "Preview".into(),
+                title: "Contract_Appendix_A.pdf".into(),
+                bounds: Rect::new(220, 160, 980, 740),
+                normal_bounds: None,
+                display_id: DisplayId(1),
+                maximized: false,
+                minimized: false,
+                elevated: false,
+                hidden_by_paneset: false,
+            },
+            WindowInfo {
+                identity: WindowIdentity {
+                    id: WindowId(103),
+                    pid: 2002,
+                    thread_id: 1,
+                    started_ticks: 20_001,
+                    class_name: "SafariWindow".into(),
+                    generation: 0,
+                },
+                app_name: "Safari".into(),
+                title: "PaneSet Release Checklist".into(),
+                bounds: Rect::new(420, 140, 1120, 820),
+                normal_bounds: None,
+                display_id: DisplayId(1),
+                maximized: false,
+                minimized: false,
+                elevated: false,
+                hidden_by_paneset: false,
+            },
+            WindowInfo {
+                identity: WindowIdentity {
+                    id: WindowId(104),
+                    pid: 2003,
+                    thread_id: 1,
+                    started_ticks: 20_002,
+                    class_name: "TerminalWindow".into(),
+                    generation: 0,
+                },
+                app_name: "Terminal".into(),
+                title: "panesetd — zsh".into(),
+                bounds: Rect::new(640, 220, 920, 660),
+                normal_bounds: None,
+                display_id: DisplayId(1),
+                maximized: false,
+                minimized: false,
+                elevated: false,
+                hidden_by_paneset: false,
+            },
+            WindowInfo {
+                identity: WindowIdentity {
+                    id: WindowId(105),
+                    pid: 2004,
+                    thread_id: 1,
+                    started_ticks: 20_003,
+                    class_name: "NotesWindow".into(),
+                    generation: 0,
+                },
+                app_name: "Notes".into(),
+                title: "Meeting Minutes 2026".into(),
+                bounds: Rect::new(2640, 120, 860, 720),
+                normal_bounds: None,
+                display_id: DisplayId(2),
+                maximized: false,
+                minimized: false,
+                elevated: false,
+                hidden_by_paneset: false,
+            },
+            WindowInfo {
+                identity: WindowIdentity {
+                    id: WindowId(106),
+                    pid: 2005,
+                    thread_id: 1,
+                    started_ticks: 20_004,
+                    class_name: "XcodeWindow".into(),
+                    generation: 0,
+                },
+                app_name: "Xcode".into(),
+                title: "PaneSetMacCore — OverviewState.swift".into(),
+                bounds: Rect::new(2860, 180, 1200, 800),
+                normal_bounds: None,
+                display_id: DisplayId(2),
+                maximized: false,
+                minimized: false,
+                elevated: false,
+                hidden_by_paneset: false,
+            },
+        ];
+        Self {
+            state: Mutex::new(MockState {
+                displays,
+                windows,
+                foreground: Some(WindowId(101)),
+            }),
+        }
+    }
 }
 
 impl PlatformDriver for MockPlatformDriver {

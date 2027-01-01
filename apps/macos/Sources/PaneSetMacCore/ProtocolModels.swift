@@ -1,0 +1,556 @@
+import Foundation
+
+public struct Rect: Codable, Equatable, Hashable, Sendable {
+    public var x: Int32
+    public var y: Int32
+    public var width: Int32
+    public var height: Int32
+
+    public init(x: Int32, y: Int32, width: Int32, height: Int32) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public var right: Int64 { Int64(x) + Int64(width) }
+    public var bottom: Int64 { Int64(y) + Int64(height) }
+
+    public func contains(_ point: Point) -> Bool {
+        guard width > 0, height > 0 else { return false }
+        let px = Int64(point.x)
+        let py = Int64(point.y)
+        return px >= Int64(x) && py >= Int64(y) && px < right && py < bottom
+    }
+}
+
+public struct Point: Codable, Equatable, Hashable, Sendable {
+    public var x: Int32
+    public var y: Int32
+
+    public init(x: Int32, y: Int32) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public typealias DisplayId = UInt64
+public typealias WindowId = UInt64
+
+public struct DisplayArea: Codable, Equatable, Sendable {
+    public var id: DisplayId
+    public var name: String
+    public var workArea: Rect
+    public var bounds: Rect
+    public var scaleFactor: Double
+    public var isPrimary: Bool
+
+    public init(
+        id: DisplayId,
+        name: String,
+        workArea: Rect,
+        bounds: Rect,
+        scaleFactor: Double,
+        isPrimary: Bool
+    ) {
+        self.id = id
+        self.name = name
+        self.workArea = workArea
+        self.bounds = bounds
+        self.scaleFactor = scaleFactor
+        self.isPrimary = isPrimary
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case workArea = "work_area"
+        case bounds
+        case scaleFactor = "scale_factor"
+        case isPrimary = "is_primary"
+    }
+}
+
+public struct WindowIdentity: Codable, Equatable, Hashable, Sendable {
+    public var id: WindowId
+    public var pid: UInt32
+    public var threadId: UInt32
+    public var startedTicks: Int64
+    public var className: String
+    public var generation: UInt64
+
+    public init(
+        id: WindowId,
+        pid: UInt32,
+        threadId: UInt32,
+        startedTicks: Int64,
+        className: String,
+        generation: UInt64
+    ) {
+        self.id = id
+        self.pid = pid
+        self.threadId = threadId
+        self.startedTicks = startedTicks
+        self.className = className
+        self.generation = generation
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case pid
+        case threadId = "thread_id"
+        case startedTicks = "started_ticks"
+        case className = "class_name"
+        case generation
+    }
+}
+
+public struct WindowInfo: Codable, Equatable, Sendable {
+    public var identity: WindowIdentity
+    public var appName: String
+    public var title: String
+    public var bounds: Rect
+    public var normalBounds: Rect?
+    public var displayId: DisplayId
+    public var maximized: Bool
+    public var minimized: Bool
+    public var elevated: Bool
+    public var hiddenByPaneset: Bool
+
+    public init(
+        identity: WindowIdentity,
+        appName: String,
+        title: String,
+        bounds: Rect,
+        normalBounds: Rect? = nil,
+        displayId: DisplayId,
+        maximized: Bool = false,
+        minimized: Bool = false,
+        elevated: Bool = false,
+        hiddenByPaneset: Bool = false
+    ) {
+        self.identity = identity
+        self.appName = appName
+        self.title = title
+        self.bounds = bounds
+        self.normalBounds = normalBounds
+        self.displayId = displayId
+        self.maximized = maximized
+        self.minimized = minimized
+        self.elevated = elevated
+        self.hiddenByPaneset = hiddenByPaneset
+    }
+
+    public var id: WindowId { identity.id }
+
+    enum CodingKeys: String, CodingKey {
+        case identity
+        case appName = "app_name"
+        case title
+        case bounds
+        case normalBounds = "normal_bounds"
+        case displayId = "display_id"
+        case maximized
+        case minimized
+        case elevated
+        case hiddenByPaneset = "hidden_by_paneset"
+    }
+}
+
+public enum ArrangementKind: String, Codable, Equatable, CaseIterable, Sendable {
+    case automatic = "automatic"
+    case columns = "columns"
+    case mainAndOthers = "main-and-others"
+    case grid = "grid"
+
+    public var displayName: String {
+        switch self {
+        case .automatic: return "自动"
+        case .columns: return "等分"
+        case .mainAndOthers: return "主辅"
+        case .grid: return "网格"
+        }
+    }
+}
+
+public enum SnapshotKind: String, Codable, Equatable, Sendable {
+    case arrange = "arrange"
+    case singleDrop = "single-drop"
+    case mruPair = "mru-pair"
+    case liveGroup = "live-group"
+    case stage = "stage"
+}
+
+public struct SnapshotSummary: Codable, Equatable, Sendable {
+    public var id: UInt64
+    public var createdUnixMs: UInt64
+    public var label: String
+    public var kind: SnapshotKind
+    public var windowCount: Int
+
+    public init(
+        id: UInt64,
+        createdUnixMs: UInt64,
+        label: String,
+        kind: SnapshotKind,
+        windowCount: Int
+    ) {
+        self.id = id
+        self.createdUnixMs = createdUnixMs
+        self.label = label
+        self.kind = kind
+        self.windowCount = windowCount
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case createdUnixMs = "created_unix_ms"
+        case label
+        case kind
+        case windowCount = "window_count"
+    }
+}
+
+public struct PlatformCapabilities: Codable, Equatable, Sendable {
+    public var os: String
+    public var accessibilityTrusted: Bool
+    public var cloakSupported: Bool
+    public var notes: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case os
+        case accessibilityTrusted = "accessibility_trusted"
+        case cloakSupported = "cloak_supported"
+        case notes
+    }
+}
+
+public struct DaemonStatus: Codable, Equatable, Sendable {
+    public var version: String
+    public var pid: UInt32
+    public var uptimeMs: UInt64
+    public var displayCount: Int
+    public var windowCount: Int
+    public var snapshotCount: Int
+    public var hiddenCount: Int
+    public var watchdogReady: Bool
+    public var capabilities: PlatformCapabilities
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case pid
+        case uptimeMs = "uptime_ms"
+        case displayCount = "display_count"
+        case windowCount = "window_count"
+        case snapshotCount = "snapshot_count"
+        case hiddenCount = "hidden_count"
+        case watchdogReady = "watchdog_ready"
+        case capabilities
+    }
+}
+
+public struct LiveGroupSeam: Codable, Equatable, Sendable {
+    public var index: Int
+    public var x: Int32
+    public var y: Int32
+    public var height: Int32
+    public var ratioBps: UInt16
+    public var leftWidth: Int32
+    public var rightWidth: Int32
+    public var detentLabel: String?
+
+    enum CodingKeys: String, CodingKey {
+        case index
+        case x
+        case y
+        case height
+        case ratioBps = "ratio_bps"
+        case leftWidth = "left_width"
+        case rightWidth = "right_width"
+        case detentLabel = "detent_label"
+    }
+}
+
+public struct LiveGroupInfo: Codable, Equatable, Sendable {
+    public var id: UInt64
+    public var displayId: DisplayId
+    public var workArea: Rect
+    public var kind: ArrangementKind
+    public var gap: Int32
+    public var memberIds: [WindowId]
+    public var memberBounds: [Rect]
+    public var boundingBox: Rect
+    public var seams: [LiveGroupSeam]
+    public var syncScroll: Bool
+    public var syncScrollEligible: Bool
+    public var syncScrollReason: String?
+    public var originSnapshotId: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case displayId = "display_id"
+        case workArea = "work_area"
+        case kind
+        case gap
+        case memberIds = "member_ids"
+        case memberBounds = "member_bounds"
+        case boundingBox = "bounding_box"
+        case seams
+        case syncScroll = "sync_scroll"
+        case syncScrollEligible = "sync_scroll_eligible"
+        case syncScrollReason = "sync_scroll_reason"
+        case originSnapshotId = "origin_snapshot_id"
+    }
+}
+
+public struct Overview: Codable, Equatable, Sendable {
+    public var displays: [DisplayArea]
+    public var windows: [WindowInfo]
+    public var snapshots: [SnapshotSummary]
+
+    public init(displays: [DisplayArea], windows: [WindowInfo], snapshots: [SnapshotSummary]) {
+        self.displays = displays
+        self.windows = windows
+        self.snapshots = snapshots
+    }
+}
+
+public struct WindowOutcome: Codable, Equatable, Sendable {
+    public var windowId: WindowId
+    public var title: String
+    public var success: Bool
+    public var message: String
+
+    enum CodingKeys: String, CodingKey {
+        case windowId = "window_id"
+        case title
+        case success
+        case message
+    }
+}
+
+public struct OperationReport: Codable, Equatable, Sendable {
+    public var outcomes: [WindowOutcome]
+    public var snapshotId: UInt64?
+    public var notice: String
+
+    public init(outcomes: [WindowOutcome], snapshotId: UInt64?, notice: String) {
+        self.outcomes = outcomes
+        self.snapshotId = snapshotId
+        self.notice = notice
+    }
+
+    public var allSucceeded: Bool {
+        !outcomes.isEmpty && outcomes.allSatisfy(\.success)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case outcomes
+        case snapshotId = "snapshot_id"
+        case notice
+    }
+}
+
+public struct ErrorPayload: Codable, Equatable, Sendable {
+    public var code: String
+    public var message: String
+}
+
+public struct RPCRequest: Encodable, Sendable {
+    public let id: UInt64
+    public let command: RPCCommand
+
+    public init(id: UInt64, command: RPCCommand) {
+        self.id = id
+        self.command = command
+    }
+}
+
+public enum RPCCommand: Encodable, Equatable, Sendable {
+    case ping
+    case status
+    case listDisplays
+    case overview
+    case hudOverview
+    case listWindows(displayId: DisplayId?, includeMinimized: Bool)
+    case listSnapshots
+    case arrange(windowIds: [WindowId], displayId: DisplayId?, kind: ArrangementKind, gap: Int32?)
+    case arrangeMru(count: Int, displayId: DisplayId?, kind: ArrangementKind, gap: Int32?)
+    case arrangeScreen(displayId: DisplayId?, kind: ArrangementKind, gap: Int32?, fallbackDisplay: DisplayId?)
+    case undo(steps: Int)
+    case liveGroupCreate(windowIds: [WindowId], displayId: DisplayId?, kind: ArrangementKind, gap: Int32?)
+    case liveGroupGet
+    case liveGroupSwap
+    case liveGroupDissolve(restore: Bool)
+    case shutdown
+
+    public var isMutating: Bool {
+        switch self {
+        case .arrange, .arrangeMru, .arrangeScreen, .undo, .liveGroupCreate, .liveGroupSwap, .liveGroupDissolve:
+            return true
+        case .ping, .status, .listDisplays, .overview, .hudOverview, .listWindows, .listSnapshots, .liveGroupGet, .shutdown:
+            return false
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case displayId = "display_id"
+        case includeMinimized = "include_minimized"
+        case windowIds = "window_ids"
+        case kind
+        case gap
+        case count
+        case fallbackDisplay = "fallback_display"
+        case steps
+        case restore
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .ping:
+            try container.encode("ping", forKey: .type)
+        case .status:
+            try container.encode("status", forKey: .type)
+        case .listDisplays:
+            try container.encode("list-displays", forKey: .type)
+        case .overview:
+            try container.encode("overview", forKey: .type)
+        case .hudOverview:
+            try container.encode("hud-overview", forKey: .type)
+        case let .listWindows(displayId, includeMinimized):
+            try container.encode("list-windows", forKey: .type)
+            try container.encode(displayId, forKey: .displayId)
+            try container.encode(includeMinimized, forKey: .includeMinimized)
+        case .listSnapshots:
+            try container.encode("list-snapshots", forKey: .type)
+        case let .arrange(windowIds, displayId, kind, gap):
+            try container.encode("arrange", forKey: .type)
+            try container.encode(windowIds, forKey: .windowIds)
+            try container.encode(displayId, forKey: .displayId)
+            try container.encode(kind, forKey: .kind)
+            try container.encode(gap, forKey: .gap)
+        case let .arrangeMru(count, displayId, kind, gap):
+            try container.encode("arrange-mru", forKey: .type)
+            try container.encode(count, forKey: .count)
+            try container.encode(displayId, forKey: .displayId)
+            try container.encode(kind, forKey: .kind)
+            try container.encodeIfPresent(gap, forKey: .gap)
+        case let .arrangeScreen(displayId, kind, gap, fallbackDisplay):
+            try container.encode("arrange-screen", forKey: .type)
+            try container.encode(displayId, forKey: .displayId)
+            try container.encode(kind, forKey: .kind)
+            try container.encodeIfPresent(gap, forKey: .gap)
+            try container.encodeIfPresent(fallbackDisplay, forKey: .fallbackDisplay)
+        case let .undo(steps):
+            try container.encode("undo", forKey: .type)
+            try container.encode(steps, forKey: .steps)
+        case let .liveGroupCreate(windowIds, displayId, kind, gap):
+            try container.encode("live-group-create", forKey: .type)
+            try container.encode(windowIds, forKey: .windowIds)
+            try container.encode(displayId, forKey: .displayId)
+            try container.encode(kind, forKey: .kind)
+            try container.encode(gap, forKey: .gap)
+        case .liveGroupGet:
+            try container.encode("live-group-get", forKey: .type)
+        case .liveGroupSwap:
+            try container.encode("live-group-swap", forKey: .type)
+        case let .liveGroupDissolve(restore):
+            try container.encode("live-group-dissolve", forKey: .type)
+            try container.encode(restore, forKey: .restore)
+        case .shutdown:
+            try container.encode("shutdown", forKey: .type)
+        }
+    }
+}
+
+public enum RPCResponsePayload: Equatable, Sendable {
+    case pong
+    case overview(Overview)
+    case status(DaemonStatus)
+    case displays([DisplayArea])
+    case windows([WindowInfo])
+    case operation(OperationReport)
+    case snapshots([SnapshotSummary])
+    case liveGroup(LiveGroupInfo?)
+    case liveGroupOperation(report: OperationReport, group: LiveGroupInfo?)
+    case ack
+}
+
+private struct LiveGroupOperationData: Decodable {
+    let report: OperationReport
+    let group: LiveGroupInfo?
+}
+
+extension RPCResponsePayload: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case type
+        case data
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let type = try container.decode(String.self, forKey: .type)
+        switch type {
+        case "pong":
+            self = .pong
+        case "overview":
+            self = .overview(try container.decode(Overview.self, forKey: .data))
+        case "status":
+            self = .status(try container.decode(DaemonStatus.self, forKey: .data))
+        case "displays":
+            self = .displays(try container.decode([DisplayArea].self, forKey: .data))
+        case "windows":
+            self = .windows(try container.decode([WindowInfo].self, forKey: .data))
+        case "operation":
+            self = .operation(try container.decode(OperationReport.self, forKey: .data))
+        case "snapshots":
+            self = .snapshots(try container.decode([SnapshotSummary].self, forKey: .data))
+        case "live-group":
+            self = .liveGroup(try container.decodeIfPresent(LiveGroupInfo.self, forKey: .data))
+        case "live-group-operation":
+            let op = try container.decode(LiveGroupOperationData.self, forKey: .data)
+            self = .liveGroupOperation(report: op.report, group: op.group)
+        case "ack":
+            self = .ack
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .type,
+                in: container,
+                debugDescription: "未知的响应类型: \(type)"
+            )
+        }
+    }
+}
+
+public enum RPCResultPayload: Decodable, Equatable, Sendable {
+    case ok(RPCResponsePayload)
+    case err(ErrorPayload)
+
+    private enum CodingKeys: String, CodingKey {
+        case ok = "Ok"
+        case err = "Err"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let value = try container.decodeIfPresent(RPCResponsePayload.self, forKey: .ok) {
+            self = .ok(value)
+        } else if let error = try container.decodeIfPresent(ErrorPayload.self, forKey: .err) {
+            self = .err(error)
+        } else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "响应缺少 Ok 或 Err 字段"
+                )
+            )
+        }
+    }
+}
+
+public struct RPCResponse: Decodable, Equatable, Sendable {
+    public let id: UInt64
+    public let payload: RPCResultPayload
+}

@@ -748,7 +748,11 @@ fn main() {
     }
 
     let driver: Box<dyn PlatformDriver> = if args.mock {
-        Box::new(MockPlatformDriver::with_sample_desktop())
+        if std::env::var("PANESET_MOCK_PRESET").as_deref() == Ok("six-windows") {
+            Box::new(MockPlatformDriver::with_six_window_desktop())
+        } else {
+            Box::new(MockPlatformDriver::with_sample_desktop())
+        }
     } else {
         paneset_platform::default_driver()
     };
