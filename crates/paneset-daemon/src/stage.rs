@@ -34,6 +34,7 @@ impl Drop for Allowed {
 pub(super) enum Session {
     #[default]
     Idle,
+    #[cfg_attr(not(windows), allow(dead_code))]
     Active {
         allowed: Vec<Allowed>,
         blocked: Vec<WindowId>,

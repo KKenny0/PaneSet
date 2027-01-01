@@ -82,6 +82,12 @@ mod unix_cli_tests {
             !text_out.status.success(),
             "text mode must exit non-zero when 0/N windows succeed"
         );
+        assert!(
+            String::from_utf8_lossy(&text_out.stdout).contains("没有窗口完成排布"),
+            "unexpected text mode output: stdout={} stderr={}",
+            String::from_utf8_lossy(&text_out.stdout),
+            String::from_utf8_lossy(&text_out.stderr)
+        );
 
         let json_out = Command::new(env!("CARGO_BIN_EXE_paneset"))
             .arg("--socket")
@@ -92,6 +98,12 @@ mod unix_cli_tests {
         assert!(
             !json_out.status.success(),
             "json mode must exit non-zero when 0/N windows succeed"
+        );
+        assert!(
+            String::from_utf8_lossy(&json_out.stdout).contains("缺少辅助功能权限"),
+            "unexpected json mode output: stdout={} stderr={}",
+            String::from_utf8_lossy(&json_out.stdout),
+            String::from_utf8_lossy(&json_out.stderr)
         );
 
         server.join().unwrap();

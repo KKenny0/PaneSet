@@ -4,6 +4,8 @@ use paneset_core::engine::{PlannedReplacement, PlannedUndo};
 use paneset_protocol::{ErrorPayload, OperationReport, ReplacementGuard, WindowId};
 use std::collections::BTreeMap;
 
+#[cfg(target_os = "macos")]
+use paneset_platform::macos::instances::{bind_review, review_matches};
 #[cfg(windows)]
 use paneset_platform::windows::stage::{bind_review, review_matches};
 
@@ -19,13 +21,13 @@ fn matches_instance(
     let Some(token) = instances.get(&id) else {
         return true;
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         index
             .window(id)
             .is_some_and(|live| review_matches(&live.identity, *token))
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (index, token);
         false
@@ -36,7 +38,7 @@ fn bind_instances(
     plan: &mut PlannedReplacement,
     guard: Option<ReplacementGuard>,
 ) -> Result<(), ErrorPayload> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         let [displaced, source] = &plan.ops;
         if let Some(guard) = guard {
@@ -71,7 +73,7 @@ fn bind_instances(
         }
         plan.instances = instances;
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     if guard.is_some() || !plan.instances.is_empty() {
         return Err(failure("此平台尚未支持窗口身份核验。".into()));
     }
@@ -83,7 +85,7 @@ impl DaemonState {
         &mut self,
         plan: PlannedUndo,
     ) -> Result<OperationReport, ErrorPayload> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if plan.entry.replacement_of.is_some()
             && let Some(instances) = &plan.entry.instances
             && plan

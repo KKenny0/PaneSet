@@ -4,7 +4,16 @@ use paneset_protocol::{
     WindowId, WindowInfo,
 };
 
-const VERSION: u32 = if cfg!(windows) { 2 } else { 1 };
+#[cfg(target_os = "macos")]
+use paneset_platform::macos::instances::{bind_review, review_matches};
+#[cfg(windows)]
+use paneset_platform::windows::stage::{bind_review, review_matches};
+
+const VERSION: u32 = if cfg!(any(windows, target_os = "macos")) {
+    2
+} else {
+    1
+};
 
 fn available(window: &WindowInfo) -> bool {
     !window.elevated && !window.minimized && !window.hidden_by_paneset
@@ -46,12 +55,10 @@ impl DaemonState {
         let mut windows = Vec::with_capacity(ids.len());
         for snapshot in plan.snapshots {
             let identity = snapshot.identity;
-            #[cfg(windows)]
-            let instance = Some(
-                paneset_platform::windows::stage::bind_review(&identity)
-                    .map_err(|message| err("review-stale", message))?,
-            );
-            #[cfg(not(windows))]
+            #[cfg(any(windows, target_os = "macos"))]
+            let instance =
+                Some(bind_review(&identity).map_err(|message| err("review-stale", message))?);
+            #[cfg(not(any(windows, target_os = "macos")))]
             let instance = None;
             windows.push(ReviewWindow { identity, instance });
         }
@@ -81,11 +88,11 @@ impl DaemonState {
         let mut ids = Vec::with_capacity(bundle.windows.len());
         for window in &bundle.windows {
             let id = &window.identity;
-            #[cfg(windows)]
-            let matches = window.instance.is_some_and(|instance| {
-                paneset_platform::windows::stage::review_matches(id, instance)
-            });
-            #[cfg(not(windows))]
+            #[cfg(any(windows, target_os = "macos"))]
+            let matches = window
+                .instance
+                .is_some_and(|instance| review_matches(id, instance));
+            #[cfg(not(any(windows, target_os = "macos")))]
             let matches = index.identity_matches(id);
             if id.generation == 0 || !matches || !index.window(id.id).is_some_and(available) {
                 return Err(err(
