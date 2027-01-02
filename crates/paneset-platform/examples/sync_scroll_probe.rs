@@ -5,9 +5,159 @@
 //!   cargo run -p paneset-platform --example sync_scroll_probe -- \
 //!       --hwnd <decimal_hwnd> --strategy <child-center|top-level> --delta -120 --steps 5
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {
-    eprintln!("sync_scroll_probe is a Windows-only empirical probe harness.");
+    eprintln!("sync_scroll_probe is supported on Windows and macOS.");
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac_probe::run();
+}
+
+#[cfg(target_os = "macos")]
+mod mac_probe {
+    use std::thread;
+    use std::time::Duration;
+
+    use paneset_core::SyncScrollStrategy;
+    use paneset_platform::macos::{MacOsDriver, cursor_location};
+    use paneset_platform::{PlatformDriver, PlatformError};
+    use paneset_protocol::WindowId;
+
+    pub fn run() {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let driver = MacOsDriver::new();
+        let show_titles = args.iter().any(|a| a == "--show-titles");
+
+        if args.iter().any(|a| a == "--list") || args.is_empty() {
+            let caps = driver.capabilities();
+            println!(
+                "os={} accessibility_trusted={}",
+                caps.os, caps.accessibility_trusted
+            );
+            let wins = driver.list_windows().expect("list windows");
+            for w in wins {
+                if w.minimized {
+                    continue;
+                }
+                if show_titles {
+                    println!(
+                        "window_id={} | pid={} | app={} | bounds={}x{}@{},{} | title={}",
+                        w.identity.id.0,
+                        w.identity.pid,
+                        w.app_name,
+                        w.bounds.width,
+                        w.bounds.height,
+                        w.bounds.x,
+                        w.bounds.y,
+                        w.title
+                    );
+                } else {
+                    println!(
+                        "window_id={} | pid={} | app={} | bounds={}x{}@{},{}",
+                        w.identity.id.0,
+                        w.identity.pid,
+                        w.app_name,
+                        w.bounds.width,
+                        w.bounds.height,
+                        w.bounds.x,
+                        w.bounds.y
+                    );
+                }
+            }
+            return;
+        }
+
+        let mut window_val: Option<u64> = None;
+        let mut delta: i16 = -120;
+        let mut horizontal = false;
+        let mut reverse = false;
+        let mut steps: usize = 5;
+        let mut interval_ms: u64 = 40;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--window" => {
+                    window_val = args.get(i + 1).and_then(|s| s.parse().ok());
+                    i += 2;
+                }
+                "--delta" => {
+                    if let Some(s) = args.get(i + 1) {
+                        delta = s.parse().unwrap_or(-120);
+                    }
+                    i += 2;
+                }
+                "--horizontal" => {
+                    horizontal = true;
+                    i += 1;
+                }
+                "--reverse" => {
+                    reverse = true;
+                    i += 1;
+                }
+                "--steps" => {
+                    if let Some(s) = args.get(i + 1) {
+                        steps = s.parse().unwrap_or(5);
+                    }
+                    i += 2;
+                }
+                "--interval-ms" => {
+                    if let Some(s) = args.get(i + 1) {
+                        interval_ms = s.parse().unwrap_or(40);
+                    }
+                    i += 2;
+                }
+                _ => i += 1,
+            }
+        }
+
+        let target_id = WindowId(window_val.expect("missing --window <id>"));
+        let effective_delta = if reverse {
+            delta.saturating_neg()
+        } else {
+            delta
+        };
+
+        let fg_before = driver.foreground_window();
+        let cur_before = cursor_location();
+
+        for step in 0..steps {
+            if let Err(err) = driver.send_unfocused_wheel(
+                target_id,
+                effective_delta,
+                horizontal,
+                SyncScrollStrategy::ChildAtCenter,
+            ) {
+                if matches!(err, PlatformError::PermissionDenied(_)) {
+                    eprintln!("permission-denied: {err}");
+                    std::process::exit(2);
+                }
+                eprintln!("step {step} failed: {err}");
+                std::process::exit(1);
+            }
+            thread::sleep(Duration::from_millis(interval_ms));
+        }
+
+        thread::sleep(Duration::from_millis(120));
+        let fg_after = driver.foreground_window();
+        let cur_after = cursor_location();
+        let cursor_unchanged = match (cur_before, cur_after) {
+            (Some((x1, y1)), Some((x2, y2))) => (x1 - x2).abs() < 0.5 && (y1 - y2).abs() < 0.5,
+            _ => false,
+        };
+
+        println!(
+            "target_window={} horizontal={} delta={} steps={} fg_unchanged={} cursor_unchanged={}",
+            target_id.0,
+            horizontal,
+            effective_delta,
+            steps,
+            fg_before == fg_after,
+            cursor_unchanged
+        );
+    }
 }
 
 #[cfg(windows)]

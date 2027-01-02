@@ -9,3 +9,4 @@ artifacts/q2-*.pid
 .alma-snapshots
 .claude/settings.local.json
 /target/
+apps/macos/.build/

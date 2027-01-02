@@ -17,9 +17,19 @@ pub type CFStringEncoding = u32;
 pub type CFNumberType = isize;
 
 pub type CGDirectDisplayID = u32;
+pub type CGDisplayChangeSummaryFlags = u32;
 pub type CGError = i32;
 pub type CGWindowID = u32;
 pub type CGWindowListOption = u32;
+pub type CGEventRef = *mut c_void;
+pub type CGEventSourceRef = *const c_void;
+pub type CGScrollEventUnit = u32;
+pub type CGEventField = u32;
+pub type CGDisplayReconfigurationCallBack = unsafe extern "C" fn(
+    display: CGDirectDisplayID,
+    flags: CGDisplayChangeSummaryFlags,
+    user_info: *mut c_void,
+);
 pub type AXUIElementRef = *mut c_void;
 pub type AXValueRef = *mut c_void;
 pub type AXObserverRef = *mut c_void;
@@ -37,12 +47,25 @@ pub const kCFNumberSInt32Type: CFNumberType = 3;
 pub const kCFNumberSInt64Type: CFNumberType = 4;
 pub const kCFNumberFloat64Type: CFNumberType = 6;
 
+pub const kCGWindowListOptionAll: CGWindowListOption = 0;
 pub const kCGWindowListOptionOnScreenOnly: CGWindowListOption = 1 << 0;
+pub const kCGWindowListOptionIncludingWindow: CGWindowListOption = 1 << 3;
 pub const kCGWindowListExcludeDesktopElements: CGWindowListOption = 1 << 4;
+pub const kCGDisplayBeginConfigurationFlag: CGDisplayChangeSummaryFlags = 1 << 0;
+pub const kCGScrollEventUnitLine: CGScrollEventUnit = 1;
+pub const kCGEventSourceUserData: CGEventField = 42;
+pub const PANESET_SYNC_SCROLL_EVENT_MAGIC: i64 = 0x5053_4554_5343_524C;
 
 pub const kAXErrorSuccess: AXError = 0;
 pub const kAXValueCGPointType: AXValueType = 1;
 pub const kAXValueCGSizeType: AXValueType = 2;
+pub const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.15;
+
+#[repr(C)]
+pub struct ObjcSuper {
+    pub receiver: *mut c_void,
+    pub super_class: *mut c_void,
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -82,9 +105,17 @@ pub struct CFRunLoopSourceContext {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     pub static kCFRunLoopDefaultMode: CFStringRef;
+    pub static kCFBooleanTrue: CFBooleanRef;
+    pub static kCFBooleanFalse: CFBooleanRef;
 
     pub fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     pub fn CFRelease(cf: CFTypeRef);
+    pub fn CFGetTypeID(cf: CFTypeRef) -> usize;
+    pub fn CFBooleanGetTypeID() -> usize;
+    pub fn CFNumberGetTypeID() -> usize;
+    pub fn CFStringGetTypeID() -> usize;
+    pub fn CFArrayGetTypeID() -> usize;
+    pub fn CFBooleanGetValue(boolean: CFBooleanRef) -> u8;
     pub fn CFArrayGetCount(array: CFArrayRef) -> CFIndex;
     pub fn CFArrayGetValueAtIndex(array: CFArrayRef, idx: CFIndex) -> *const c_void;
     pub fn CFDictionaryGetValue(dict: CFDictionaryRef, key: *const c_void) -> *const c_void;
@@ -145,8 +176,18 @@ unsafe extern "C" {
         imp: *const c_void,
         types: *const c_char,
     ) -> i8;
+    pub fn class_addIvar(
+        cls: *mut c_void,
+        name: *const c_char,
+        size: usize,
+        alignment: u8,
+        types: *const c_char,
+    ) -> i8;
+    pub fn class_getInstanceVariable(cls: *mut c_void, name: *const c_char) -> *mut c_void;
+    pub fn ivar_getOffset(ivar: *mut c_void) -> isize;
     pub fn sel_registerName(name: *const c_char) -> *mut c_void;
     pub fn objc_msgSend();
+    pub fn objc_msgSendSuper();
     #[cfg(target_arch = "x86_64")]
     pub fn objc_msgSend_stret();
     pub fn objc_autoreleasePoolPush() -> *mut c_void;
@@ -173,6 +214,28 @@ unsafe extern "C" {
         relative_to_window: CGWindowID,
     ) -> CFArrayRef;
     pub fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> u8;
+    pub fn CGDisplayRegisterReconfigurationCallback(
+        callback: CGDisplayReconfigurationCallBack,
+        user_info: *mut c_void,
+    ) -> CGError;
+    pub fn CGDisplayRemoveReconfigurationCallback(
+        callback: CGDisplayReconfigurationCallBack,
+        user_info: *mut c_void,
+    ) -> CGError;
+    pub fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
+    pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+    pub fn CGEventCreateScrollWheelEvent2(
+        source: CGEventSourceRef,
+        units: CGScrollEventUnit,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
+    ) -> CGEventRef;
+    pub fn CGEventSetLocation(event: CGEventRef, location: CGPoint);
+    pub fn CGEventSetIntegerValueField(event: CGEventRef, field: CGEventField, value: i64);
+    pub fn CGEventGetIntegerValueField(event: CGEventRef, field: CGEventField) -> i64;
+    pub fn CGEventPostToPid(pid: i32, event: CGEventRef);
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -180,6 +243,15 @@ unsafe extern "C" {
     pub fn AXIsProcessTrusted() -> u8;
     pub fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     pub fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    pub fn AXUIElementSetMessagingTimeout(
+        element: AXUIElementRef,
+        timeout_in_seconds: f32,
+    ) -> AXError;
+    pub fn AXUIElementIsAttributeSettable(
+        element: AXUIElementRef,
+        attribute: CFStringRef,
+        settable: *mut u8,
+    ) -> AXError;
     pub fn AXUIElementCopyAttributeValue(
         element: AXUIElementRef,
         attribute: CFStringRef,
@@ -284,7 +356,7 @@ pub unsafe fn cf_string_to_rust(cf: CFStringRef) -> Option<String> {
 pub unsafe fn dict_get_i64(dict: CFDictionaryRef, key: &str) -> Option<i64> {
     let cf_key = cf_string(key)?;
     let val = unsafe { CFDictionaryGetValue(dict, cf_key.as_ptr()) };
-    if val.is_null() {
+    if val.is_null() || unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
         return None;
     }
     let mut out: i64 = 0;
@@ -298,10 +370,60 @@ pub unsafe fn dict_get_i64(dict: CFDictionaryRef, key: &str) -> Option<i64> {
     (ok != 0).then_some(out)
 }
 
-pub unsafe fn dict_get_string(dict: CFDictionaryRef, key: &str) -> Option<String> {
+pub unsafe fn dict_get_f64(dict: CFDictionaryRef, key: &str) -> Option<f64> {
     let cf_key = cf_string(key)?;
     let val = unsafe { CFDictionaryGetValue(dict, cf_key.as_ptr()) };
     if val.is_null() {
+        return None;
+    }
+    if unsafe { CFGetTypeID(val) == CFBooleanGetTypeID() } {
+        return Some(if unsafe { CFBooleanGetValue(val as CFBooleanRef) } != 0 {
+            1.0
+        } else {
+            0.0
+        });
+    }
+    if unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut out: f64 = 0.0;
+    let ok = unsafe {
+        CFNumberGetValue(
+            val as CFNumberRef,
+            kCFNumberFloat64Type,
+            (&mut out as *mut f64).cast::<c_void>(),
+        )
+    };
+    (ok != 0).then_some(out)
+}
+
+pub unsafe fn dict_get_bool(dict: CFDictionaryRef, key: &str) -> Option<bool> {
+    let cf_key = cf_string(key)?;
+    let val = unsafe { CFDictionaryGetValue(dict, cf_key.as_ptr()) };
+    if val.is_null() {
+        return None;
+    }
+    if unsafe { CFGetTypeID(val) == CFBooleanGetTypeID() } {
+        return Some(unsafe { CFBooleanGetValue(val as CFBooleanRef) } != 0);
+    }
+    if unsafe { CFGetTypeID(val) == CFNumberGetTypeID() } {
+        let mut out: i64 = 0;
+        let ok = unsafe {
+            CFNumberGetValue(
+                val as CFNumberRef,
+                kCFNumberSInt64Type,
+                (&mut out as *mut i64).cast::<c_void>(),
+            )
+        };
+        return (ok != 0).then_some(out != 0);
+    }
+    None
+}
+
+pub unsafe fn dict_get_string(dict: CFDictionaryRef, key: &str) -> Option<String> {
+    let cf_key = cf_string(key)?;
+    let val = unsafe { CFDictionaryGetValue(dict, cf_key.as_ptr()) };
+    if val.is_null() || unsafe { CFGetTypeID(val) != CFStringGetTypeID() } {
         return None;
     }
     unsafe { cf_string_to_rust(val as CFStringRef) }
@@ -322,6 +444,29 @@ pub fn is_accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
 }
 
+pub fn cursor_location() -> Option<CGPoint> {
+    let raw = unsafe { CGEventCreate(ptr::null()) };
+    let owned = unsafe { CfOwned::from_raw(raw) }?;
+    Some(unsafe { CGEventGetLocation(owned.as_mut_ptr()) })
+}
+
+pub fn ax_create_application(pid: i32) -> Option<CfOwned> {
+    let raw = unsafe { AXUIElementCreateApplication(pid) };
+    let owned = unsafe { CfOwned::from_raw(raw) }?;
+    // 防止无响应的外部应用按默认 6 秒超时阻塞守护进程
+    let _ =
+        unsafe { AXUIElementSetMessagingTimeout(owned.as_mut_ptr(), AX_MESSAGING_TIMEOUT_SECS) };
+    Some(owned)
+}
+
+pub fn ax_create_system_wide() -> Option<CfOwned> {
+    let raw = unsafe { AXUIElementCreateSystemWide() };
+    let owned = unsafe { CfOwned::from_raw(raw) }?;
+    let _ =
+        unsafe { AXUIElementSetMessagingTimeout(owned.as_mut_ptr(), AX_MESSAGING_TIMEOUT_SECS) };
+    Some(owned)
+}
+
 pub fn ax_copy_attr(element: AXUIElementRef, attr: &str) -> Option<CfOwned> {
     let cf_attr = cf_string(attr)?;
     let mut out: CFTypeRef = ptr::null();
@@ -330,6 +475,57 @@ pub fn ax_copy_attr(element: AXUIElementRef, attr: &str) -> Option<CfOwned> {
         return None;
     }
     unsafe { CfOwned::from_raw(out) }
+}
+
+pub fn ax_copy_string(element: AXUIElementRef, attr: &str) -> Option<String> {
+    let val = ax_copy_attr(element, attr)?;
+    if unsafe { CFGetTypeID(val.as_ptr()) != CFStringGetTypeID() } {
+        return None;
+    }
+    unsafe { cf_string_to_rust(val.as_ptr()) }
+}
+
+pub fn ax_copy_bool(element: AXUIElementRef, attr: &str) -> Option<bool> {
+    let val = ax_copy_attr(element, attr)?;
+    if unsafe { CFGetTypeID(val.as_ptr()) != CFBooleanGetTypeID() } {
+        return None;
+    }
+    Some(unsafe { CFBooleanGetValue(val.as_ptr()) != 0 })
+}
+
+pub fn ax_is_attribute_settable(element: AXUIElementRef, attr: &str) -> bool {
+    let Some(cf_attr) = cf_string(attr) else {
+        return false;
+    };
+    let mut settable: u8 = 0;
+    let err = unsafe { AXUIElementIsAttributeSettable(element, cf_attr.as_ptr(), &mut settable) };
+    err == kAXErrorSuccess && settable != 0
+}
+
+pub fn ax_get_point(element: AXUIElementRef, attr: &str) -> Option<CGPoint> {
+    let val = ax_copy_attr(element, attr)?;
+    let mut pt = CGPoint::default();
+    let ok = unsafe {
+        AXValueGetValue(
+            val.as_mut_ptr(),
+            kAXValueCGPointType,
+            (&mut pt as *mut CGPoint).cast::<c_void>(),
+        )
+    };
+    (ok != 0).then_some(pt)
+}
+
+pub fn ax_get_size(element: AXUIElementRef, attr: &str) -> Option<CGSize> {
+    let val = ax_copy_attr(element, attr)?;
+    let mut sz = CGSize::default();
+    let ok = unsafe {
+        AXValueGetValue(
+            val.as_mut_ptr(),
+            kAXValueCGSizeType,
+            (&mut sz as *mut CGSize).cast::<c_void>(),
+        )
+    };
+    (ok != 0).then_some(sz)
 }
 
 pub fn ax_set_point(element: AXUIElementRef, attr: &str, x: f64, y: f64) -> AXError {
@@ -362,6 +558,20 @@ pub fn ax_set_size(element: AXUIElementRef, attr: &str, w: f64, h: f64) -> AXErr
         return -1;
     };
     unsafe { AXUIElementSetAttributeValue(element, cf_attr.as_ptr(), owned.as_ptr()) }
+}
+
+pub fn ax_set_bool(element: AXUIElementRef, attr: &str, value: bool) -> AXError {
+    let Some(cf_attr) = cf_string(attr) else {
+        return -1;
+    };
+    let cf_val = unsafe {
+        if value {
+            kCFBooleanTrue
+        } else {
+            kCFBooleanFalse
+        }
+    };
+    unsafe { AXUIElementSetAttributeValue(element, cf_attr.as_ptr(), cf_val) }
 }
 
 pub fn ax_get_window_id(element: AXUIElementRef) -> Option<CGWindowID> {

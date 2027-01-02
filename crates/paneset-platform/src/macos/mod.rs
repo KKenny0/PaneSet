@@ -1,20 +1,19 @@
 mod displays;
 mod events;
 mod ffi;
+pub mod instances;
 mod windows;
 
 use std::sync::mpsc::Sender;
 
 use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{
-    DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowInfo,
+    DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowIdentity, WindowInfo,
 };
 
 use crate::{EventStreamGuard, HideResult, PlatformDriver, PlatformError, PlatformEvent};
 
-pub struct MacOsDriver {
-    process_cache: windows::ProcessCache,
-}
+pub struct MacOsDriver;
 
 impl Default for MacOsDriver {
     fn default() -> Self {
@@ -24,9 +23,7 @@ impl Default for MacOsDriver {
 
 impl MacOsDriver {
     pub fn new() -> Self {
-        Self {
-            process_cache: windows::ProcessCache,
-        }
+        Self
     }
 }
 
@@ -53,7 +50,7 @@ impl PlatformDriver for MacOsDriver {
 
     fn list_windows(&self) -> Result<Vec<WindowInfo>, PlatformError> {
         let displays = displays::list_displays()?;
-        windows::list_windows(&self.process_cache, &displays)
+        windows::list_windows(&displays)
     }
 
     fn foreground_window(&self) -> Option<WindowId> {
@@ -66,24 +63,22 @@ impl PlatformDriver for MacOsDriver {
 
     fn raise_behind(&self, leader: WindowId, followers: &[WindowId]) -> Vec<WindowOpResult> {
         let displays = displays::list_displays().unwrap_or_default();
-        windows::raise_behind(&self.process_cache, &displays, leader, followers)
+        windows::raise_behind(&displays, leader, followers)
     }
 
     fn send_unfocused_wheel(
         &self,
-        _target: WindowId,
-        _delta: i16,
-        _horizontal: bool,
-        _strategy: SyncScrollStrategy,
+        target: WindowId,
+        delta: i16,
+        horizontal: bool,
+        strategy: SyncScrollStrategy,
     ) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported(
-            "macOS 非聚焦同步滚动将在 Milestone E 实测后启用".into(),
-        ))
+        windows::send_unfocused_wheel(target, delta, horizontal, strategy)
     }
 
     fn hide_windows(&self, window_ids: &[WindowId]) -> Vec<HideResult> {
         let displays = displays::list_displays().unwrap_or_default();
-        windows::hide_windows(&self.process_cache, &displays, window_ids)
+        windows::hide_windows(&displays, window_ids)
     }
 
     fn unhide_windows(&self, records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
@@ -96,4 +91,24 @@ impl PlatformDriver for MacOsDriver {
     ) -> Result<EventStreamGuard, PlatformError> {
         events::start_event_stream(tx)
     }
+
+    fn supports_window_instances(&self) -> bool {
+        true
+    }
+
+    fn bind_window_instance(&self, identity: &WindowIdentity) -> Result<u64, String> {
+        instances::bind_review(identity)
+    }
+
+    fn window_instance_matches(&self, identity: &WindowIdentity, instance: u64) -> bool {
+        instances::review_matches(identity, instance)
+    }
+}
+
+pub fn cursor_location() -> Option<(f64, f64)> {
+    ffi::cursor_location().map(|pt| (pt.x, pt.y))
+}
+
+pub fn is_paneset_injected_scroll_user_data(user_data: i64) -> bool {
+    windows::is_paneset_injected_scroll_user_data(user_data)
 }

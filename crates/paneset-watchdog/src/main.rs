@@ -9,6 +9,7 @@ use paneset_platform::watchdog::{RecoveryJournal, restore_pending};
 #[derive(Debug, Parser)]
 #[command(
     name = "paneset-watchdog",
+    version,
     about = "Crash-recovery watchdog for PaneSet"
 )]
 struct Args {
@@ -110,6 +111,16 @@ fn recover(args: &Args) -> std::io::Result<()> {
     )))
 }
 
+#[cfg(unix)]
+fn emit_ready_pipe() {
+    if std::env::var_os("PANESET_WATCHDOG_READY_PIPE").is_some() {
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(b"ready\n");
+        let _ = stdout.flush();
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn wait_for_pid_exit(pid: u32, poll: Duration) {
     let kq = unsafe { libc::kqueue() };
@@ -120,30 +131,91 @@ fn wait_for_pid_exit(pid: u32, poll: Duration) {
         change.flags = libc::EV_ADD | libc::EV_ONESHOT;
         change.fflags = libc::NOTE_EXIT;
 
-        let mut event: libc::kevent = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::kevent(kq, &change, 1, &mut event, 1, std::ptr::null()) };
+        let mut out: libc::kevent = unsafe { std::mem::zeroed() };
+        let zero_ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // Why: register the EVFILT_PROC knote non-blockingly before emitting ready\n so the
+        // monitored daemon cannot exit in the window between spawn and kqueue attachment.
+        let reg_rc = loop {
+            let rc = unsafe { libc::kevent(kq, &change, 1, &mut out, 1, &zero_ts) };
+            if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            break rc;
+        };
+
+        if reg_rc > 0 {
+            let is_error = (out.flags & libc::EV_ERROR) != 0;
+            let already_exited = (is_error && out.data as i32 == libc::ESRCH)
+                || (!is_error && (out.fflags & libc::NOTE_EXIT) != 0);
+            if already_exited {
+                emit_ready_pipe();
+                unsafe {
+                    libc::close(kq);
+                }
+                return;
+            }
+        } else if reg_rc == 0 {
+            emit_ready_pipe();
+            let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+            let wait_ok = loop {
+                let wait_rc = unsafe {
+                    libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, std::ptr::null())
+                };
+                if wait_rc > 0 {
+                    break true;
+                }
+                if wait_rc < 0
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+                {
+                    continue;
+                }
+                break false;
+            };
+            unsafe {
+                libc::close(kq);
+            }
+            if wait_ok {
+                return;
+            }
+            while process_alive_unix(pid) {
+                std::thread::sleep(poll);
+            }
+            return;
+        }
+
         unsafe {
             libc::close(kq);
         }
-        if rc >= 0 {
-            return;
-        }
     }
 
-    // Fallback when kqueue returns EPERM or ESRCH (process already gone).
+    emit_ready_pipe();
     while process_alive_unix(pid) {
         std::thread::sleep(poll);
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn process_alive_unix(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
     let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
     if rc == 0 {
         return true;
     }
     let err = std::io::Error::last_os_error();
     err.raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn wait_for_pid_exit(pid: u32, poll: Duration) {
+    emit_ready_pipe();
+    while process_alive_unix(pid) {
+        std::thread::sleep(poll);
+    }
 }
 
 #[cfg(windows)]
@@ -237,7 +309,7 @@ fn process_exited(pid: u32, wait: Wait) -> bool {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(unix, windows)))]
 fn wait_for_pid_exit(_pid: u32, poll: Duration) {
     std::thread::sleep(poll);
 }
