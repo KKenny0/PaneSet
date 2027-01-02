@@ -361,6 +361,176 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     }
 }
 
+public struct StageCheck: Codable, Equatable, Sendable {
+    public var allowed: [WindowId]
+    public var hideCandidates: [WindowId]
+    public var elevated: [WindowId]
+    public var unavailable: [WindowId]
+    public var watchdogReady: Bool
+
+    public init(
+        allowed: [WindowId],
+        hideCandidates: [WindowId],
+        elevated: [WindowId],
+        unavailable: [WindowId],
+        watchdogReady: Bool
+    ) {
+        self.allowed = allowed
+        self.hideCandidates = hideCandidates
+        self.elevated = elevated
+        self.unavailable = unavailable
+        self.watchdogReady = watchdogReady
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case allowed
+        case hideCandidates = "hide_candidates"
+        case elevated
+        case unavailable
+        case watchdogReady = "watchdog_ready"
+    }
+}
+
+public enum StagePhase: String, Codable, Equatable, Sendable {
+    case idle = "idle"
+    case active = "active"
+    case recoveryPending = "recovery-pending"
+}
+
+public struct StageSource: Codable, Equatable, Hashable, Sendable {
+    public var identity: WindowIdentity
+    public var token: UInt64
+
+    public init(identity: WindowIdentity, token: UInt64) {
+        self.identity = identity
+        self.token = token
+    }
+}
+
+public struct StageStatus: Codable, Equatable, Sendable {
+    public var sources: [StageSource]
+    public var phase: StagePhase
+    public var allowed: [WindowId]
+    public var hidden: [WindowId]
+    public var blocked: [WindowId]
+
+    public init(
+        sources: [StageSource],
+        phase: StagePhase,
+        allowed: [WindowId],
+        hidden: [WindowId],
+        blocked: [WindowId]
+    ) {
+        self.sources = sources
+        self.phase = phase
+        self.allowed = allowed
+        self.hidden = hidden
+        self.blocked = blocked
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sources
+        case phase
+        case allowed
+        case hidden
+        case blocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.sources = try container.decodeIfPresent([StageSource].self, forKey: .sources) ?? []
+        self.phase = try container.decode(StagePhase.self, forKey: .phase)
+        self.allowed = try container.decode([WindowId].self, forKey: .allowed)
+        self.hidden = try container.decode([WindowId].self, forKey: .hidden)
+        self.blocked = try container.decodeIfPresent([WindowId].self, forKey: .blocked) ?? []
+    }
+}
+
+public struct ReviewWindow: Codable, Equatable, Sendable {
+    public var identity: WindowIdentity
+    public var instance: UInt64?
+
+    public init(identity: WindowIdentity, instance: UInt64?) {
+        self.identity = identity
+        self.instance = instance
+    }
+
+    // Why: Rust ReviewWindow uses #[serde(flatten)] on identity under ReviewBundle's #[serde(deny_unknown_fields)].
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case pid
+        case threadId = "thread_id"
+        case startedTicks = "started_ticks"
+        case className = "class_name"
+        case generation
+        case instance
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try container.decode(WindowId.self, forKey: .id)
+        let pid = try container.decode(UInt32.self, forKey: .pid)
+        let threadId = try container.decode(UInt32.self, forKey: .threadId)
+        let startedTicks = try container.decode(Int64.self, forKey: .startedTicks)
+        let className = try container.decode(String.self, forKey: .className)
+        let generation = try container.decode(UInt64.self, forKey: .generation)
+        self.identity = WindowIdentity(
+            id: id,
+            pid: pid,
+            threadId: threadId,
+            startedTicks: startedTicks,
+            className: className,
+            generation: generation
+        )
+        self.instance = try container.decodeIfPresent(UInt64.self, forKey: .instance)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(identity.id, forKey: .id)
+        try container.encode(identity.pid, forKey: .pid)
+        try container.encode(identity.threadId, forKey: .threadId)
+        try container.encode(identity.startedTicks, forKey: .startedTicks)
+        try container.encode(identity.className, forKey: .className)
+        try container.encode(identity.generation, forKey: .generation)
+        try container.encodeIfPresent(instance, forKey: .instance)
+    }
+}
+
+public struct ReviewBundle: Codable, Equatable, Sendable {
+    public var version: UInt32
+    public var windows: [ReviewWindow]
+    public var displayId: DisplayId
+    public var displayName: String
+    public var layout: ArrangementKind
+    public var gap: Int32?
+
+    public init(
+        version: UInt32,
+        windows: [ReviewWindow],
+        displayId: DisplayId,
+        displayName: String,
+        layout: ArrangementKind,
+        gap: Int32?
+    ) {
+        self.version = version
+        self.windows = windows
+        self.displayId = displayId
+        self.displayName = displayName
+        self.layout = layout
+        self.gap = gap
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case windows
+        case displayId = "display_id"
+        case displayName = "display_name"
+        case layout
+        case gap
+    }
+}
+
 public struct LiveGroupSeam: Codable, Equatable, Sendable {
     public var index: Int
     public var x: Int32
@@ -532,9 +702,16 @@ public enum RPCCommand: Encodable, Equatable, Sendable {
     case ping
     case status
     case listDisplays
+    case stageCheck(allow: [WindowId])
     case overview
     case hudOverview
+    case stageEnter(allow: [WindowId])
+    case stageStatus
+    case stageRelease(windowId: WindowId)
+    case stageExit
     case listWindows(displayId: DisplayId?, includeMinimized: Bool)
+    case prepareReview(windowIds: [WindowId], displayId: DisplayId?, layout: ArrangementKind, gap: Int32?)
+    case restoreReview(bundle: ReviewBundle)
     case listSnapshots
     case arrange(windowIds: [WindowId], displayId: DisplayId?, kind: ArrangementKind, gap: Int32?)
     case arrangeMru(count: Int, displayId: DisplayId?, kind: ArrangementKind, gap: Int32?)
@@ -565,21 +742,27 @@ public enum RPCCommand: Encodable, Equatable, Sendable {
 
     public var isMutating: Bool {
         switch self {
-        case .arrange, .arrangeMru, .arrangeScreen, .placeWindow, .undo, .liveGroupCreate, .liveGroupSwap, .liveGroupReplace, .liveGroupDissolve, .liveGroupSyncScroll:
+        case .stageEnter, .stageRelease, .stageExit, .restoreReview,
+             .arrange, .arrangeMru, .arrangeScreen, .placeWindow, .undo,
+             .liveGroupCreate, .liveGroupSwap, .liveGroupReplace, .liveGroupDissolve, .liveGroupSyncScroll:
             return true
         case let .liveGroupResize(_, _, commit):
             return commit
-        case .ping, .status, .listDisplays, .overview, .hudOverview, .listWindows, .listSnapshots, .liveGroupGet, .shutdown:
+        case .ping, .status, .listDisplays, .stageCheck, .overview, .hudOverview, .stageStatus,
+             .listWindows, .prepareReview, .listSnapshots, .liveGroupGet, .shutdown:
             return false
         }
     }
 
     private enum CodingKeys: String, CodingKey {
         case type
+        case allow
         case displayId = "display_id"
         case includeMinimized = "include_minimized"
         case windowIds = "window_ids"
         case windowId = "window_id"
+        case layout
+        case bundle
         case kind
         case gap
         case count
@@ -607,14 +790,36 @@ public enum RPCCommand: Encodable, Equatable, Sendable {
             try container.encode("status", forKey: .type)
         case .listDisplays:
             try container.encode("list-displays", forKey: .type)
+        case let .stageCheck(allow):
+            try container.encode("stage-check", forKey: .type)
+            try container.encode(allow, forKey: .allow)
         case .overview:
             try container.encode("overview", forKey: .type)
         case .hudOverview:
             try container.encode("hud-overview", forKey: .type)
+        case let .stageEnter(allow):
+            try container.encode("stage-enter", forKey: .type)
+            try container.encode(allow, forKey: .allow)
+        case .stageStatus:
+            try container.encode("stage-status", forKey: .type)
+        case let .stageRelease(windowId):
+            try container.encode("stage-release", forKey: .type)
+            try container.encode(windowId, forKey: .windowId)
+        case .stageExit:
+            try container.encode("stage-exit", forKey: .type)
         case let .listWindows(displayId, includeMinimized):
             try container.encode("list-windows", forKey: .type)
             try container.encode(displayId, forKey: .displayId)
             try container.encode(includeMinimized, forKey: .includeMinimized)
+        case let .prepareReview(windowIds, displayId, layout, gap):
+            try container.encode("prepare-review", forKey: .type)
+            try container.encode(windowIds, forKey: .windowIds)
+            try container.encode(displayId, forKey: .displayId)
+            try container.encode(layout, forKey: .layout)
+            try container.encode(gap, forKey: .gap)
+        case let .restoreReview(bundle):
+            try container.encode("restore-review", forKey: .type)
+            try container.encode(bundle, forKey: .bundle)
         case .listSnapshots:
             try container.encode("list-snapshots", forKey: .type)
         case let .arrange(windowIds, displayId, kind, gap):
@@ -683,7 +888,10 @@ public enum RPCCommand: Encodable, Equatable, Sendable {
 public enum RPCResponsePayload: Equatable, Sendable {
     case pong
     case overview(Overview)
+    case review(ReviewBundle)
     case status(DaemonStatus)
+    case stageCheck(StageCheck)
+    case stage(StageStatus)
     case displays([DisplayArea])
     case windows([WindowInfo])
     case operation(OperationReport)
@@ -712,8 +920,14 @@ extension RPCResponsePayload: Decodable {
             self = .pong
         case "overview":
             self = .overview(try container.decode(Overview.self, forKey: .data))
+        case "review":
+            self = .review(try container.decode(ReviewBundle.self, forKey: .data))
         case "status":
             self = .status(try container.decode(DaemonStatus.self, forKey: .data))
+        case "stage-check":
+            self = .stageCheck(try container.decode(StageCheck.self, forKey: .data))
+        case "stage":
+            self = .stage(try container.decode(StageStatus.self, forKey: .data))
         case "displays":
             self = .displays(try container.decode([DisplayArea].self, forKey: .data))
         case "windows":

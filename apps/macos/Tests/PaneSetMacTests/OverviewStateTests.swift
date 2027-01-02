@@ -188,6 +188,13 @@ final class OverviewStateTests: XCTestCase {
         final class PermissionDeniedStubClient: PaneSetRPCClientProtocol, @unchecked Sendable {
             func ping() throws {}
             func status() throws -> DaemonStatus { fatalError("unused") }
+            func stageCheck(allow: [WindowId]) throws -> StageCheck { fatalError("unused") }
+            func stageEnter(allow: [WindowId]) throws -> StageStatus { fatalError("unused") }
+            func stageStatus() throws -> StageStatus { fatalError("unused") }
+            func stageRelease(windowId: WindowId) throws -> StageStatus { fatalError("unused") }
+            func stageExit() throws -> StageStatus { fatalError("unused") }
+            func prepareReview(windowIds: [WindowId], displayId: DisplayId?, layout: ArrangementKind, gap: Int32?) throws -> ReviewBundle { fatalError("unused") }
+            func restoreReview(bundle: ReviewBundle) throws -> OperationReport { fatalError("unused") }
             func hudOverview() throws -> Overview { fatalError("unused") }
             func overview() throws -> Overview { fatalError("unused") }
             func listSnapshots() throws -> [SnapshotSummary] { [] }

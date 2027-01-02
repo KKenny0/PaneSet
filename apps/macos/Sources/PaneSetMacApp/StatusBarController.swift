@@ -14,6 +14,7 @@ final class StatusBarController: NSObject {
     var onRestoreSnapshot: ((Int, SnapshotSummary) -> Void)?
     var onRefreshRequested: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onExitStage: (() -> Void)?
     var onQuit: (() -> Void)?
 
     private var latestState: TrayPopoverView.State
@@ -24,6 +25,7 @@ final class StatusBarController: NSObject {
         self.latestState = TrayPopoverView.State(
             connected: false,
             accessibilityTrusted: false,
+            stageActive: false,
             snapshots: [],
             bindings: preferences.settings.bindings,
             hotkeyStatuses: [:],
@@ -66,6 +68,10 @@ final class StatusBarController: NSObject {
             self?.popover.performClose(nil)
             self?.onOpenSettings?()
         }
+        trayView.onExitStage = { [weak self] in
+            self?.popover.performClose(nil)
+            self?.onExitStage?()
+        }
         trayView.onQuit = { [weak self] in
             self?.popover.performClose(nil)
             self?.onQuit?()
@@ -91,6 +97,7 @@ final class StatusBarController: NSObject {
     func update(
         connected: Bool,
         accessibilityTrusted: Bool,
+        stageActive: Bool,
         snapshots: [SnapshotSummary],
         bindings: [HotkeyBinding],
         hotkeyStatuses: [GlobalHotkeyAction: HotkeyRegistrationStatus]
@@ -98,6 +105,7 @@ final class StatusBarController: NSObject {
         latestState = TrayPopoverView.State(
             connected: connected,
             accessibilityTrusted: accessibilityTrusted,
+            stageActive: stageActive,
             snapshots: snapshots,
             bindings: bindings,
             hotkeyStatuses: hotkeyStatuses,

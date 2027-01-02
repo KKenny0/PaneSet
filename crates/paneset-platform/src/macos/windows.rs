@@ -115,7 +115,21 @@ fn rect_approx_eq(a: Rect, b: Rect, tol: i32) -> bool {
         && (a.height - b.height).abs() <= tol
 }
 
+fn host_ui_pid() -> Option<u32> {
+    std::env::var("PANESET_HOST_PID")
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|&pid| pid != 0)
+}
+
+fn is_excluded_self_or_host_pid(pid: u32, own_pid: u32, host_pid: Option<u32>) -> bool {
+    pid == 0 || pid == own_pid || host_pid == Some(pid)
+}
+
 fn collect_cg_windows(options: ffi::CGWindowListOption, own_pid: u32) -> Vec<CgWindowEntry> {
+    let host_pid = host_ui_pid();
     let raw_array = unsafe { ffi::CGWindowListCopyWindowInfo(options, 0) };
     let Some(array) = (unsafe { ffi::CfOwned::from_raw(raw_array) }) else {
         return Vec::new();
@@ -134,7 +148,7 @@ fn collect_cg_windows(options: ffi::CGWindowListOption, own_pid: u32) -> Vec<CgW
             continue;
         }
         let pid = unsafe { ffi::dict_get_i64(dict, "kCGWindowOwnerPID") }.unwrap_or(0) as u32;
-        if pid == 0 || pid == own_pid {
+        if is_excluded_self_or_host_pid(pid, own_pid, host_pid) {
             continue;
         }
         let win_num = unsafe { ffi::dict_get_i64(dict, "kCGWindowNumber") }.unwrap_or(0) as u32;
@@ -531,7 +545,13 @@ pub fn foreground_window() -> Option<WindowId> {
     let sys = ffi::ax_create_system_wide()?;
     let app = ffi::ax_copy_attr(sys.as_mut_ptr(), "AXFocusedApplication")?;
     let win = ffi::ax_copy_attr(app.as_mut_ptr(), "AXFocusedWindow")?;
-    ffi::ax_get_window_id(win.as_mut_ptr()).map(|id| WindowId(u64::from(id)))
+    let wid = ffi::ax_get_window_id(win.as_mut_ptr())?;
+    if let Some(entry) = cg_window_entry_by_id(wid)
+        && is_excluded_self_or_host_pid(entry.pid, std::process::id(), host_ui_pid())
+    {
+        return None;
+    }
+    Some(WindowId(u64::from(wid)))
 }
 
 fn readback_ax_bounds(ax_win: ffi::AXUIElementRef) -> Option<Rect> {
@@ -1048,5 +1068,14 @@ mod tests {
         ));
         let after_escape = prune_and_snapshot_parked(&[wid].into_iter().collect());
         assert!(!after_escape.contains(&wid));
+    }
+
+    #[test]
+    fn excludes_daemon_and_ui_host_pids_from_window_candidates() {
+        assert!(is_excluded_self_or_host_pid(0, 5001, Some(5000)));
+        assert!(is_excluded_self_or_host_pid(5001, 5001, Some(5000)));
+        assert!(is_excluded_self_or_host_pid(5000, 5001, Some(5000)));
+        assert!(!is_excluded_self_or_host_pid(6002, 5001, Some(5000)));
+        assert!(!is_excluded_self_or_host_pid(5000, 5001, None));
     }
 }

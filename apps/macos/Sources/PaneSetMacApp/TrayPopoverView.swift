@@ -7,6 +7,7 @@ final class TrayPopoverView: NSView {
     struct State {
         var connected: Bool
         var accessibilityTrusted: Bool
+        var stageActive: Bool
         var snapshots: [SnapshotSummary]
         var bindings: [HotkeyBinding]
         var hotkeyStatuses: [GlobalHotkeyAction: HotkeyRegistrationStatus]
@@ -20,6 +21,7 @@ final class TrayPopoverView: NSView {
     var onOpenAccessibilitySettings: (() -> Void)?
     var onRecheckStatus: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onExitStage: (() -> Void)?
     var onQuit: (() -> Void)?
 
     private var state: State
@@ -128,6 +130,27 @@ final class TrayPopoverView: NSView {
 
             addSubview(banner)
             y += bannerHeight + 10
+        }
+
+        if state.stageActive {
+            let stageBannerH: CGFloat = 42
+            let stageBanner = NSView(frame: NSRect(x: pad, y: y, width: cardWidth, height: stageBannerH))
+            stageBanner.wantsLayer = true
+            stageBanner.layer?.backgroundColor = NSColor(rgbaHex: palette.surfaceRaised).cgColor
+            stageBanner.layer?.cornerRadius = 10
+
+            let stageLabel = makeLabel("● 零泄密演示运行中", size: 12, weight: .semibold, color: NSColor(rgbaHex: palette.fg))
+            stageLabel.frame = NSRect(x: 10, y: 12, width: cardWidth - 110, height: 18)
+            stageBanner.addSubview(stageLabel)
+
+            let exitBtn = makeSmallButton("退出演示", palette: palette, primary: true)
+            exitBtn.frame = NSRect(x: cardWidth - 88, y: 10, width: 78, height: 22)
+            exitBtn.target = self
+            exitBtn.action = #selector(handleExitStage)
+            stageBanner.addSubview(exitBtn)
+
+            addSubview(stageBanner)
+            y += stageBannerH + 10
         }
 
         let actionsCardTop = y
@@ -336,6 +359,10 @@ final class TrayPopoverView: NSView {
 
     @objc private func handleOpenSettings() {
         onOpenSettings?()
+    }
+
+    @objc private func handleExitStage() {
+        onExitStage?()
     }
 
     @objc private func handleQuit() {

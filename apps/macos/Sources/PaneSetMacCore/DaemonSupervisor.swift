@@ -24,6 +24,8 @@ public struct DaemonLaunchConfig: Equatable, Sendable {
     ) -> DaemonLaunchConfig {
         var socket = environment["PANESET_SOCKET"] ?? UnixSocketClient.defaultSocketPath()
         var stateDir = environment["PANESET_STATE_DIR"]
+        var disableStage = environment["PANESET_DISABLE_STAGE"] == "1"
+        var extraArgs: [String] = []
 
         var i = 1
         while i < arguments.count {
@@ -38,9 +40,26 @@ public struct DaemonLaunchConfig: Equatable, Sendable {
                 i += 2
                 continue
             }
+            if arg == "--no-stage" {
+                disableStage = true
+                i += 1
+                continue
+            }
+            if arg == "--no-watchdog" || arg == "--mock" {
+                extraArgs.append(arg)
+                i += 1
+                continue
+            }
             i += 1
         }
-        return DaemonLaunchConfig(socketPath: socket, stateDir: stateDir)
+        if !disableStage && !extraArgs.contains("--no-watchdog") {
+            extraArgs.insert("--enable-stage", at: 0)
+        }
+        return DaemonLaunchConfig(
+            socketPath: socket,
+            stateDir: stateDir,
+            extraDaemonArgs: extraArgs
+        )
     }
 }
 
@@ -93,6 +112,9 @@ public final class DaemonSupervisor: @unchecked Sendable {
         }
 
         var effectiveEnv = ProcessInfo.processInfo.environment
+        if effectiveEnv["PANESET_HOST_PID"] == nil {
+            effectiveEnv["PANESET_HOST_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        }
         for (k, v) in config.extraDaemonEnv {
             effectiveEnv[k] = v
         }
@@ -111,9 +133,7 @@ public final class DaemonSupervisor: @unchecked Sendable {
         args.append(contentsOf: config.extraDaemonArgs)
         process.arguments = args
 
-        if !config.extraDaemonEnv.isEmpty {
-            process.environment = effectiveEnv
-        }
+        process.environment = effectiveEnv
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
 

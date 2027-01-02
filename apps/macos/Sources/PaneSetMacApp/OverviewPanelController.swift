@@ -40,6 +40,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
     var onOpenSettings: (() -> Void)?
     var onArrangementCommitted: ((OperationReport, DisplayArea?) -> Void)?
     var onLiveGroupReplaced: ((LiveGroupInfo?, DisplayArea?) -> Void)?
+    var onStageStartRequested: (([WindowId]) -> Void)?
 
     init(preferences: PreferencesStore, mediaCache: AppIconAndThumbnailCache) {
         self.preferences = preferences
@@ -688,6 +689,14 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         root.addSubview(confirmBtn)
 
         var controlsRight = confirmBtn.frame.minX - 10
+        if viewModel.selectedIds.count == 1 {
+            let stageBtn = makeChipButton("单窗演示", selected: false, palette: palette)
+            stageBtn.frame = NSRect(x: controlsRight - 76, y: rect.minY + 16, width: 76, height: 36)
+            stageBtn.target = self
+            stageBtn.action = #selector(handleStartStage)
+            root.addSubview(stageBtn)
+            controlsRight -= 84
+        }
         if viewModel.canReplaceLiveGroupSlot {
             let replaceBtn = makeChipButton("替换槽位  ⌘R", selected: false, palette: palette)
             replaceBtn.frame = NSRect(x: controlsRight - 104, y: rect.minY + 16, width: 104, height: 36)
@@ -986,6 +995,12 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
     @objc private func handleCancelReplace() {
         viewModel.cancelLiveGroupReplacement()
         render()
+    }
+    @objc private func handleStartStage() {
+        let ids = viewModel.selectedIds
+        guard !ids.isEmpty else { return }
+        dismiss(restorePreviousFocus: false)
+        onStageStartRequested?(ids)
     }
     @objc private func handleCloseButton() { dismiss(restorePreviousFocus: true) }
     @objc private func handleSettingsButton() { onOpenSettings?() }

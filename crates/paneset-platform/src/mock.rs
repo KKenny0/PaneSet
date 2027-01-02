@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 
@@ -6,17 +7,71 @@ use paneset_protocol::{
     DisplayArea, DisplayId, HiddenWindowRecord, HideMethod, PlatformCapabilities, Rect, WindowId,
     WindowIdentity, WindowInfo,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{
     EventStreamGuard, HideResult, PlatformDriver, PlatformError, PlatformEvent,
     deterministic_instance_token,
 };
 
+pub const MOCK_STATE_FILE_ENV: &str = "PANESET_MOCK_STATE_FILE";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MockDesktopSnapshot {
+    pub displays: Vec<DisplayArea>,
+    pub windows: Vec<WindowInfo>,
+    pub foreground: Option<WindowId>,
+}
+
 #[derive(Debug)]
 struct MockState {
     displays: Vec<DisplayArea>,
     windows: Vec<WindowInfo>,
     foreground: Option<WindowId>,
+    override_path: Option<PathBuf>,
+    last_override_bytes: Option<Vec<u8>>,
+}
+
+impl MockState {
+    fn new(
+        displays: Vec<DisplayArea>,
+        windows: Vec<WindowInfo>,
+        foreground: Option<WindowId>,
+        override_path: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            displays,
+            windows,
+            foreground,
+            override_path,
+            last_override_bytes: None,
+        }
+    }
+
+    fn sync_external_override(&mut self) {
+        let Some(path) = self.override_path.as_ref() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        // Why: only reload when the file bytes change so in-memory apply_batch/hide mutations survive between test edits.
+        if self.last_override_bytes.as_deref() == Some(bytes.as_slice()) {
+            return;
+        }
+        if let Ok(snapshot) = serde_json::from_slice::<MockDesktopSnapshot>(&bytes) {
+            self.displays = snapshot.displays;
+            self.windows = snapshot.windows;
+            self.foreground = snapshot.foreground;
+            self.last_override_bytes = Some(bytes);
+        }
+    }
+}
+
+fn env_override_path() -> Option<PathBuf> {
+    std::env::var_os(MOCK_STATE_FILE_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 pub struct MockPlatformDriver {
@@ -24,6 +79,52 @@ pub struct MockPlatformDriver {
 }
 
 impl MockPlatformDriver {
+    pub fn from_snapshot(snapshot: MockDesktopSnapshot, override_path: Option<PathBuf>) -> Self {
+        Self {
+            state: Mutex::new(MockState::new(
+                snapshot.displays,
+                snapshot.windows,
+                snapshot.foreground,
+                override_path,
+            )),
+        }
+    }
+
+    pub fn snapshot(&self) -> MockDesktopSnapshot {
+        let mut guard = self.state.lock().unwrap();
+        guard.sync_external_override();
+        MockDesktopSnapshot {
+            displays: guard.displays.clone(),
+            windows: guard.windows.clone(),
+            foreground: guard.foreground,
+        }
+    }
+
+    pub fn unplug_display(&self, id: DisplayId) -> bool {
+        let mut guard = self.state.lock().unwrap();
+        guard.sync_external_override();
+        if guard.displays.len() <= 1 || !guard.displays.iter().any(|d| d.id == id) {
+            return false;
+        }
+        guard.displays.retain(|d| d.id != id);
+        if !guard.displays.iter().any(|d| d.is_primary)
+            && let Some(first) = guard.displays.first_mut()
+        {
+            first.is_primary = true;
+        }
+        true
+    }
+
+    pub fn recreate_window_same_title(&self, id: WindowId, new_started_ticks: i64) -> bool {
+        let mut guard = self.state.lock().unwrap();
+        guard.sync_external_override();
+        let Some(win) = guard.windows.iter_mut().find(|w| w.identity.id == id) else {
+            return false;
+        };
+        win.identity.started_ticks = new_started_ticks;
+        win.identity.generation = 0;
+        true
+    }
     pub fn with_sample_desktop() -> Self {
         let displays = vec![
             DisplayArea {
@@ -103,11 +204,12 @@ impl MockPlatformDriver {
             },
         ];
         Self {
-            state: Mutex::new(MockState {
+            state: Mutex::new(MockState::new(
                 displays,
                 windows,
-                foreground: Some(WindowId(101)),
-            }),
+                Some(WindowId(101)),
+                env_override_path(),
+            )),
         }
     }
 
@@ -247,11 +349,12 @@ impl MockPlatformDriver {
             },
         ];
         Self {
-            state: Mutex::new(MockState {
+            state: Mutex::new(MockState::new(
                 displays,
                 windows,
-                foreground: Some(WindowId(101)),
-            }),
+                Some(WindowId(101)),
+                env_override_path(),
+            )),
         }
     }
 }
@@ -267,15 +370,21 @@ impl PlatformDriver for MockPlatformDriver {
     }
 
     fn list_displays(&self) -> Result<Vec<DisplayArea>, PlatformError> {
-        Ok(self.state.lock().unwrap().displays.clone())
+        let mut guard = self.state.lock().unwrap();
+        guard.sync_external_override();
+        Ok(guard.displays.clone())
     }
 
     fn list_windows(&self) -> Result<Vec<WindowInfo>, PlatformError> {
-        Ok(self.state.lock().unwrap().windows.clone())
+        let mut guard = self.state.lock().unwrap();
+        guard.sync_external_override();
+        Ok(guard.windows.clone())
     }
 
     fn foreground_window(&self) -> Option<WindowId> {
-        self.state.lock().unwrap().foreground
+        let mut guard = self.state.lock().unwrap();
+        guard.sync_external_override();
+        guard.foreground
     }
 
     fn apply_batch(&self, ops: &[WindowOp]) -> Vec<WindowOpResult> {
@@ -442,7 +551,8 @@ impl PlatformDriver for MockPlatformDriver {
         if identity.generation == 0 {
             return Err("窗口身份无效。".into());
         }
-        let guard = self.state.lock().unwrap();
+        let mut guard = self.state.lock().unwrap();
+        guard.sync_external_override();
         let live = guard.windows.iter().any(|w| {
             !w.elevated
                 && w.identity.id == identity.id
@@ -464,7 +574,8 @@ impl PlatformDriver for MockPlatformDriver {
         {
             return false;
         }
-        let guard = self.state.lock().unwrap();
+        let mut guard = self.state.lock().unwrap();
+        guard.sync_external_override();
         guard.windows.iter().any(|w| {
             !w.elevated
                 && w.identity.id == identity.id
@@ -504,5 +615,94 @@ mod tests {
         wrong_class.class_name = "OtherWindow".into();
         let wrong_token = deterministic_instance_token(&wrong_class);
         assert!(!driver.window_instance_matches(&wrong_class, wrong_token));
+    }
+
+    #[test]
+    fn mock_unplug_display_recreate_window_and_override_sync() {
+        let driver = MockPlatformDriver::with_sample_desktop();
+        assert!(driver.unplug_display(DisplayId(2)));
+        assert_eq!(driver.list_displays().unwrap().len(), 1);
+        assert!(!driver.unplug_display(DisplayId(1)));
+
+        let mut win103 = driver
+            .list_windows()
+            .unwrap()
+            .into_iter()
+            .find(|w| w.identity.id == WindowId(103))
+            .unwrap();
+        win103.identity.generation = 1;
+        let old_token = driver.bind_window_instance(&win103.identity).unwrap();
+        assert!(driver.window_instance_matches(&win103.identity, old_token));
+
+        assert!(driver.recreate_window_same_title(WindowId(103), 99_999));
+        let recreated = driver
+            .list_windows()
+            .unwrap()
+            .into_iter()
+            .find(|w| w.identity.id == WindowId(103))
+            .unwrap();
+        assert_eq!(recreated.title, win103.title);
+        assert_eq!(recreated.app_name, win103.app_name);
+        assert_eq!(recreated.identity.started_ticks, 99_999);
+        assert!(!driver.window_instance_matches(&win103.identity, old_token));
+
+        let temp_file =
+            std::env::temp_dir().join(format!("paneset-mock-override-{}.json", std::process::id()));
+        let mut snap = driver.snapshot();
+        let file_driver = MockPlatformDriver::from_snapshot(snap.clone(), Some(temp_file.clone()));
+        assert_eq!(file_driver.list_displays().unwrap().len(), 1);
+
+        let applied = file_driver.apply_batch(&[WindowOp {
+            window_id: WindowId(101),
+            pid: 1001,
+            target_bounds: Rect::new(10, 40, 800, 600),
+            current_bounds: Rect::new(120, 120, 1100, 820),
+            normal_bounds: None,
+            source_display: DisplayId(1),
+            target_display: DisplayId(1),
+            unmaximize: false,
+            restore_maximized: false,
+            raise: false,
+        }]);
+        assert!(applied[0].success);
+
+        snap.windows
+            .iter_mut()
+            .find(|w| w.identity.id == WindowId(101))
+            .unwrap()
+            .bounds = Rect::new(50, 50, 900, 700);
+        std::fs::write(&temp_file, serde_json::to_vec(&snap).unwrap()).unwrap();
+        let reloaded = file_driver.list_windows().unwrap();
+        assert_eq!(
+            reloaded
+                .iter()
+                .find(|w| w.identity.id == WindowId(101))
+                .unwrap()
+                .bounds,
+            Rect::new(50, 50, 900, 700)
+        );
+
+        let applied2 = file_driver.apply_batch(&[WindowOp {
+            window_id: WindowId(101),
+            pid: 1001,
+            target_bounds: Rect::new(0, 40, 1274, 1400),
+            current_bounds: Rect::new(50, 50, 900, 700),
+            normal_bounds: None,
+            source_display: DisplayId(1),
+            target_display: DisplayId(1),
+            unmaximize: false,
+            restore_maximized: false,
+            raise: false,
+        }]);
+        assert!(applied2[0].success);
+        let kept = file_driver.list_windows().unwrap();
+        assert_eq!(
+            kept.iter()
+                .find(|w| w.identity.id == WindowId(101))
+                .unwrap()
+                .bounds,
+            Rect::new(0, 40, 1274, 1400)
+        );
+        let _ = std::fs::remove_file(&temp_file);
     }
 }

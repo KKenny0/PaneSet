@@ -127,3 +127,147 @@ impl DaemonState {
         Ok(ResponsePayload::Operation(report))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stage;
+    use paneset_core::{PaneSetEngine, SnapshotStack, WindowIndex};
+    use paneset_platform::mock::{MockDesktopSnapshot, MockPlatformDriver};
+    use paneset_protocol::{Command, Rect};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    fn make_state(override_file: PathBuf, snapshots_file: PathBuf) -> DaemonState {
+        let base = MockPlatformDriver::with_sample_desktop();
+        let snap = base.snapshot();
+        std::fs::write(&override_file, serde_json::to_vec(&snap).unwrap()).unwrap();
+        let driver = MockPlatformDriver::from_snapshot(snap, Some(override_file));
+        let (snapshots, _) = SnapshotStack::load_or_create(snapshots_file, 16);
+        let mut state = DaemonState {
+            engine: PaneSetEngine::new(WindowIndex::new(), snapshots),
+            driver: Box::new(driver),
+            stage: stage::Session::Idle,
+            stage_monitor: None,
+            journal: None,
+            watchdog: None,
+            #[cfg(windows)]
+            inherited_watchdog: false,
+            #[cfg(any(windows, unix))]
+            attached: false,
+            started_at: Instant::now(),
+        };
+        state.refresh_full();
+        state
+    }
+
+    #[test]
+    fn in_process_review_privacy_unplug_fallback_undo_and_same_title_rejection() {
+        let dir = std::env::temp_dir().join(format!("ps-review-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let override_file = dir.join("mock_state.json");
+        let snapshots_file = dir.join("snapshots.json");
+        let dummy_sock = dir.join("dummy.sock");
+        let running = Arc::new(AtomicBool::new(true));
+
+        let mut state = make_state(override_file.clone(), snapshots_file);
+        let init_101 = state.engine.index.window(WindowId(101)).unwrap().bounds;
+        let init_103 = state.engine.index.window(WindowId(103)).unwrap().bounds;
+
+        let ResponsePayload::Review(bundle) = state
+            .prepare_review(
+                &[WindowId(101), WindowId(103)],
+                Some(DisplayId(2)),
+                ArrangementKind::Columns,
+                Some(12),
+            )
+            .expect("prepare review")
+        else {
+            panic!("expected Review");
+        };
+
+        let wire = serde_json::to_string(&bundle).unwrap();
+        assert_eq!(bundle.version, 2);
+        assert_eq!(bundle.display_id, DisplayId(2));
+        assert!(bundle.windows.iter().all(|w| w.instance.is_some()));
+        for forbidden in [
+            "\"title\"",
+            "\"app_name\"",
+            "Q4 Financial Model",
+            "Valuation_Summary",
+            "Excel",
+        ] {
+            assert!(
+                !wire.contains(forbidden),
+                "unexpected field/text {forbidden}"
+            );
+        }
+
+        let mut snap: MockDesktopSnapshot =
+            serde_json::from_slice(&std::fs::read(&override_file).unwrap()).unwrap();
+        snap.displays.retain(|d| d.id != DisplayId(2));
+        std::fs::write(&override_file, serde_json::to_vec(&snap).unwrap()).unwrap();
+
+        let ResponsePayload::Operation(report) = state
+            .restore_review(bundle.clone())
+            .expect("restore review fallback to primary")
+        else {
+            panic!("expected Operation");
+        };
+        assert!(report.all_succeeded());
+        assert!(report.snapshot_id.is_some());
+        assert_eq!(
+            state.engine.index.window(WindowId(101)).unwrap().bounds,
+            Rect::new(0, 40, 1274, 1400)
+        );
+        assert_eq!(
+            state.engine.index.window(WindowId(103)).unwrap().bounds,
+            Rect::new(1286, 40, 1274, 1400)
+        );
+
+        let ResponsePayload::Operation(undo_report) = state
+            .handle_command(Command::Undo { steps: 1 }, &running, &dummy_sock)
+            .expect("undo restore")
+        else {
+            panic!("expected Operation");
+        };
+        assert!(undo_report.all_succeeded());
+        assert_eq!(
+            state.engine.index.window(WindowId(101)).unwrap().bounds,
+            init_101
+        );
+        assert_eq!(
+            state.engine.index.window(WindowId(103)).unwrap().bounds,
+            init_103
+        );
+
+        let win103 = snap
+            .windows
+            .iter_mut()
+            .find(|w| w.identity.id == WindowId(103))
+            .unwrap();
+        assert_eq!(win103.title, "Valuation_Summary.xlsx");
+        assert_eq!(win103.app_name, "Excel");
+        win103.identity.started_ticks += 5000;
+        win103.identity.generation = 0;
+        std::fs::write(&override_file, serde_json::to_vec(&snap).unwrap()).unwrap();
+
+        let err = state
+            .restore_review(bundle)
+            .expect_err("recreated same-title window must fail with review-stale");
+        assert_eq!(err.code, "review-stale");
+        assert_eq!(
+            state.engine.index.window(WindowId(101)).unwrap().bounds,
+            init_101
+        );
+        assert_eq!(
+            state.engine.index.window(WindowId(103)).unwrap().bounds,
+            init_103
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

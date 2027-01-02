@@ -24,6 +24,13 @@ public enum PaneSetRPCError: Error, Equatable, Sendable, LocalizedError {
 public protocol PaneSetRPCClientProtocol: Sendable {
     func ping() throws
     func status() throws -> DaemonStatus
+    func stageCheck(allow: [WindowId]) throws -> StageCheck
+    func stageEnter(allow: [WindowId]) throws -> StageStatus
+    func stageStatus() throws -> StageStatus
+    func stageRelease(windowId: WindowId) throws -> StageStatus
+    func stageExit() throws -> StageStatus
+    func prepareReview(windowIds: [WindowId], displayId: DisplayId?, layout: ArrangementKind, gap: Int32?) throws -> ReviewBundle
+    func restoreReview(bundle: ReviewBundle) throws -> OperationReport
     func hudOverview() throws -> Overview
     func overview() throws -> Overview
     func listSnapshots() throws -> [SnapshotSummary]
@@ -160,6 +167,65 @@ public final class UnixSocketClient: PaneSetRPCClientProtocol, @unchecked Sendab
             throw PaneSetRPCError.protocolError("status 返回类型异常")
         }
         return status
+    }
+
+    public func stageCheck(allow: [WindowId]) throws -> StageCheck {
+        guard case let .stageCheck(check) = try send(.stageCheck(allow: allow)) else {
+            throw PaneSetRPCError.protocolError("stage-check 返回类型异常")
+        }
+        return check
+    }
+
+    public func stageEnter(allow: [WindowId]) throws -> StageStatus {
+        guard case let .stage(status) = try send(.stageEnter(allow: allow)) else {
+            throw PaneSetRPCError.protocolError("stage-enter 返回类型异常")
+        }
+        return status
+    }
+
+    public func stageStatus() throws -> StageStatus {
+        guard case let .stage(status) = try send(.stageStatus) else {
+            throw PaneSetRPCError.protocolError("stage-status 返回类型异常")
+        }
+        return status
+    }
+
+    public func stageRelease(windowId: WindowId) throws -> StageStatus {
+        guard case let .stage(status) = try send(.stageRelease(windowId: windowId)) else {
+            throw PaneSetRPCError.protocolError("stage-release 返回类型异常")
+        }
+        return status
+    }
+
+    public func stageExit() throws -> StageStatus {
+        guard case let .stage(status) = try send(.stageExit) else {
+            throw PaneSetRPCError.protocolError("stage-exit 返回类型异常")
+        }
+        return status
+    }
+
+    public func prepareReview(
+        windowIds: [WindowId],
+        displayId: DisplayId?,
+        layout: ArrangementKind,
+        gap: Int32?
+    ) throws -> ReviewBundle {
+        guard case let .review(bundle) = try send(.prepareReview(
+            windowIds: windowIds,
+            displayId: displayId,
+            layout: layout,
+            gap: gap
+        )) else {
+            throw PaneSetRPCError.protocolError("prepare-review 返回类型异常")
+        }
+        return bundle
+    }
+
+    public func restoreReview(bundle: ReviewBundle) throws -> OperationReport {
+        guard case let .operation(report) = try send(.restoreReview(bundle: bundle)) else {
+            throw PaneSetRPCError.protocolError("restore-review 返回类型异常")
+        }
+        return report
     }
 
     public func hudOverview() throws -> Overview {
