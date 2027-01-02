@@ -897,7 +897,7 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
                     .entry(rec.pid)
                     .or_insert_with(|| {
                         if rec.pid == 0 || ffi::pid_start_ticks(rec.pid) <= 0 {
-                            return Ok(());
+                            return Err("应用进程已退出。".into());
                         }
                         let Some(app) = ffi::ax_create_application(rec.pid as i32) else {
                             return Err("无法定位应用进程。".into());
@@ -941,23 +941,11 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
                 .get(&rec.pid)
                 .and_then(|wins| wins.get(&(rec.window_id.0 as u32)))
             else {
-                let confirmed_gone = rec.pid == 0
-                    || ffi::pid_start_ticks(rec.pid) <= 0
-                    || cg_window_entry_by_id(rec.window_id.0 as u32).is_none();
-                if confirmed_gone {
-                    unmark_parked(rec.window_id);
-                    return WindowOpResult {
-                        window_id: rec.window_id,
-                        success: true,
-                        elevated: false,
-                        message: "窗口已关闭，无需恢复。".into(),
-                    };
-                }
                 return WindowOpResult {
                     window_id: rec.window_id,
                     success: false,
                     elevated: false,
-                    message: "窗口仍存在但无法通过 AX 定位。".into(),
+                    message: "窗口已关闭或无法定位。".into(),
                 };
             };
             let err = ffi::ax_set_point(
