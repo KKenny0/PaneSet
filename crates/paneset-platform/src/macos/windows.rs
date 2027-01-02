@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
-use paneset_core::{WindowOp, WindowOpResult};
+use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{
     DisplayArea, DisplayId, HiddenWindowRecord, HideMethod, Point, Rect, WindowId, WindowIdentity,
     WindowInfo,
@@ -1012,6 +1012,109 @@ fn display_for_rect(rect: Rect, displays: &[DisplayArea]) -> DisplayId {
         .map_or(DisplayId(0), |d| d.id)
 }
 
+pub(crate) fn encode_scroll_wheel_axes(delta: i16, horizontal: bool) -> (i32, i32) {
+    if delta == 0 {
+        return (0, 0);
+    }
+    let lines = if delta.abs() >= 120 {
+        i32::from(delta) / 40
+    } else {
+        i32::from(delta)
+    };
+    if horizontal { (0, lines) } else { (lines, 0) }
+}
+
+pub(crate) fn target_center_unoccluded(
+    onscreen_front_to_back: &[(u32, Rect)],
+    target_wid: u32,
+) -> Option<(Point, Rect)> {
+    let target_pos = onscreen_front_to_back
+        .iter()
+        .position(|&(wid, _)| wid == target_wid)?;
+    let (_, bounds) = onscreen_front_to_back[target_pos];
+    if bounds.width <= 0 || bounds.height <= 0 {
+        return None;
+    }
+    let center = Point::new(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    let occluded = onscreen_front_to_back[..target_pos]
+        .iter()
+        .any(|&(_, higher)| higher.contains(center));
+    if occluded {
+        return None;
+    }
+    Some((center, bounds))
+}
+
+pub fn is_paneset_injected_scroll_user_data(user_data: i64) -> bool {
+    user_data == ffi::PANESET_SYNC_SCROLL_EVENT_MAGIC
+}
+
+pub fn send_unfocused_wheel(
+    target: WindowId,
+    delta: i16,
+    horizontal: bool,
+    _strategy: SyncScrollStrategy,
+) -> Result<(), PlatformError> {
+    if !ffi::is_accessibility_trusted() {
+        return Err(PlatformError::PermissionDenied(
+            "缺少 macOS 辅助功能权限，无法投递非聚焦滚动事件。".into(),
+        ));
+    }
+    if delta == 0 {
+        return Ok(());
+    }
+    let target_wid = u32::try_from(target.0)
+        .map_err(|_| PlatformError::OsError("无效的 macOS 窗口编号。".into()))?;
+    let onscreen = collect_cg_windows(
+        ffi::kCGWindowListOptionOnScreenOnly | ffi::kCGWindowListExcludeDesktopElements,
+        std::process::id(),
+    );
+    let z_rects: Vec<(u32, Rect)> = onscreen.iter().map(|e| (e.window_id, e.bounds)).collect();
+    let Some((center, _)) = target_center_unoccluded(&z_rects, target_wid) else {
+        return Err(PlatformError::OsError(
+            "目标窗口不可见或中心区域被遮挡，已拒绝非聚焦滚动以避免误投递给前台窗口。".into(),
+        ));
+    };
+    let pid = onscreen
+        .iter()
+        .find(|e| e.window_id == target_wid)
+        .map(|e| e.pid)
+        .filter(|&p| p > 0)
+        .ok_or_else(|| PlatformError::OsError("无法定位目标窗口所属进程。".into()))?;
+
+    let (wheel1, wheel2) = encode_scroll_wheel_axes(delta, horizontal);
+    let raw_event = unsafe {
+        ffi::CGEventCreateScrollWheelEvent2(
+            std::ptr::null(),
+            ffi::kCGScrollEventUnitLine,
+            2,
+            wheel1,
+            wheel2,
+            0,
+        )
+    };
+    let Some(event) = (unsafe { ffi::CfOwned::from_raw(raw_event) }) else {
+        return Err(PlatformError::OsError("创建 CGEvent 滚动事件失败。".into()));
+    };
+    unsafe {
+        ffi::CGEventSetLocation(
+            event.as_mut_ptr(),
+            ffi::CGPoint {
+                x: f64::from(center.x),
+                y: f64::from(center.y),
+            },
+        );
+        // Why: stamp a dedicated user-data marker so active monitors drop reflected events.
+        ffi::CGEventSetIntegerValueField(
+            event.as_mut_ptr(),
+            ffi::kCGEventSourceUserData,
+            ffi::PANESET_SYNC_SCROLL_EVENT_MAGIC,
+        );
+        ffi::CGEventPostToPid(pid as i32, event.as_mut_ptr());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,5 +1180,44 @@ mod tests {
         assert!(is_excluded_self_or_host_pid(5000, 5001, Some(5000)));
         assert!(!is_excluded_self_or_host_pid(6002, 5001, Some(5000)));
         assert!(!is_excluded_self_or_host_pid(5000, 5001, None));
+    }
+
+    #[test]
+    fn encodes_vertical_horizontal_and_reversed_scroll_axes() {
+        assert_eq!(encode_scroll_wheel_axes(0, false), (0, 0));
+        assert_eq!(encode_scroll_wheel_axes(-120, false), (-3, 0));
+        assert_eq!(encode_scroll_wheel_axes(120, false), (3, 0));
+        assert_eq!(encode_scroll_wheel_axes(-120, true), (0, -3));
+        assert_eq!(encode_scroll_wheel_axes(120, true), (0, 3));
+        assert_eq!(encode_scroll_wheel_axes(-2, false), (-2, 0));
+        assert_eq!(encode_scroll_wheel_axes(4, true), (0, 4));
+    }
+
+    #[test]
+    fn rejects_occluded_target_center_and_accepts_unoccluded_window() {
+        let target = Rect::new(0, 0, 400, 400);
+        let covering = Rect::new(150, 150, 300, 300);
+        let side = Rect::new(420, 0, 400, 400);
+
+        let occluded = vec![(10, covering), (20, target)];
+        assert_eq!(target_center_unoccluded(&occluded, 20), None);
+
+        let unoccluded_with_lower = vec![(30, side), (20, target), (10, covering)];
+        assert_eq!(
+            target_center_unoccluded(&unoccluded_with_lower, 20),
+            Some((Point::new(200, 200), target))
+        );
+        assert_eq!(target_center_unoccluded(&unoccluded_with_lower, 99), None);
+    }
+
+    #[test]
+    fn detects_paneset_injected_scroll_echo_marker() {
+        assert!(is_paneset_injected_scroll_user_data(
+            ffi::PANESET_SYNC_SCROLL_EVENT_MAGIC
+        ));
+        assert!(!is_paneset_injected_scroll_user_data(0));
+        assert!(!is_paneset_injected_scroll_user_data(
+            ffi::PANESET_SYNC_SCROLL_EVENT_MAGIC + 1
+        ));
     }
 }

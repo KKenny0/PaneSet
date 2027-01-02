@@ -319,4 +319,64 @@ final class ShortcutRecorderAndSettingsTests: XCTestCase {
             LoginItemRegistrationState.notRegistered.statusDescription
         )
     }
+
+    func testSettingsControlsExposeVoiceOverAccessibilityMetadata() throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = HotkeySettingsStore(userDefaults: defaults)
+        let controller = SettingsWindowController(
+            settings: store,
+            paletteProvider: { .palette(for: .light) },
+            accessibilityProvider: { AccessibilityDisplaySettings() },
+            screenCaptureAuthorizedProvider: { false },
+            requestScreenCaptureHandler: {}
+        )
+        guard let window = controller.window else {
+            return XCTFail("expected Settings NSWindow")
+        }
+        defer { window.close() }
+
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        controller.selectSection(.hotkeys)
+
+        XCTAssertEqual(controller.sidebarButtons.count, SettingsSection.allCases.count)
+        for section in SettingsSection.allCases {
+            let btn = try XCTUnwrap(controller.sidebarButtons[section])
+            XCTAssertEqual(btn.accessibilityLabel(), section.title)
+            XCTAssertEqual(btn.accessibilityRole(), .button)
+            XCTAssertEqual(btn.accessibilityValue() as? String, section == .hotkeys ? "已选中" : "未选中")
+        }
+
+        let row = try XCTUnwrap(controller.shortcutRows[.openOverview])
+        XCTAssertEqual(row.infoButton.accessibilityRole(), .button)
+        XCTAssertEqual(row.infoButton.accessibilityLabel(), "查看「打开窗口总览」说明")
+        XCTAssertEqual(row.infoButton.accessibilityValue() as? String, "已收起")
+        XCTAssertEqual(row.enableSwitch.accessibilityLabel(), "启用「打开窗口总览」快捷键")
+
+        XCTAssertEqual(row.recorderButton.accessibilityRole(), .button)
+        XCTAssertEqual(row.recorderButton.accessibilityLabel(), "设置「打开窗口总览」快捷键")
+        XCTAssertEqual(
+            row.recorderButton.accessibilityValue() as? String,
+            store.binding(for: .openOverview).combo.displayString
+        )
+
+        row.recorderButton.beginRecording()
+        XCTAssertEqual(row.recorderButton.accessibilityValue() as? String, "正在录制快捷键")
+        row.recorderButton.cancelRecording()
+
+        store.setEnabled(false, for: .openOverview)
+        controller.render()
+        let disabledRow = try XCTUnwrap(controller.shortcutRows[.openOverview])
+        XCTAssertEqual(disabledRow.recorderButton.accessibilityValue() as? String, "已禁用")
+
+        controller.selectSection(.general)
+        let loginSwitch = try XCTUnwrap(controller.loginItemSwitch)
+        XCTAssertEqual(loginSwitch.accessibilityLabel(), "登录时自动启动")
+        let resetBtn = try XCTUnwrap(controller.resetSectionButton)
+        XCTAssertEqual(resetBtn.accessibilityLabel(), "恢复「常规」默认设置")
+    }
 }

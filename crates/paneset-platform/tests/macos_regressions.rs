@@ -6,10 +6,10 @@ mod macos_tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use paneset_core::WindowOp;
-    use paneset_platform::PlatformDriver;
+    use paneset_core::{SyncScrollStrategy, WindowOp};
     use paneset_platform::macos::MacOsDriver;
     use paneset_platform::macos::instances::{bind_review, review_matches};
+    use paneset_platform::{PlatformDriver, PlatformError};
     use paneset_protocol::{DisplayId, Rect, WindowId};
 
     struct ChildGuard(Child);
@@ -368,5 +368,22 @@ print("\(Int(v.origin.x.rounded())),\(cgY),\(Int(v.size.width.rounded())),\(Int(
         drop(stdin);
         let status = child.0.wait().expect("wait swift host exit");
         assert!(status.success(), "swift host exited with {status}");
+    }
+
+    #[test]
+    fn unfocused_wheel_enforces_accessibility_and_target_guards() {
+        let driver = MacOsDriver::new();
+        let caps = driver.capabilities();
+        let result = driver.send_unfocused_wheel(
+            WindowId(u32::MAX as u64),
+            -120,
+            false,
+            SyncScrollStrategy::ChildAtCenter,
+        );
+        match result {
+            Err(PlatformError::PermissionDenied(_)) => assert!(!caps.accessibility_trusted),
+            Err(PlatformError::OsError(_)) => assert!(caps.accessibility_trusted),
+            other => panic!("unexpected unfocused wheel result: {other:?}"),
+        }
     }
 }

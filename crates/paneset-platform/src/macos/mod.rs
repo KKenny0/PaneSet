@@ -68,14 +68,12 @@ impl PlatformDriver for MacOsDriver {
 
     fn send_unfocused_wheel(
         &self,
-        _target: WindowId,
-        _delta: i16,
-        _horizontal: bool,
-        _strategy: SyncScrollStrategy,
+        target: WindowId,
+        delta: i16,
+        horizontal: bool,
+        strategy: SyncScrollStrategy,
     ) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported(
-            "macOS 非聚焦同步滚动将在 Milestone E 实测后启用".into(),
-        ))
+        windows::send_unfocused_wheel(target, delta, horizontal, strategy)
     }
 
     fn hide_windows(&self, window_ids: &[WindowId]) -> Vec<HideResult> {
@@ -105,4 +103,12 @@ impl PlatformDriver for MacOsDriver {
     fn window_instance_matches(&self, identity: &WindowIdentity, instance: u64) -> bool {
         instances::review_matches(identity, instance)
     }
+}
+
+pub fn cursor_location() -> Option<(f64, f64)> {
+    ffi::cursor_location().map(|pt| (pt.x, pt.y))
+}
+
+pub fn is_paneset_injected_scroll_user_data(user_data: i64) -> bool {
+    windows::is_paneset_injected_scroll_user_data(user_data)
 }

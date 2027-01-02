@@ -297,6 +297,9 @@ final class LiveGroupChromeController: NSObject {
 
         let grip = ToolbarDragGripView(frame: NSRect(x: 8, y: 6, width: 20, height: 28))
         grip.dotColor = NSColor(rgbaHex: palette.fgInactive)
+        grip.setAccessibilityElement(true)
+        grip.setAccessibilityRole(.handle)
+        grip.setAccessibilityLabel("拖动活组工具条")
         grip.onDragDelta = { [weak self] dx, dy in
             self?.moveToolbarBy(dx: dx, dy: dy)
         }
@@ -425,6 +428,9 @@ final class LiveGroupChromeController: NSObject {
         }
         btn.target = self
         btn.action = action
+        btn.setAccessibilityRole(.button)
+        btn.setAccessibilityLabel(title)
+        btn.setAccessibilityValue(active ? "已开启" : (enabledStyle ? "可用" : "暂不支持"))
         return btn
     }
 
@@ -503,6 +509,9 @@ private final class SeamHandlePanel: NSPanel {
         handleView.palette = palette
         handleView.onDragMoved = onDragMoved
         handleView.onDragEnded = onDragEnded
+        handleView.setAccessibilityElement(true)
+        handleView.setAccessibilityRole(.splitter)
+        handleView.setAccessibilityLabel("活组中缝 \(seamIndex + 1) 调整把手")
         handleView.needsDisplay = true
     }
 }

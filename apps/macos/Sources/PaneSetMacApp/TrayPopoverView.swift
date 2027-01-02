@@ -93,6 +93,7 @@ final class TrayPopoverView: NSView {
         let statusLabel = makeLabel(statusText, size: 12, weight: .medium, color: statusColor)
         statusLabel.alignment = .right
         statusLabel.frame = NSRect(x: cardWidth - 140, y: 6, width: 138, height: 18)
+        statusLabel.setAccessibilityLabel("连接与权限状态：\(statusText)")
         header.addSubview(statusLabel)
         addSubview(header)
         y += 36
@@ -247,6 +248,8 @@ final class TrayPopoverView: NSView {
                 btn.tag = idx
                 btn.target = self
                 btn.action = #selector(handleSnapshotClick(_:))
+                btn.setAccessibilityRole(.button)
+                btn.setAccessibilityLabel("恢复快照 \(snap.label)，共 \(snap.windowCount) 扇窗口")
                 addSubview(btn)
                 snapY += 34
             }
@@ -283,6 +286,9 @@ final class TrayPopoverView: NSView {
         btn.tag = Int(action.rawValue)
         btn.target = self
         btn.action = #selector(handleActionClick(_:))
+        btn.setAccessibilityRole(.button)
+        btn.setAccessibilityLabel(action.title)
+        btn.setAccessibilityValue(binding.enabled ? binding.combo.displayString : "已禁用")
         container.addSubview(btn)
 
         let caps = binding.enabled ? binding.combo.keyCaps : ["已禁用"]

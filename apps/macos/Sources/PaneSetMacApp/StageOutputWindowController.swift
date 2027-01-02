@@ -108,6 +108,8 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let surfaceView: StageSurfaceView
     private let overlayView: NSView
+    private let sourceBarView: NSView
+    private let sourceStackView: NSStackView
     private let messageLabel: NSTextField
     private let authorizeButton: NSButton
     private let exitButton: NSButton
@@ -139,6 +141,8 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
         )
         self.surfaceView = StageSurfaceView(frame: NSRect(origin: .zero, size: initialRect.size))
         self.overlayView = NSView(frame: NSRect(origin: .zero, size: initialRect.size))
+        self.sourceBarView = NSView(frame: .zero)
+        self.sourceStackView = NSStackView(views: [])
         self.messageLabel = NSTextField(wrappingLabelWithString: "")
         self.authorizeButton = NSButton(title: "授权屏幕录制…", target: nil, action: nil)
         self.exitButton = NSButton(title: "退出零泄密演示", target: nil, action: nil)
@@ -202,6 +206,34 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
         ])
 
         surfaceView.addSubview(overlayView)
+
+        sourceBarView.wantsLayer = true
+        sourceBarView.layer?.backgroundColor = CGColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 0.92)
+        sourceBarView.layer?.cornerRadius = 10
+        sourceBarView.translatesAutoresizingMaskIntoConstraints = false
+        sourceBarView.isHidden = true
+
+        sourceStackView.orientation = .horizontal
+        sourceStackView.spacing = 8
+        sourceStackView.alignment = .centerY
+        sourceStackView.translatesAutoresizingMaskIntoConstraints = false
+        sourceBarView.addSubview(sourceStackView)
+        surfaceView.addSubview(sourceBarView)
+
+        NSLayoutConstraint.activate([
+            sourceStackView.leadingAnchor.constraint(equalTo: sourceBarView.leadingAnchor, constant: 10),
+            sourceStackView.trailingAnchor.constraint(equalTo: sourceBarView.trailingAnchor, constant: -10),
+            sourceStackView.topAnchor.constraint(equalTo: sourceBarView.topAnchor, constant: 6),
+            sourceStackView.bottomAnchor.constraint(equalTo: sourceBarView.bottomAnchor, constant: -6),
+            sourceBarView.centerXAnchor.constraint(equalTo: surfaceView.centerXAnchor),
+            sourceBarView.bottomAnchor.constraint(equalTo: surfaceView.bottomAnchor, constant: -16),
+        ])
+
+        authorizeButton.setAccessibilityLabel("授权屏幕录制权限")
+        exitButton.setAccessibilityLabel("退出零泄密演示")
+        messageLabel.setAccessibilityLabel("演示输出状态")
+        sourceBarView.setAccessibilityLabel("演示源切换栏")
+
         window.contentView = surfaceView
         syncViewToStateMachine()
     }
@@ -211,10 +243,15 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
     }
 
     func present(source: StageSource, client: PaneSetRPCClientProtocol) {
+        present(sources: [source], client: client)
+    }
+
+    func present(sources: [StageSource], client: PaneSetRPCClientProtocol) {
+        guard !sources.isEmpty else { return }
         stopCapturePipeline()
         rpcClient = client
         let authorized = mediaCache.isScreenCaptureAuthorized
-        stateMachine.beginSession(source: source, screenCaptureAuthorized: authorized)
+        stateMachine.beginSession(sources: sources, activeIndex: 0, screenCaptureAuthorized: authorized)
         syncViewToStateMachine()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -418,9 +455,13 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
             }
             if case let .blackout(source?, .permissionDenied, _) = stateMachine.mode,
                status.phase == .active,
-               status.sources.contains(where: { $0.identity == source.identity && $0.token == source.token })
+               let idx = status.sources.firstIndex(where: { $0.identity == source.identity && $0.token == source.token })
             {
-                stateMachine.beginSession(source: source, screenCaptureAuthorized: true)
+                stateMachine.beginSession(
+                    sources: status.sources,
+                    activeIndex: idx,
+                    screenCaptureAuthorized: true
+                )
                 syncViewToStateMachine()
                 if case let .awaitingFirstFrame(activeSource, epoch) = stateMachine.mode {
                     startSingleWindowCapture(source: activeSource, sessionEpoch: epoch)
@@ -430,6 +471,8 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
             if stateMachine.shouldClearFrameContentsImmediately {
                 stopCapturePipeline()
                 syncViewToStateMachine()
+            } else {
+                refreshSourceSwitcherBar()
             }
         } catch {
             stateMachine.handleDaemonDisconnected()
@@ -472,7 +515,71 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
             authorizeButton.isHidden = !reason.requiresPermissionAction
             overlayView.isHidden = false
         }
+        refreshSourceSwitcherBar()
         onStateChanged?(stateMachine.mode)
+    }
+
+    private func refreshSourceSwitcherBar() {
+        for view in sourceStackView.arrangedSubviews {
+            sourceStackView.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        let sources = stateMachine.availableSources
+        guard stateMachine.mode != .idle, sources.count > 1 else {
+            sourceBarView.isHidden = true
+            return
+        }
+        for idx in sources.indices {
+            let isSelected = idx == stateMachine.activeSourceIndex
+            let btn = NSButton(title: "演示源 \(idx + 1)", target: self, action: #selector(handleSwitchSource(_:)))
+            btn.tag = idx
+            btn.isBordered = false
+            btn.wantsLayer = true
+            btn.layer?.cornerRadius = 6
+            btn.layer?.backgroundColor = (isSelected
+                ? NSColor(calibratedRed: 0.16, green: 0.45, blue: 0.92, alpha: 1.0)
+                : NSColor(white: 0.20, alpha: 1.0)).cgColor
+            btn.contentTintColor = .white
+            btn.font = NSFont.systemFont(ofSize: 12, weight: isSelected ? .semibold : .medium)
+            btn.setAccessibilityRole(.button)
+            btn.setAccessibilityLabel("切换至演示源 \(idx + 1)")
+            btn.setAccessibilityValue(isSelected ? "当前演示源" : "未选中")
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 72),
+                btn.heightAnchor.constraint(equalToConstant: 26),
+            ])
+            sourceStackView.addArrangedSubview(btn)
+        }
+        let exitCompact = NSButton(title: "退出", target: self, action: #selector(handleExitStage))
+        exitCompact.isBordered = false
+        exitCompact.wantsLayer = true
+        exitCompact.layer?.cornerRadius = 6
+        exitCompact.layer?.backgroundColor = NSColor(white: 0.28, alpha: 1.0).cgColor
+        exitCompact.contentTintColor = .white
+        exitCompact.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        exitCompact.setAccessibilityLabel("退出零泄密演示")
+        exitCompact.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            exitCompact.widthAnchor.constraint(greaterThanOrEqualToConstant: 52),
+            exitCompact.heightAnchor.constraint(equalToConstant: 26),
+        ])
+        sourceStackView.addArrangedSubview(exitCompact)
+        sourceBarView.isHidden = false
+    }
+
+    @objc private func handleSwitchSource(_ sender: NSButton) {
+        let index = sender.tag
+        guard index >= 0, index < stateMachine.availableSources.count else { return }
+        stopCapturePipeline()
+        _ = stateMachine.switchSource(
+            to: index,
+            screenCaptureAuthorized: mediaCache.isScreenCaptureAuthorized
+        )
+        syncViewToStateMachine()
+        if case let .awaitingFirstFrame(activeSource, epoch) = stateMachine.mode {
+            startSingleWindowCapture(source: activeSource, sessionEpoch: epoch)
+        }
     }
 
     private func configureButton(

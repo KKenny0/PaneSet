@@ -193,7 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             let status = try client.stageEnter(allow: allow)
-            guard let primarySource = status.sources.first else {
+            guard !status.sources.isEmpty else {
                 _ = try? client.stageExit()
                 undoToast?.showWarning(
                     message: "未获取到可采集的演示窗口身份",
@@ -204,7 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 refreshStatus()
                 return
             }
-            stageOutputWindow?.present(source: primarySource, client: client)
+            stageOutputWindow?.present(sources: status.sources, client: client)
             refreshStatus()
         } catch {
             undoToast?.showWarning(

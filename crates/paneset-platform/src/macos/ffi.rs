@@ -21,6 +21,10 @@ pub type CGDisplayChangeSummaryFlags = u32;
 pub type CGError = i32;
 pub type CGWindowID = u32;
 pub type CGWindowListOption = u32;
+pub type CGEventRef = *mut c_void;
+pub type CGEventSourceRef = *const c_void;
+pub type CGScrollEventUnit = u32;
+pub type CGEventField = u32;
 pub type CGDisplayReconfigurationCallBack = unsafe extern "C" fn(
     display: CGDirectDisplayID,
     flags: CGDisplayChangeSummaryFlags,
@@ -48,6 +52,9 @@ pub const kCGWindowListOptionOnScreenOnly: CGWindowListOption = 1 << 0;
 pub const kCGWindowListOptionIncludingWindow: CGWindowListOption = 1 << 3;
 pub const kCGWindowListExcludeDesktopElements: CGWindowListOption = 1 << 4;
 pub const kCGDisplayBeginConfigurationFlag: CGDisplayChangeSummaryFlags = 1 << 0;
+pub const kCGScrollEventUnitLine: CGScrollEventUnit = 1;
+pub const kCGEventSourceUserData: CGEventField = 42;
+pub const PANESET_SYNC_SCROLL_EVENT_MAGIC: i64 = 0x5053_4554_5343_524C;
 
 pub const kAXErrorSuccess: AXError = 0;
 pub const kAXValueCGPointType: AXValueType = 1;
@@ -215,6 +222,20 @@ unsafe extern "C" {
         callback: CGDisplayReconfigurationCallBack,
         user_info: *mut c_void,
     ) -> CGError;
+    pub fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
+    pub fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+    pub fn CGEventCreateScrollWheelEvent2(
+        source: CGEventSourceRef,
+        units: CGScrollEventUnit,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
+    ) -> CGEventRef;
+    pub fn CGEventSetLocation(event: CGEventRef, location: CGPoint);
+    pub fn CGEventSetIntegerValueField(event: CGEventRef, field: CGEventField, value: i64);
+    pub fn CGEventGetIntegerValueField(event: CGEventRef, field: CGEventField) -> i64;
+    pub fn CGEventPostToPid(pid: i32, event: CGEventRef);
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -421,6 +442,12 @@ pub unsafe fn dict_get_rect(dict: CFDictionaryRef, key: &str) -> Option<CGRect> 
 
 pub fn is_accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
+}
+
+pub fn cursor_location() -> Option<CGPoint> {
+    let raw = unsafe { CGEventCreate(ptr::null()) };
+    let owned = unsafe { CfOwned::from_raw(raw) }?;
+    Some(unsafe { CGEventGetLocation(owned.as_mut_ptr()) })
 }
 
 pub fn ax_create_application(pid: i32) -> Option<CfOwned> {

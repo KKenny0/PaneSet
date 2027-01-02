@@ -16,6 +16,7 @@ public final class FocusableInfoButton: NSButton {
 @MainActor
 public final class ShortcutRecorderButton: NSButton {
     public private(set) var isRecording: Bool = false
+    public var actionTitle: String
     public var combo: HotkeyCombo
     public var bindingEnabled: Bool
     public var palette: ThemePalette
@@ -28,10 +29,12 @@ public final class ShortcutRecorderButton: NSButton {
 
     public init(
         frame: NSRect,
+        actionTitle: String = "",
         combo: HotkeyCombo,
         bindingEnabled: Bool,
         palette: ThemePalette
     ) {
+        self.actionTitle = actionTitle
         self.combo = combo
         self.bindingEnabled = bindingEnabled
         self.palette = palette
@@ -177,6 +180,10 @@ public final class ShortcutRecorderButton: NSButton {
             layer?.borderWidth = 1
             layer?.borderColor = NSColor(rgbaHex: palette.rule).cgColor
         }
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(actionTitle.isEmpty ? "快捷键录制按钮" : "设置「\(actionTitle)」快捷键")
+        setAccessibilityValue(isRecording ? "正在录制快捷键" : (bindingEnabled ? combo.displayString : "已禁用"))
+        setAccessibilityHelp("按下回车开始录制，按 Shift+Tab 返回说明按钮，按 Delete 禁用")
     }
 }
 
@@ -209,6 +216,7 @@ public final class ShortcutRowView: NSView {
         self.infoButton = FocusableInfoButton(frame: NSRect(x: 132, y: 8, width: 22, height: 22))
         self.recorderButton = ShortcutRecorderButton(
             frame: NSRect(x: frame.width - 196, y: 5, width: 136, height: 28),
+            actionTitle: action.title,
             combo: binding.combo,
             bindingEnabled: binding.enabled,
             palette: palette
@@ -230,6 +238,10 @@ public final class ShortcutRowView: NSView {
         infoButton.font = NSFont.systemFont(ofSize: 13, weight: .regular)
         infoButton.contentTintColor = NSColor(rgbaHex: isInfoExpanded ? palette.accent : palette.fgNote)
         infoButton.toolTip = action.scopeDescription
+        infoButton.setAccessibilityRole(.button)
+        infoButton.setAccessibilityLabel("查看「\(action.title)」说明")
+        infoButton.setAccessibilityValue(isInfoExpanded ? "已展开" : "已收起")
+        infoButton.setAccessibilityHelp(action.scopeDescription)
         infoButton.target = self
         infoButton.action = #selector(handleInfoClicked)
         addSubview(infoButton)
@@ -243,6 +255,7 @@ public final class ShortcutRowView: NSView {
         addSubview(recorderButton)
 
         enableSwitch.state = binding.enabled ? .on : .off
+        enableSwitch.setAccessibilityLabel("启用「\(action.title)」快捷键")
         enableSwitch.target = self
         enableSwitch.action = #selector(handleSwitchChanged(_:))
         addSubview(enableSwitch)
@@ -276,6 +289,8 @@ public final class ShortcutRowView: NSView {
                 btn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
                 btn.contentTintColor = NSColor(rgbaHex: palette.accent)
                 btn.frame = NSRect(x: frame.width - 106, y: subY - 2, width: 106, height: 20)
+                btn.setAccessibilityRole(.button)
+                btn.setAccessibilityLabel("应用「\(action.title)」建议快捷键 \(suggestionTitle)")
                 addSubview(btn)
                 self.suggestionButton = btn
             }
@@ -309,6 +324,7 @@ public final class SettingsWindowController: NSWindowController {
     public let settings: HotkeySettingsStore
     public let loginItemManager: LoginItemManaging
     public private(set) var selectedSection: SettingsSection = .hotkeys
+    public private(set) var sidebarButtons: [SettingsSection: NSButton] = [:]
     public private(set) var shortcutRows: [GlobalHotkeyAction: ShortcutRowView] = [:]
     public private(set) var loginItemSwitch: NSSwitch?
     public private(set) var loginItemStatusLabel: NSTextField?
@@ -398,6 +414,7 @@ public final class SettingsWindowController: NSWindowController {
         guard let window else { return }
         let palette = paletteProvider()
         let acc = accessibilityProvider()
+        sidebarButtons.removeAll()
         shortcutRows.removeAll()
         loginItemSwitch = nil
         loginItemStatusLabel = nil
@@ -478,6 +495,8 @@ public final class SettingsWindowController: NSWindowController {
         closeBtn.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         closeBtn.contentTintColor = NSColor(rgbaHex: palette.fgSoft)
         closeBtn.frame = NSRect(x: upperRect.maxX - 36, y: upperRect.minY + 16, width: 24, height: 24)
+        closeBtn.setAccessibilityRole(.button)
+        closeBtn.setAccessibilityLabel("关闭设置窗口")
         root.addSubview(closeBtn)
 
         switch selectedSection {
@@ -518,6 +537,9 @@ public final class SettingsWindowController: NSWindowController {
             guideBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
             guideBtn.contentTintColor = NSColor(rgbaHex: showPanelShortcutsGuide ? palette.accent : palette.fgSoft)
             guideBtn.frame = NSRect(x: contentX, y: lowerRect.minY + 15, width: 124, height: 24)
+            guideBtn.setAccessibilityRole(.button)
+            guideBtn.setAccessibilityLabel("选窗面板快捷键说明")
+            guideBtn.setAccessibilityValue(showPanelShortcutsGuide ? "已展开" : "已收起")
             root.addSubview(guideBtn)
         }
 
@@ -532,6 +554,8 @@ public final class SettingsWindowController: NSWindowController {
             resetBtn.font = NSFont.systemFont(ofSize: 12, weight: .medium)
             resetBtn.contentTintColor = NSColor(rgbaHex: palette.fg)
             resetBtn.frame = NSRect(x: contentX + contentW - 148, y: lowerRect.minY + 15, width: 148, height: 24)
+            resetBtn.setAccessibilityRole(.button)
+            resetBtn.setAccessibilityLabel("恢复「\(selectedSection.title)」默认设置")
             root.addSubview(resetBtn)
             resetSectionButton = resetBtn
         }
@@ -553,6 +577,7 @@ public final class SettingsWindowController: NSWindowController {
 
         let iconSwitch = NSSwitch(frame: NSRect(x: x + width - 48, y: rowY + 4, width: 44, height: 24))
         iconSwitch.state = settings.showMenuBarIcon ? .on : .off
+        iconSwitch.setAccessibilityLabel("显示菜单栏图标")
         iconSwitch.target = self
         iconSwitch.action = #selector(handleToggleMenuBarIcon(_:))
         root.addSubview(iconSwitch)
@@ -569,6 +594,8 @@ public final class SettingsWindowController: NSWindowController {
 
         let loginSwitch = NSSwitch(frame: NSRect(x: x + width - 48, y: loginY + 4, width: 44, height: 24))
         loginSwitch.state = liveLoginState.isSwitchOn ? .on : .off
+        loginSwitch.setAccessibilityLabel("登录时自动启动")
+        loginSwitch.setAccessibilityValue(liveLoginState.isSwitchOn ? "已开启" : "已关闭")
         loginSwitch.target = self
         loginSwitch.action = #selector(handleToggleLoginItem(_:))
         root.addSubview(loginSwitch)
@@ -792,6 +819,7 @@ public final class SettingsWindowController: NSWindowController {
 
         let dragSwitch = NSSwitch(frame: NSRect(x: x + width - 48, y: y - 2, width: 44, height: 24))
         dragSwitch.state = settings.dragEnabled ? .on : .off
+        dragSwitch.setAccessibilityLabel("启用拖动排布")
         dragSwitch.target = self
         dragSwitch.action = #selector(handleToggleDragEnabled(_:))
         root.addSubview(dragSwitch)
@@ -823,6 +851,9 @@ public final class SettingsWindowController: NSWindowController {
             btn.font = NSFont.systemFont(ofSize: 12, weight: isSelected ? .semibold : .medium)
             btn.tag = Int(item.0.rawValue)
             btn.frame = NSRect(x: x + CGFloat(idx) * (btnW + 8), y: y + 48, width: btnW, height: 30)
+            btn.setAccessibilityRole(.button)
+            btn.setAccessibilityLabel("拖动排布修饰键 \(item.1)")
+            btn.setAccessibilityValue(isSelected ? "已选中" : "未选中")
             root.addSubview(btn)
         }
 
@@ -856,6 +887,7 @@ public final class SettingsWindowController: NSWindowController {
 
         let defaultSwitch = NSSwitch(frame: NSRect(x: x + width - 48, y: y + 122, width: 44, height: 24))
         defaultSwitch.state = settings.defaultCreateLiveGroup ? .on : .off
+        defaultSwitch.setAccessibilityLabel("默认创建活组")
         defaultSwitch.target = self
         defaultSwitch.action = #selector(handleToggleDefaultLiveGroup(_:))
         root.addSubview(defaultSwitch)
@@ -910,6 +942,9 @@ public final class SettingsWindowController: NSWindowController {
             card.tag = idx
             card.target = self
             card.action = #selector(handleSelectTheme(_:))
+            card.setAccessibilityRole(.button)
+            card.setAccessibilityLabel("主题 \(mode.displayName)")
+            card.setAccessibilityValue(isSelected ? "已选中" : "未选中")
 
             let previewBar = NSView(frame: NSRect(x: 12, y: 14, width: cardW - 24, height: 48))
             previewBar.wantsLayer = true
@@ -951,6 +986,8 @@ public final class SettingsWindowController: NSWindowController {
             action: #selector(handleTransparencySlider(_:))
         )
         slider.frame = NSRect(x: x + width - 210, y: y + 212, width: 156, height: 22)
+        slider.setAccessibilityLabel("背景透明度")
+        slider.setAccessibilityValue("\(settings.backgroundTransparencyPercent)%")
         root.addSubview(slider)
 
         let pctLabel = makeLabel("\(settings.backgroundTransparencyPercent)%", size: 12, weight: .semibold, color: NSColor(rgbaHex: palette.accent))
@@ -974,6 +1011,7 @@ public final class SettingsWindowController: NSWindowController {
 
         let paperSwitch = NSSwitch(frame: NSRect(x: x + width - 48, y: y + 288, width: 44, height: 24))
         paperSwitch.state = settings.usePaperInLight ? .on : .off
+        paperSwitch.setAccessibilityLabel("浅色主题使用纸白")
         paperSwitch.target = self
         paperSwitch.action = #selector(handleTogglePaper(_:))
         root.addSubview(paperSwitch)
@@ -1082,6 +1120,10 @@ public final class SettingsWindowController: NSWindowController {
             ? NSColor(rgbaHex: palette.surfaceHover).cgColor
             : NSColor.clear.cgColor
         btn.tag = section.rawValue
+        btn.setAccessibilityRole(.button)
+        btn.setAccessibilityLabel(section.title)
+        btn.setAccessibilityValue(selected ? "已选中" : "未选中")
+        sidebarButtons[section] = btn
         return btn
     }
 
@@ -1095,6 +1137,9 @@ public final class SettingsWindowController: NSWindowController {
         btn.layer?.borderColor = NSColor(rgbaHex: selected ? palette.focus : palette.rule).cgColor
         btn.contentTintColor = NSColor(rgbaHex: selected ? palette.fg : palette.fgSoft)
         btn.font = NSFont.systemFont(ofSize: 12, weight: selected ? .semibold : .regular)
+        btn.setAccessibilityRole(.button)
+        btn.setAccessibilityLabel(title)
+        btn.setAccessibilityValue(selected ? "已选中" : "未选中")
         return btn
     }
 

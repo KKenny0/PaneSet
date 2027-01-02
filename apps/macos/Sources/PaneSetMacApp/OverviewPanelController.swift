@@ -432,6 +432,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         searchField.layer?.borderWidth = viewModel.focusArea == .searchField ? 2 : 1
         searchField.layer?.borderColor = NSColor(rgbaHex: viewModel.focusArea == .searchField ? palette.focus : palette.rule).cgColor
         searchField.delegate = self
+        searchField.setAccessibilityLabel("搜索窗口")
         root.addSubview(searchField)
         self.searchFieldRef = searchField
 
@@ -529,6 +530,13 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         previewBox.tag = index
         previewBox.target = self
         previewBox.action = #selector(handleCardClick(_:))
+        let cardTitleText = item.window.title.isEmpty ? item.window.appName : item.window.title
+        previewBox.setAccessibilityRole(.button)
+        previewBox.setAccessibilityLabel("\(item.window.appName)，\(cardTitleText)，\(item.displayName)")
+        previewBox.setAccessibilityValue(item.selectionOrder.map { "已选中第 \($0) 位" } ?? "未选中")
+        if let hint = item.keyHint {
+            previewBox.setAccessibilityHelp("按 \(hint) 键切换选中，按回车确认排布")
+        }
 
         if !item.usesFallbackIconCard, let thumb = mediaCache.cachedThumbnail(for: item.window.id) {
             let imgView = NSImageView(frame: previewBox.bounds.insetBy(dx: 4, dy: 4))
@@ -665,6 +673,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
 
         let swapBtn = makePlainButton("⇄", color: NSColor(rgbaHex: palette.fgSoft))
         swapBtn.frame = NSRect(x: x + 94, y: rect.minY + 20, width: 28, height: 28)
+        swapBtn.setAccessibilityLabel("轮换已选窗口顺序")
         swapBtn.target = self
         swapBtn.action = #selector(handleRotateOrder)
         root.addSubview(swapBtn)
@@ -689,13 +698,17 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         root.addSubview(confirmBtn)
 
         var controlsRight = confirmBtn.frame.minX - 10
-        if viewModel.selectedIds.count == 1 {
-            let stageBtn = makeChipButton("单窗演示", selected: false, palette: palette)
-            stageBtn.frame = NSRect(x: controlsRight - 76, y: rect.minY + 16, width: 76, height: 36)
+        if !viewModel.selectedIds.isEmpty {
+            let isSingle = viewModel.selectedIds.count == 1
+            let stageTitle = isSingle ? "单窗演示" : "演示输出 (\(viewModel.selectedIds.count))"
+            let stageW: CGFloat = isSingle ? 76 : 100
+            let stageBtn = makeChipButton(stageTitle, selected: false, palette: palette)
+            stageBtn.frame = NSRect(x: controlsRight - stageW, y: rect.minY + 16, width: stageW, height: 36)
             stageBtn.target = self
             stageBtn.action = #selector(handleStartStage)
+            stageBtn.setAccessibilityLabel(isSingle ? "启动单窗零泄密演示" : "启动多源零泄密演示")
             root.addSubview(stageBtn)
-            controlsRight -= 84
+            controlsRight -= (stageW + 8)
         }
         if viewModel.canReplaceLiveGroupSlot {
             let replaceBtn = makeChipButton("替换槽位  ⌘R", selected: false, palette: palette)
@@ -708,6 +721,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
 
         let linkSwitch = NSSwitch(frame: NSRect(x: controlsRight - 44, y: rect.minY + 22, width: 42, height: 24))
         linkSwitch.state = viewModel.liveGroupEnabled ? .on : .off
+        linkSwitch.setAccessibilityLabel("排布后创建活组联动")
         linkSwitch.target = self
         linkSwitch.action = #selector(handleToggleLiveGroup(_:))
         root.addSubview(linkSwitch)
@@ -793,6 +807,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
 
         let linkSwitch = NSSwitch(frame: NSRect(x: rect.maxX - pad - 42, y: y, width: 42, height: 24))
         linkSwitch.state = viewModel.liveGroupEnabled ? .on : .off
+        linkSwitch.setAccessibilityLabel("排布后创建活组联动")
         linkSwitch.target = self
         linkSwitch.action = #selector(handleToggleLiveGroup(_:))
         root.addSubview(linkSwitch)
@@ -821,6 +836,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
 
             let upBtn = makePlainButton("↑", color: NSColor(rgbaHex: palette.fgSoft))
             upBtn.frame = NSRect(x: rect.maxX - pad - 68, y: y + 2, width: 20, height: 24)
+            upBtn.setAccessibilityLabel("上移第 \(idx + 1) 位窗口")
             upBtn.tag = idx
             upBtn.target = self
             upBtn.action = #selector(handleMoveUp(_:))
@@ -828,6 +844,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
 
             let downBtn = makePlainButton("↓", color: NSColor(rgbaHex: palette.fgSoft))
             downBtn.frame = NSRect(x: rect.maxX - pad - 46, y: y + 2, width: 20, height: 24)
+            downBtn.setAccessibilityLabel("下移第 \(idx + 1) 位窗口")
             downBtn.tag = idx
             downBtn.target = self
             downBtn.action = #selector(handleMoveDown(_:))
@@ -835,6 +852,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
 
             let removeBtn = makePlainButton("×", color: NSColor(rgbaHex: palette.fgSoft))
             removeBtn.frame = NSRect(x: rect.maxX - pad - 24, y: y + 2, width: 20, height: 24)
+            removeBtn.setAccessibilityLabel("移除第 \(idx + 1) 位窗口")
             removeBtn.tag = idx
             removeBtn.target = self
             removeBtn.action = #selector(handleRemoveSelected(_:))
@@ -878,6 +896,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
 
         let closeBtn = makePlainButton("✕", color: NSColor(rgbaHex: palette.fgSoft))
         closeBtn.frame = NSRect(x: rightX - 28, y: rect.minY + 6, width: 26, height: 26)
+        closeBtn.setAccessibilityLabel("关闭选窗总览")
         closeBtn.target = self
         closeBtn.action = #selector(handleCloseButton)
         root.addSubview(closeBtn)
@@ -885,6 +904,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
 
         let gearBtn = makePlainButton("⚙", color: NSColor(rgbaHex: palette.fgSoft))
         gearBtn.frame = NSRect(x: rightX - 28, y: rect.minY + 6, width: 26, height: 26)
+        gearBtn.setAccessibilityLabel("打开设置")
         gearBtn.target = self
         gearBtn.action = #selector(handleSettingsButton)
         root.addSubview(gearBtn)

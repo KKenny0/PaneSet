@@ -181,6 +181,8 @@ final class UndoToastController: NSObject {
         closeBtn.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         closeBtn.contentTintColor = NSColor(rgbaHex: palette.fgSoft)
         closeBtn.frame = NSRect(x: rightEdge - 22, y: 12, width: 22, height: 24)
+        closeBtn.setAccessibilityRole(.button)
+        closeBtn.setAccessibilityLabel("关闭提示条")
         root.addSubview(closeBtn)
         rightEdge -= 28
 
@@ -193,6 +195,8 @@ final class UndoToastController: NSObject {
             actionBtn.contentTintColor = NSColor(rgbaHex: isWarning ? palette.accentFg : palette.onAction)
             actionBtn.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
             actionBtn.frame = NSRect(x: rightEdge - btnWidth, y: 10, width: btnWidth, height: 28)
+            actionBtn.setAccessibilityRole(.button)
+            actionBtn.setAccessibilityLabel(buttonTitle)
             root.addSubview(actionBtn)
         }
 

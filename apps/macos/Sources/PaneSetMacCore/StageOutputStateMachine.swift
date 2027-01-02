@@ -43,10 +43,19 @@ public enum StageOutputRenderMode: Equatable, Sendable {
 public struct StageOutputStateMachine: Equatable, Sendable {
     public private(set) var mode: StageOutputRenderMode
     public private(set) var sessionEpoch: UInt64
+    public private(set) var availableSources: [StageSource]
+    public private(set) var activeSourceIndex: Int
 
-    public init(mode: StageOutputRenderMode = .idle, sessionEpoch: UInt64 = 0) {
+    public init(
+        mode: StageOutputRenderMode = .idle,
+        sessionEpoch: UInt64 = 0,
+        availableSources: [StageSource] = [],
+        activeSourceIndex: Int = 0
+    ) {
         self.mode = mode
         self.sessionEpoch = sessionEpoch
+        self.availableSources = availableSources
+        self.activeSourceIndex = activeSourceIndex
     }
 
     public var backgroundRGB: (UInt8, UInt8, UInt8) {
@@ -84,6 +93,38 @@ public struct StageOutputStateMachine: Equatable, Sendable {
     }
 
     public mutating func beginSession(source: StageSource, screenCaptureAuthorized: Bool) {
+        beginSession(sources: [source], activeIndex: 0, screenCaptureAuthorized: screenCaptureAuthorized)
+    }
+
+    public mutating func beginSession(
+        sources: [StageSource],
+        activeIndex: Int = 0,
+        screenCaptureAuthorized: Bool
+    ) {
+        guard !sources.isEmpty else {
+            availableSources = []
+            activeSourceIndex = 0
+            mode = .idle
+            return
+        }
+        availableSources = sources
+        let clampedIndex = min(max(0, activeIndex), sources.count - 1)
+        activeSourceIndex = clampedIndex
+        activateSource(sources[clampedIndex], screenCaptureAuthorized: screenCaptureAuthorized)
+    }
+
+    @discardableResult
+    public mutating func switchSource(to index: Int, screenCaptureAuthorized: Bool) -> StageSource? {
+        guard index >= 0, index < availableSources.count else {
+            return nil
+        }
+        activeSourceIndex = index
+        let target = availableSources[index]
+        activateSource(target, screenCaptureAuthorized: screenCaptureAuthorized)
+        return target
+    }
+
+    private mutating func activateSource(_ source: StageSource, screenCaptureAuthorized: Bool) {
         sessionEpoch &+= 1
         if sessionEpoch == 0 {
             sessionEpoch = 1
@@ -250,19 +291,25 @@ public struct StageOutputStateMachine: Equatable, Sendable {
 
     public mutating func reconcileDaemonStageStatus(_ status: StageStatus) {
         if status.phase == .idle {
+            availableSources = []
+            activeSourceIndex = 0
             mode = .idle
             return
         }
+        availableSources = status.sources
         switch mode {
         case .idle:
             return
         case let .awaitingFirstFrame(source, epoch),
              let .streaming(source, epoch, _):
-            let stillValid = status.phase == .active
-                && status.sources.contains(where: {
-                    $0.identity == source.identity && $0.token == source.token
-                })
-            if !stillValid {
+            if status.phase == .active,
+               let matchedIndex = status.sources.firstIndex(where: {
+                   $0.identity == source.identity && $0.token == source.token
+               })
+            {
+                activeSourceIndex = matchedIndex
+            } else {
+                // Why: never silently jump to another window if the active source disappears.
                 mode = .blackout(
                     source: source,
                     reason: .windowClosedOrIdentityChanged,
@@ -270,13 +317,14 @@ public struct StageOutputStateMachine: Equatable, Sendable {
                 )
             }
         case let .blackout(source, reason, epoch):
-            let stillValid = status.phase == .active
-                && source.map { src in
-                    status.sources.contains(where: {
-                        $0.identity == src.identity && $0.token == src.token
-                    })
-                } ?? false
-            if !stillValid && reason != .permissionDenied {
+            if status.phase == .active,
+               let src = source,
+               let matchedIndex = status.sources.firstIndex(where: {
+                   $0.identity == src.identity && $0.token == src.token
+               })
+            {
+                activeSourceIndex = matchedIndex
+            } else if reason != .permissionDenied {
                 mode = .blackout(
                     source: source,
                     reason: .windowClosedOrIdentityChanged,
@@ -287,6 +335,8 @@ public struct StageOutputStateMachine: Equatable, Sendable {
     }
 
     public mutating func stopSession() {
+        availableSources = []
+        activeSourceIndex = 0
         mode = .idle
     }
 }

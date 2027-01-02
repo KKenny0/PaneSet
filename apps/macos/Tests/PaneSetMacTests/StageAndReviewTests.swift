@@ -641,4 +641,77 @@ final class StageAndReviewTests: XCTestCase {
 
         try client.shutdown()
     }
+
+    func testStageOutputStateMachineMultiSourceSwitchAndFailClosedOnActiveLoss() throws {
+        let id1 = WindowIdentity(
+            id: 201,
+            pid: 2001,
+            threadId: 1,
+            startedTicks: 20_000,
+            className: "Safari",
+            generation: 1
+        )
+        let id2 = WindowIdentity(
+            id: 202,
+            pid: 2002,
+            threadId: 1,
+            startedTicks: 20_005,
+            className: "TextEdit",
+            generation: 1
+        )
+        let src1 = StageSource(identity: id1, token: id1.instanceToken)
+        let src2 = StageSource(identity: id2, token: id2.instanceToken)
+
+        var sm = StageOutputStateMachine()
+        sm.beginSession(sources: [src1, src2], activeIndex: 0, screenCaptureAuthorized: true)
+        XCTAssertEqual(sm.availableSources, [src1, src2])
+        XCTAssertEqual(sm.activeSourceIndex, 0)
+        let epoch1 = sm.sessionEpoch
+        XCTAssertTrue(
+            sm.acceptFrame(
+                windowId: id1.id,
+                instanceToken: src1.token,
+                sessionEpoch: epoch1,
+                screenCaptureAuthorized: true
+            )
+        )
+        XCTAssertTrue(sm.hasVisibleFrame)
+
+        let switched = sm.switchSource(to: 1, screenCaptureAuthorized: true)
+        XCTAssertEqual(switched, src2)
+        XCTAssertEqual(sm.activeSourceIndex, 1)
+        XCTAssertNotEqual(sm.sessionEpoch, epoch1)
+        XCTAssertFalse(sm.hasVisibleFrame)
+        XCTAssertTrue(sm.shouldClearFrameContentsImmediately)
+
+        XCTAssertFalse(
+            sm.acceptFrame(
+                windowId: id1.id,
+                instanceToken: src1.token,
+                sessionEpoch: epoch1,
+                screenCaptureAuthorized: true
+            )
+        )
+        XCTAssertTrue(
+            sm.acceptFrame(
+                windowId: id2.id,
+                instanceToken: src2.token,
+                sessionEpoch: sm.sessionEpoch,
+                screenCaptureAuthorized: true
+            )
+        )
+        XCTAssertTrue(sm.hasVisibleFrame)
+
+        let onlySrc1Remains = StageStatus(
+            sources: [src1],
+            phase: .active,
+            allowed: [id1.id],
+            hidden: [],
+            blocked: []
+        )
+        sm.reconcileDaemonStageStatus(onlySrc1Remains)
+        XCTAssertEqual(sm.blackoutReason, .windowClosedOrIdentityChanged)
+        XCTAssertFalse(sm.hasVisibleFrame)
+        XCTAssertTrue(sm.shouldClearFrameContentsImmediately)
+    }
 }
