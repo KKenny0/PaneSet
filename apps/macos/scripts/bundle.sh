@@ -5,31 +5,73 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MACOS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${MACOS_DIR}/../.." && pwd)"
 
+parse_workspace_version() {
+    awk '
+        /^\[workspace\.package\]/ { in_section=1; next }
+        /^\[/ { in_section=0 }
+        in_section && /^version[[:space:]]*=/ {
+            gsub(/^version[[:space:]]*=[[:space:]]*"/, "")
+            gsub(/".*$/, "")
+            print
+            exit
+        }
+    ' "${REPO_ROOT}/Cargo.toml"
+}
+
 PROFILE="debug"
 CARGO_FLAGS=()
 SWIFT_FLAGS=()
+APP_BUNDLE="${REPO_ROOT}/target/macos/PaneSet.app"
+VERSION_OVERRIDE=""
 
-for arg in "$@"; do
-    case "$arg" in
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --release)
             PROFILE="release"
-            CARGO_FLAGS+=(--release)
-            SWIFT_FLAGS+=(-c release)
+            CARGO_FLAGS=(--release)
+            SWIFT_FLAGS=(-c release)
+            shift
             ;;
         --debug)
             PROFILE="debug"
+            CARGO_FLAGS=()
+            SWIFT_FLAGS=()
+            shift
+            ;;
+        --output)
+            if [[ $# -lt 2 ]]; then
+                echo "缺少 --output 路径参数" >&2
+                exit 1
+            fi
+            APP_BUNDLE="$2"
+            shift 2
+            ;;
+        --version-override)
+            if [[ $# -lt 2 ]]; then
+                echo "缺少 --version-override 版本参数" >&2
+                exit 1
+            fi
+            VERSION_OVERRIDE="$2"
+            shift 2
             ;;
         *)
-            echo "未知参数: $arg (支持 --debug / --release)" >&2
+            echo "未知参数: $1 (支持 --debug / --release / --output <path> / --version-override <ver>)" >&2
             exit 1
             ;;
     esac
 done
 
-echo "[1/4] 编译 Rust 守护进程与看门狗 (${PROFILE})..."
+WORKSPACE_VERSION="$(parse_workspace_version)"
+if [[ -z "${WORKSPACE_VERSION}" ]]; then
+    echo "无法从 ${REPO_ROOT}/Cargo.toml 解析 [workspace.package].version" >&2
+    exit 1
+fi
+BUNDLE_VERSION="${VERSION_OVERRIDE:-${WORKSPACE_VERSION}}"
+
+echo "[1/4] 编译 Rust 守护进程、看门狗与 CLI (${PROFILE})..."
 (
     cd "${REPO_ROOT}"
-    cargo build --locked -p paneset-daemon -p paneset-watchdog ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
+    cargo build --locked -p paneset-daemon -p paneset-watchdog -p paneset-cli ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 )
 
 echo "[2/4] 编译 Swift macOS 应用 (${PROFILE})..."
@@ -40,10 +82,9 @@ echo "[2/4] 编译 Swift macOS 应用 (${PROFILE})..."
 
 RUST_BIN_DIR="${REPO_ROOT}/target/${PROFILE}"
 SWIFT_BIN_PATH="$(cd "${MACOS_DIR}" && swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/PaneSet"
-APP_BUNDLE="${REPO_ROOT}/target/macos/PaneSet.app"
 ICNS_SRC="${REPO_ROOT}/designs/paneset-panels/Logo/PaneSet.icns"
 
-echo "[3/4] 组装 ${APP_BUNDLE}..."
+echo "[3/4] 组装 ${APP_BUNDLE} (${BUNDLE_VERSION})..."
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
@@ -57,7 +98,7 @@ chmod +x \
     "${APP_BUNDLE}/Contents/MacOS/panesetd" \
     "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog"
 
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<'EOF'
+cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -77,9 +118,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.4.0</string>
+    <string>${BUNDLE_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUNDLE_VERSION}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -89,7 +130,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'EOF'
     <key>NSAccessibilityUsageDescription</key>
     <string>PaneSet 需要辅助功能权限以按你确认的布局移动、调整窗口尺寸并执行撤销恢复。</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>仅在你主动开启窗口缩略图预览时，PaneSet 才会使用屏幕录制权限采集候选窗口缩略图；未授权时默认使用应用图标卡片。</string>
+    <string>仅在你主动开启总览窗口缩略图或单窗零泄密演示输出时，PaneSet 才会使用屏幕录制权限采集指定窗口画面；未授权时总览自动回退为应用图标卡片，演示输出立即清黑保护。</string>
 </dict>
 </plist>
 EOF
@@ -97,4 +138,4 @@ EOF
 echo "[4/4] 执行 ad-hoc 代码签名与校验..."
 codesign --force --deep --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
-echo "打包完成: ${APP_BUNDLE}"
+echo "打包完成: ${APP_BUNDLE} (${BUNDLE_VERSION})"

@@ -25,6 +25,7 @@ use paneset_protocol::{
 #[derive(Debug, Parser)]
 #[command(
     name = "panesetd",
+    version,
     about = "PaneSet cross-platform spatial window daemon"
 )]
 struct Args {

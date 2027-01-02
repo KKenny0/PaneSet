@@ -231,6 +231,7 @@ public final class HotkeySettingsStore {
         static let defaultArrangement = "paneset.defaultArrangement"
         static let defaultCreateLiveGroup = "paneset.defaultCreateLiveGroup"
         static let showMenuBarIcon = "paneset.showMenuBarIcon"
+        static let launchAtLogin = "paneset.launchAtLogin"
         static let themeMode = "paneset.themeMode"
         static let usePaperInLight = "paneset.usePaperInLight"
         static let backgroundTransparencyPercent = "paneset.backgroundTransparencyPercent"
@@ -244,6 +245,7 @@ public final class HotkeySettingsStore {
     public private(set) var defaultArrangement: ArrangementKind
     public private(set) var defaultCreateLiveGroup: Bool
     public private(set) var showMenuBarIcon: Bool
+    public private(set) var launchAtLogin: Bool
     public private(set) var themeMode: ThemeMode
     public private(set) var usePaperInLight: Bool
     public private(set) var backgroundTransparencyPercent: Int
@@ -296,6 +298,8 @@ public final class HotkeySettingsStore {
         } else {
             self.showMenuBarIcon = true
         }
+
+        self.launchAtLogin = userDefaults.bool(forKey: Keys.launchAtLogin)
 
         if let rawTheme = userDefaults.string(forKey: Keys.themeMode),
            let parsedTheme = ThemeMode(rawValue: rawTheme)
@@ -408,6 +412,12 @@ public final class HotkeySettingsStore {
         onChange?()
     }
 
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLogin = enabled
+        userDefaults.set(enabled, forKey: Keys.launchAtLogin)
+        onChange?()
+    }
+
     public func setThemeMode(_ mode: ThemeMode) {
         themeMode = mode
         userDefaults.set(mode.rawValue, forKey: Keys.themeMode)
@@ -483,7 +493,9 @@ public final class HotkeySettingsStore {
         switch section {
         case .general:
             showMenuBarIcon = true
+            launchAtLogin = false
             userDefaults.set(true, forKey: Keys.showMenuBarIcon)
+            userDefaults.set(false, forKey: Keys.launchAtLogin)
         case .hotkeys:
             bindings = Self.defaultBindings()
             persistBindings()

@@ -307,8 +307,14 @@ public final class ShortcutRowView: NSView {
 @MainActor
 public final class SettingsWindowController: NSWindowController {
     public let settings: HotkeySettingsStore
+    public let loginItemManager: LoginItemManaging
     public private(set) var selectedSection: SettingsSection = .hotkeys
     public private(set) var shortcutRows: [GlobalHotkeyAction: ShortcutRowView] = [:]
+    public private(set) var loginItemSwitch: NSSwitch?
+    public private(set) var loginItemStatusLabel: NSTextField?
+    public private(set) var loginItemSettingsButton: NSButton?
+    public private(set) var resetSectionButton: NSButton?
+    public private(set) var lastLoginItemError: String?
 
     private var accessibilityTrusted: Bool = false
     private var daemonConnected: Bool = false
@@ -328,12 +334,14 @@ public final class SettingsWindowController: NSWindowController {
 
     public init(
         settings: HotkeySettingsStore,
+        loginItemManager: LoginItemManaging = SystemLoginItemManager(),
         paletteProvider: @escaping () -> ThemePalette,
         accessibilityProvider: @escaping () -> AccessibilityDisplaySettings,
         screenCaptureAuthorizedProvider: @escaping () -> Bool,
         requestScreenCaptureHandler: @escaping () -> Void
     ) {
         self.settings = settings
+        self.loginItemManager = loginItemManager
         self.paletteProvider = paletteProvider
         self.accessibilityProvider = accessibilityProvider
         self.screenCaptureAuthorizedProvider = screenCaptureAuthorizedProvider
@@ -359,6 +367,9 @@ public final class SettingsWindowController: NSWindowController {
     }
 
     public func selectSection(_ section: SettingsSection) {
+        if selectedSection != section {
+            lastLoginItemError = nil
+        }
         selectedSection = section
         render()
     }
@@ -388,6 +399,10 @@ public final class SettingsWindowController: NSWindowController {
         let palette = paletteProvider()
         let acc = accessibilityProvider()
         shortcutRows.removeAll()
+        loginItemSwitch = nil
+        loginItemStatusLabel = nil
+        loginItemSettingsButton = nil
+        resetSectionButton = nil
 
         let winW: CGFloat = 780
         let winH: CGFloat = 560
@@ -518,6 +533,7 @@ public final class SettingsWindowController: NSWindowController {
             resetBtn.contentTintColor = NSColor(rgbaHex: palette.fg)
             resetBtn.frame = NSRect(x: contentX + contentW - 148, y: lowerRect.minY + 15, width: 148, height: 24)
             root.addSubview(resetBtn)
+            resetSectionButton = resetBtn
         }
     }
 
@@ -526,7 +542,7 @@ public final class SettingsWindowController: NSWindowController {
         heading.frame = NSRect(x: x, y: y, width: 200, height: 28)
         root.addSubview(heading)
 
-        let rowY = y + 52
+        let rowY = y + 48
         let iconTitle = makeLabel("显示菜单栏图标", size: 13, weight: .semibold, color: NSColor(rgbaHex: palette.fg))
         iconTitle.frame = NSRect(x: x, y: rowY, width: 200, height: 20)
         root.addSubview(iconTitle)
@@ -541,27 +557,81 @@ public final class SettingsWindowController: NSWindowController {
         iconSwitch.action = #selector(handleToggleMenuBarIcon(_:))
         root.addSubview(iconSwitch)
 
-        addSeparator(in: root, x: x, y: rowY + 56, width: width, palette: palette)
+        addSeparator(in: root, x: x, y: rowY + 52, width: width, palette: palette)
+
+        let loginY = rowY + 68
+        let liveLoginState = loginItemManager.currentState()
+        let displayLoginState: LoginItemRegistrationState = lastLoginItemError.map { .error($0) } ?? liveLoginState
+
+        let loginTitle = makeLabel("登录时自动启动", size: 13, weight: .semibold, color: NSColor(rgbaHex: palette.fg))
+        loginTitle.frame = NSRect(x: x, y: loginY, width: 200, height: 20)
+        root.addSubview(loginTitle)
+
+        let loginSwitch = NSSwitch(frame: NSRect(x: x + width - 48, y: loginY + 4, width: 44, height: 24))
+        loginSwitch.state = liveLoginState.isSwitchOn ? .on : .off
+        loginSwitch.target = self
+        loginSwitch.action = #selector(handleToggleLoginItem(_:))
+        root.addSubview(loginSwitch)
+        loginItemSwitch = loginSwitch
+
+        let loginStatusColor: UInt32
+        switch displayLoginState {
+        case .enabled:
+            loginStatusColor = palette.ok
+        case .requiresApproval, .error:
+            loginStatusColor = palette.warning
+        case .notRegistered, .notFound:
+            loginStatusColor = palette.fgNote
+        }
+
+        let loginStatus = makeLabel(
+            displayLoginState.statusDescription,
+            size: 12,
+            weight: .regular,
+            color: NSColor(rgbaHex: loginStatusColor)
+        )
+        loginStatus.maximumNumberOfLines = 2
+        loginStatus.lineBreakMode = .byWordWrapping
+        let loginStatusHeight: CGFloat = liveLoginState == .requiresApproval ? 18 : 34
+        loginStatus.frame = NSRect(x: x, y: loginY + 22, width: width - 64, height: loginStatusHeight)
+        root.addSubview(loginStatus)
+        loginItemStatusLabel = loginStatus
+
+        let daemonY: CGFloat
+        if liveLoginState == .requiresApproval {
+            let openLoginBtn = makeActionButton("打开登录项设置…", palette: palette, primary: false)
+            openLoginBtn.frame = NSRect(x: x, y: loginY + 46, width: 132, height: 26)
+            openLoginBtn.target = self
+            openLoginBtn.action = #selector(handleOpenLoginItemsSettings)
+            root.addSubview(openLoginBtn)
+            loginItemSettingsButton = openLoginBtn
+            addSeparator(in: root, x: x, y: loginY + 84, width: width, palette: palette)
+            daemonY = loginY + 100
+        } else {
+            addSeparator(in: root, x: x, y: loginY + 64, width: width, palette: palette)
+            daemonY = loginY + 80
+        }
 
         let daemonTitle = makeLabel("守护进程状态", size: 13, weight: .semibold, color: NSColor(rgbaHex: palette.fg))
-        daemonTitle.frame = NSRect(x: x, y: rowY + 74, width: 200, height: 20)
+        daemonTitle.frame = NSRect(x: x, y: daemonY, width: 200, height: 20)
         root.addSubview(daemonTitle)
 
         let statusStr = daemonConnected
             ? "panesetd 已连接（\(daemonVersion)），窗口快照与活组由守护进程维护。"
             : "panesetd 尚未连接，可在「关于与诊断」重新检测。"
         let statusLbl = makeLabel(statusStr, size: 12, weight: .regular, color: NSColor(rgbaHex: daemonConnected ? palette.ok : palette.warning))
-        statusLbl.frame = NSRect(x: x, y: rowY + 98, width: width, height: 20)
+        statusLbl.frame = NSRect(x: x, y: daemonY + 24, width: width, height: 20)
         root.addSubview(statusLbl)
 
-        addSeparator(in: root, x: x, y: rowY + 132, width: width, palette: palette)
+        addSeparator(in: root, x: x, y: daemonY + 56, width: width, palette: palette)
 
+        let tipY = daemonY + 72
         let tipTitle = makeLabel("快捷键打开设置", size: 13, weight: .semibold, color: NSColor(rgbaHex: palette.fg))
-        tipTitle.frame = NSRect(x: x, y: rowY + 150, width: 200, height: 20)
+        tipTitle.frame = NSRect(x: x, y: tipY, width: 200, height: 20)
         root.addSubview(tipTitle)
 
         let tipDesc = makeLabel("在窗口总览或应用激活时按 ⌘, 即可打开本设置窗口。", size: 12, weight: .regular, color: NSColor(rgbaHex: palette.fgNote))
-        tipDesc.frame = NSRect(x: x, y: rowY + 174, width: width, height: 18)
+        tipDesc.frame = NSRect(x: x, y: tipY + 24, width: width, height: 18)
         root.addSubview(tipDesc)
     }
 
@@ -1055,6 +1125,9 @@ public final class SettingsWindowController: NSWindowController {
 
     @objc private func handleSelectSection(_ sender: NSButton) {
         if let sec = SettingsSection(rawValue: sender.tag) {
+            if selectedSection != sec {
+                lastLoginItemError = nil
+            }
             selectedSection = sec
             render()
         }
@@ -1071,6 +1144,16 @@ public final class SettingsWindowController: NSWindowController {
 
     @objc private func handleResetSectionDefaults() {
         settings.resetSectionDefaults(selectedSection)
+        if selectedSection == .general {
+            lastLoginItemError = nil
+            if loginItemManager.currentState().isSwitchOn {
+                let updated = loginItemManager.setEnabled(false)
+                if case let .error(message) = updated {
+                    lastLoginItemError = message
+                }
+                settings.setLaunchAtLogin(loginItemManager.currentState().isSwitchOn)
+            }
+        }
         onBindingsChanged?()
         onSettingsChanged?()
         render()
@@ -1079,6 +1162,22 @@ public final class SettingsWindowController: NSWindowController {
     @objc private func handleToggleMenuBarIcon(_ sender: NSSwitch) {
         settings.setShowMenuBarIcon(sender.state == .on)
         onSettingsChanged?()
+    }
+
+    @objc private func handleToggleLoginItem(_ sender: NSSwitch) {
+        let updated = loginItemManager.setEnabled(sender.state == .on)
+        if case let .error(message) = updated {
+            lastLoginItemError = message
+        } else {
+            lastLoginItemError = nil
+        }
+        settings.setLaunchAtLogin(loginItemManager.currentState().isSwitchOn)
+        onSettingsChanged?()
+        render()
+    }
+
+    @objc private func handleOpenLoginItemsSettings() {
+        loginItemManager.openSystemLoginItemsSettings()
     }
 
     @objc private func handleSelectDefaultArrangement(_ sender: NSButton) {

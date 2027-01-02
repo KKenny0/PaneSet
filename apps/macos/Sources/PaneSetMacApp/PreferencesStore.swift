@@ -46,6 +46,11 @@ final class PreferencesStore {
         set { settings.setShowMenuBarIcon(newValue) }
     }
 
+    var launchAtLogin: Bool {
+        get { settings.launchAtLogin }
+        set { settings.setLaunchAtLogin(newValue) }
+    }
+
     var backgroundTransparencyPercent: Int {
         get { settings.backgroundTransparencyPercent }
         set { settings.setBackgroundTransparencyPercent(newValue) }
@@ -54,7 +59,16 @@ final class PreferencesStore {
     private var observers: [UUID: () -> Void] = [:]
     private var appearanceObservation: NSKeyValueObservation?
 
-    init(settings: HotkeySettingsStore = HotkeySettingsStore()) {
+    static func resolveUserDefaults(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> UserDefaults {
+        if let suite = environment["PANESET_DEFAULTS_SUITE"], !suite.isEmpty {
+            return UserDefaults(suiteName: suite) ?? .standard
+        }
+        return .standard
+    }
+
+    init(settings: HotkeySettingsStore = HotkeySettingsStore(userDefaults: PreferencesStore.resolveUserDefaults())) {
         self.settings = settings
         self.settings.onChange = { [weak self] in
             self?.notifyChanged()

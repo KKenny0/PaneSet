@@ -9,6 +9,7 @@ use paneset_platform::watchdog::{RecoveryJournal, restore_pending};
 #[derive(Debug, Parser)]
 #[command(
     name = "paneset-watchdog",
+    version,
     about = "Crash-recovery watchdog for PaneSet"
 )]
 struct Args {

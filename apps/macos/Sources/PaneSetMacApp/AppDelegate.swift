@@ -68,10 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.liveGroupChrome = liveGroupChrome
         self.stageOutputWindow = stageOutputWindow
 
+        let disableGlobalHotkeys = ProcessInfo.processInfo.environment["PANESET_DISABLE_GLOBAL_HOTKEYS"] == "1"
+
         hotkeyManager.onAction = { [weak self] action in
             self?.performAction(action)
         }
-        _ = hotkeyManager.register(preferences.settings.bindings)
+        if !disableGlobalHotkeys {
+            _ = hotkeyManager.register(preferences.settings.bindings)
+        }
 
         statusBar.setVisible(preferences.showMenuBarIcon)
         statusBar.onAction = { [weak self] action in
@@ -131,7 +135,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         settingsWindow.onBindingsChanged = { [weak self] in
             guard let self else { return }
-            _ = self.hotkeyManager.register(self.preferences.settings.bindings)
+            if !disableGlobalHotkeys {
+                _ = self.hotkeyManager.register(self.preferences.settings.bindings)
+            }
             self.refreshStatus()
         }
         settingsWindow.onSettingsChanged = { [weak self] in
@@ -147,7 +153,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.settingsWindow?.render()
         }
 
-        dragMonitor.start()
+        if !disableGlobalHotkeys {
+            dragMonitor.start()
+        }
         refreshStatus()
     }
 

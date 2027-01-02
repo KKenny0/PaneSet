@@ -19,7 +19,10 @@ let package = Package(
     targets: [
         .target(
             name: "PaneSetMacCore",
-            path: "Sources/PaneSetMacCore"
+            path: "Sources/PaneSetMacCore",
+            linkerSettings: [
+                .linkedFramework("ServiceManagement"),
+            ]
         ),
         .executableTarget(
             name: "PaneSetMacApp",
@@ -29,6 +32,7 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("ScreenCaptureKit"),
+                .linkedFramework("ServiceManagement"),
             ]
         ),
         .testTarget(

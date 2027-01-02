@@ -165,4 +165,158 @@ final class ShortcutRecorderAndSettingsTests: XCTestCase {
         XCTAssertTrue(store.defaultCreateLiveGroup)
         XCTAssertEqual(store.themeMode, .dark)
     }
+
+    func testLoginItemToggleDefaultOffStatusReadoutFailureRollbackAndSectionReset() throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        final class InMemoryLoginItemManager: LoginItemManaging, @unchecked Sendable {
+            private let lock = NSLock()
+            var state: LoginItemRegistrationState = .notRegistered
+            var nextRegisterResult: LoginItemRegistrationState = .enabled
+            var nextUnregisterResult: LoginItemRegistrationState = .notRegistered
+            var registerCallCount: Int = 0
+            var unregisterCallCount: Int = 0
+            var openSettingsCallCount: Int = 0
+
+            func currentState() -> LoginItemRegistrationState {
+                lock.lock()
+                defer { lock.unlock() }
+                return state
+            }
+
+            func setEnabled(_ enabled: Bool) -> LoginItemRegistrationState {
+                lock.lock()
+                defer { lock.unlock() }
+                if enabled {
+                    registerCallCount += 1
+                    let result = nextRegisterResult
+                    if case .error = result {
+                        return result
+                    }
+                    state = result
+                    return state
+                } else {
+                    unregisterCallCount += 1
+                    let result = nextUnregisterResult
+                    if case .error = result {
+                        return result
+                    }
+                    state = result
+                    return state
+                }
+            }
+
+            func openSystemLoginItemsSettings() {
+                lock.lock()
+                defer { lock.unlock() }
+                openSettingsCallCount += 1
+            }
+        }
+
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let manager = InMemoryLoginItemManager()
+        let store = HotkeySettingsStore(userDefaults: defaults)
+        let controller = SettingsWindowController(
+            settings: store,
+            loginItemManager: manager,
+            paletteProvider: { .palette(for: .dark) },
+            accessibilityProvider: { AccessibilityDisplaySettings() },
+            screenCaptureAuthorizedProvider: { false },
+            requestScreenCaptureHandler: {}
+        )
+        guard let window = controller.window else {
+            return XCTFail("expected Settings NSWindow")
+        }
+        defer { window.close() }
+
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+
+        XCTAssertEqual(manager.registerCallCount, 0)
+        XCTAssertEqual(manager.unregisterCallCount, 0)
+        XCTAssertFalse(store.launchAtLogin)
+
+        controller.selectSection(.general)
+        let initialSwitch = try XCTUnwrap(controller.loginItemSwitch)
+        let initialStatus = try XCTUnwrap(controller.loginItemStatusLabel)
+        XCTAssertEqual(initialSwitch.state, .off)
+        XCTAssertEqual(initialStatus.stringValue, LoginItemRegistrationState.notRegistered.statusDescription)
+        XCTAssertNil(controller.loginItemSettingsButton)
+
+        initialSwitch.state = .on
+        XCTAssertTrue(initialSwitch.sendAction(initialSwitch.action, to: initialSwitch.target))
+        XCTAssertEqual(manager.registerCallCount, 1)
+        XCTAssertTrue(store.launchAtLogin)
+        XCTAssertEqual(controller.loginItemSwitch?.state, .on)
+        XCTAssertEqual(
+            controller.loginItemStatusLabel?.stringValue,
+            LoginItemRegistrationState.enabled.statusDescription
+        )
+        XCTAssertNil(controller.loginItemSettingsButton)
+
+        manager.state = .notRegistered
+        manager.nextRegisterResult = .requiresApproval
+        controller.render()
+        let approvalSwitch = try XCTUnwrap(controller.loginItemSwitch)
+        approvalSwitch.state = .on
+        XCTAssertTrue(approvalSwitch.sendAction(approvalSwitch.action, to: approvalSwitch.target))
+        XCTAssertEqual(controller.loginItemSwitch?.state, .on)
+        XCTAssertTrue(store.launchAtLogin)
+        XCTAssertEqual(
+            controller.loginItemStatusLabel?.stringValue,
+            LoginItemRegistrationState.requiresApproval.statusDescription
+        )
+        let openSettingsBtn = try XCTUnwrap(controller.loginItemSettingsButton)
+        XCTAssertEqual(openSettingsBtn.title, "打开登录项设置…")
+        XCTAssertTrue(openSettingsBtn.sendAction(openSettingsBtn.action, to: openSettingsBtn.target))
+        XCTAssertEqual(manager.openSettingsCallCount, 1)
+
+        manager.state = .notRegistered
+        manager.nextRegisterResult = .error("需要放入应用程序目录")
+        controller.render()
+        let failingSwitch = try XCTUnwrap(controller.loginItemSwitch)
+        failingSwitch.state = .on
+        XCTAssertTrue(failingSwitch.sendAction(failingSwitch.action, to: failingSwitch.target))
+        XCTAssertEqual(controller.loginItemSwitch?.state, .off)
+        XCTAssertFalse(store.launchAtLogin)
+        XCTAssertEqual(
+            controller.loginItemStatusLabel?.stringValue,
+            LoginItemRegistrationState.error("需要放入应用程序目录").statusDescription
+        )
+        XCTAssertNil(controller.loginItemSettingsButton)
+
+        manager.state = .enabled
+        manager.nextUnregisterResult = .error("注销被系统拒绝")
+        store.setLaunchAtLogin(true)
+        controller.render()
+        let failingOffSwitch = try XCTUnwrap(controller.loginItemSwitch)
+        failingOffSwitch.state = .off
+        XCTAssertTrue(failingOffSwitch.sendAction(failingOffSwitch.action, to: failingOffSwitch.target))
+        XCTAssertEqual(controller.loginItemSwitch?.state, .on)
+        XCTAssertTrue(store.launchAtLogin)
+        XCTAssertEqual(
+            controller.loginItemStatusLabel?.stringValue,
+            LoginItemRegistrationState.error("注销被系统拒绝").statusDescription
+        )
+
+        manager.unregisterCallCount = 0
+        manager.state = .enabled
+        manager.nextUnregisterResult = .notRegistered
+        store.setLaunchAtLogin(true)
+        store.setShowMenuBarIcon(false)
+        controller.render()
+        let resetBtn = try XCTUnwrap(controller.resetSectionButton)
+        XCTAssertEqual(manager.unregisterCallCount, 0)
+        XCTAssertTrue(resetBtn.sendAction(resetBtn.action, to: resetBtn.target))
+        XCTAssertEqual(manager.unregisterCallCount, 1)
+        XCTAssertFalse(store.launchAtLogin)
+        XCTAssertTrue(store.showMenuBarIcon)
+        XCTAssertEqual(controller.loginItemSwitch?.state, .off)
+        XCTAssertEqual(
+            controller.loginItemStatusLabel?.stringValue,
+            LoginItemRegistrationState.notRegistered.statusDescription
+        )
+    }
 }
