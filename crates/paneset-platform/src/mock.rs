@@ -374,7 +374,11 @@ impl PlatformDriver for MockPlatformDriver {
                             window_id: id,
                             pid: win.identity.pid,
                             restore_bounds: Some(win.bounds),
-                            method: HideMethod::WinCloak,
+                            method: if cfg!(target_os = "macos") {
+                                HideMethod::MacCornerPark
+                            } else {
+                                HideMethod::WinCloak
+                            },
                         }),
                         success: true,
                         message: "已隐藏".into(),

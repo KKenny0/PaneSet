@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Mutex;
 
 use paneset_core::{WindowOp, WindowOpResult};
 use paneset_protocol::{
@@ -14,6 +15,55 @@ const MIN_WINDOW_HEIGHT: i32 = 80;
 const MIN_ALPHA: f64 = 0.01;
 const AX_MATCH_TOLERANCE_PT: i32 = 4;
 const READBACK_TOLERANCE_PT: i32 = 2;
+
+static PARKED_WINDOWS: Mutex<BTreeSet<WindowId>> = Mutex::new(BTreeSet::new());
+
+fn mark_parked(id: WindowId) {
+    if let Ok(mut parked) = PARKED_WINDOWS.lock() {
+        parked.insert(id);
+    }
+}
+
+fn unmark_parked(id: WindowId) {
+    if let Ok(mut parked) = PARKED_WINDOWS.lock() {
+        parked.remove(&id);
+    }
+}
+
+fn resolve_parked_status(
+    parked: &BTreeSet<WindowId>,
+    id: WindowId,
+    bounds: Rect,
+    minimized: bool,
+    park_corner: Option<(f64, f64)>,
+) -> bool {
+    if !parked.contains(&id) {
+        return false;
+    }
+    if !minimized && is_at_park_corner(bounds, park_corner) {
+        return true;
+    }
+    unmark_parked(id);
+    false
+}
+
+fn is_at_park_corner(bounds: Rect, park_corner: Option<(f64, f64)>) -> bool {
+    let Some((px, py)) = park_corner else {
+        return false;
+    };
+    let target_x = px.round() as i32;
+    let target_y = py.round() as i32;
+    (bounds.x - target_x).abs() <= READBACK_TOLERANCE_PT
+        && (bounds.y - target_y).abs() <= READBACK_TOLERANCE_PT
+}
+
+fn prune_and_snapshot_parked(live_ids: &BTreeSet<WindowId>) -> BTreeSet<WindowId> {
+    let Ok(mut parked) = PARKED_WINDOWS.lock() else {
+        return BTreeSet::new();
+    };
+    parked.retain(|id| live_ids.contains(id));
+    parked.clone()
+}
 
 struct CgWindowEntry {
     window_id: u32,
@@ -236,6 +286,7 @@ fn build_window_info(
     displays: &[DisplayArea],
     entry: CgWindowEntry,
     minimized: bool,
+    hidden_by_paneset: bool,
 ) -> WindowInfo {
     let display_id = display_for_rect(entry.bounds, displays);
     let started_ticks = *pid_ticks
@@ -258,7 +309,7 @@ fn build_window_info(
         maximized: false,
         minimized,
         elevated: false,
-        hidden_by_paneset: false,
+        hidden_by_paneset,
     }
 }
 
@@ -275,6 +326,12 @@ pub fn list_windows(displays: &[DisplayArea]) -> Result<Vec<WindowInfo>, Platfor
     let mut out = Vec::new();
 
     if !trusted {
+        let park_corner = safe_park_corner(displays);
+        let live_ids: BTreeSet<WindowId> = onscreen
+            .iter()
+            .map(|e| WindowId(u64::from(e.window_id)))
+            .collect();
+        let parked = prune_and_snapshot_parked(&live_ids);
         for mut entry in onscreen {
             if entry.bounds.width < MIN_WINDOW_WIDTH || entry.bounds.height < MIN_WINDOW_HEIGHT {
                 continue;
@@ -282,18 +339,37 @@ pub fn list_windows(displays: &[DisplayArea]) -> Result<Vec<WindowInfo>, Platfor
             if entry.title.is_empty() {
                 entry.title = entry.app_name.clone();
             }
-            out.push(build_window_info(&mut pid_ticks, displays, entry, false));
+            let hidden = resolve_parked_status(
+                &parked,
+                WindowId(u64::from(entry.window_id)),
+                entry.bounds,
+                false,
+                park_corner,
+            );
+            out.push(build_window_info(
+                &mut pid_ticks,
+                displays,
+                entry,
+                false,
+                hidden,
+            ));
         }
         return Ok(out);
     }
 
+    let park_corner = safe_park_corner(displays);
     let all_entries = collect_cg_windows(
         ffi::kCGWindowListOptionAll | ffi::kCGWindowListExcludeDesktopElements,
         own_pid,
     );
+    let mut live_ids: BTreeSet<WindowId> = onscreen
+        .iter()
+        .map(|e| WindowId(u64::from(e.window_id)))
+        .collect();
     let mut all_by_id: HashMap<u32, CgWindowEntry> = HashMap::with_capacity(all_entries.len());
     let mut app_name_by_pid: HashMap<u32, String> = HashMap::new();
     for entry in all_entries {
+        live_ids.insert(WindowId(u64::from(entry.window_id)));
         // 全部窗口均已最小化的应用不会出现在 OnScreenOnly 列表中
         if entry.bounds.width >= MIN_WINDOW_WIDTH && entry.bounds.height >= MIN_WINDOW_HEIGHT {
             live_pids.insert(entry.pid);
@@ -303,6 +379,7 @@ pub fn list_windows(displays: &[DisplayArea]) -> Result<Vec<WindowInfo>, Platfor
             .or_insert_with(|| entry.app_name.clone());
         all_by_id.insert(entry.window_id, entry);
     }
+    let parked = prune_and_snapshot_parked(&live_ids);
 
     let mut ax_by_pid: HashMap<u32, AxPidSnapshot> = HashMap::with_capacity(live_pids.len());
     for &pid in &live_pids {
@@ -340,11 +417,19 @@ pub fn list_windows(displays: &[DisplayArea]) -> Result<Vec<WindowInfo>, Platfor
                 };
             }
             if seen_ids.insert(entry.window_id) {
+                let hidden = resolve_parked_status(
+                    &parked,
+                    WindowId(u64::from(entry.window_id)),
+                    entry.bounds,
+                    meta.minimized,
+                    park_corner,
+                );
                 out.push(build_window_info(
                     &mut pid_ticks,
                     displays,
                     entry,
                     meta.minimized,
+                    hidden,
                 ));
             }
         } else {
@@ -355,7 +440,20 @@ pub fn list_windows(displays: &[DisplayArea]) -> Result<Vec<WindowInfo>, Platfor
                 entry.title = entry.app_name.clone();
             }
             if seen_ids.insert(entry.window_id) {
-                out.push(build_window_info(&mut pid_ticks, displays, entry, false));
+                let hidden = resolve_parked_status(
+                    &parked,
+                    WindowId(u64::from(entry.window_id)),
+                    entry.bounds,
+                    false,
+                    park_corner,
+                );
+                out.push(build_window_info(
+                    &mut pid_ticks,
+                    displays,
+                    entry,
+                    false,
+                    hidden,
+                ));
             }
         }
     }
@@ -399,6 +497,13 @@ pub fn list_windows(displays: &[DisplayArea]) -> Result<Vec<WindowInfo>, Platfor
                 app_name.clone()
             };
             if seen_ids.insert(wid) {
+                let hidden = resolve_parked_status(
+                    &parked,
+                    WindowId(u64::from(wid)),
+                    bounds,
+                    true,
+                    park_corner,
+                );
                 out.push(build_window_info(
                     &mut pid_ticks,
                     displays,
@@ -410,6 +515,7 @@ pub fn list_windows(displays: &[DisplayArea]) -> Result<Vec<WindowInfo>, Platfor
                         title,
                     },
                     true,
+                    hidden,
                 ));
             }
         }
@@ -631,6 +737,43 @@ fn safe_park_corner(displays: &[DisplayArea]) -> Option<(f64, f64)> {
     ))
 }
 
+fn ax_windows_by_pid(
+    pids: impl IntoIterator<Item = u32>,
+) -> BTreeMap<u32, BTreeMap<u32, ffi::CfOwned>> {
+    let unique_pids: BTreeSet<u32> = pids.into_iter().filter(|&pid| pid != 0).collect();
+    let mut out = BTreeMap::new();
+    for pid in unique_pids {
+        let Some(app) = ffi::ax_create_application(pid as i32) else {
+            continue;
+        };
+        let Some(windows) = ffi::ax_copy_attr(app.as_mut_ptr(), "AXWindows") else {
+            continue;
+        };
+        if unsafe { ffi::CFGetTypeID(windows.as_ptr()) != ffi::CFArrayGetTypeID() } {
+            continue;
+        }
+        let count = unsafe { ffi::CFArrayGetCount(windows.as_ptr()) };
+        let mut by_id = BTreeMap::new();
+        for i in 0..count {
+            let elem =
+                unsafe { ffi::CFArrayGetValueAtIndex(windows.as_ptr(), i) as ffi::AXUIElementRef };
+            if elem.is_null() {
+                continue;
+            }
+            if let Some(wid) = ffi::ax_get_window_id(elem) {
+                unsafe {
+                    ffi::CFRetain(elem as ffi::CFTypeRef);
+                }
+                if let Some(owned) = unsafe { ffi::CfOwned::from_raw(elem) } {
+                    by_id.insert(wid, owned);
+                }
+            }
+        }
+        out.insert(pid, by_id);
+    }
+    out
+}
+
 pub fn hide_windows(displays: &[DisplayArea], window_ids: &[WindowId]) -> Vec<HideResult> {
     if !ffi::is_accessibility_trusted() {
         return window_ids
@@ -657,10 +800,18 @@ pub fn hide_windows(displays: &[DisplayArea], window_ids: &[WindowId]) -> Vec<Hi
     };
 
     let live = list_windows(displays).unwrap_or_default();
+    let live_by_id: HashMap<WindowId, &WindowInfo> =
+        live.iter().map(|w| (w.identity.id, w)).collect();
+    let ax_by_pid = ax_windows_by_pid(
+        window_ids
+            .iter()
+            .filter_map(|id| live_by_id.get(id).map(|w| w.identity.pid)),
+    );
+
     window_ids
         .iter()
         .map(|&id| {
-            let Some(win) = live.iter().find(|w| w.identity.id == id) else {
+            let Some(win) = live_by_id.get(&id) else {
                 return HideResult {
                     window_id: id,
                     record: None,
@@ -668,7 +819,10 @@ pub fn hide_windows(displays: &[DisplayArea], window_ids: &[WindowId]) -> Vec<Hi
                     message: "窗口不存在或已关闭。".into(),
                 };
             };
-            let Some(ax_win) = find_ax_window(win.identity.pid, id.0 as u32) else {
+            let Some(ax_win) = ax_by_pid
+                .get(&win.identity.pid)
+                .and_then(|wins| wins.get(&(id.0 as u32)))
+            else {
                 return HideResult {
                     window_id: id,
                     record: None,
@@ -678,6 +832,7 @@ pub fn hide_windows(displays: &[DisplayArea], window_ids: &[WindowId]) -> Vec<Hi
             };
             let err = ffi::ax_set_point(ax_win.as_mut_ptr(), "AXPosition", park_x, park_y);
             if err == ffi::kAXErrorSuccess {
+                mark_parked(id);
                 HideResult {
                     window_id: id,
                     record: Some(HiddenWindowRecord {
@@ -714,9 +869,52 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
             .collect();
     }
 
+    let ax_by_pid = ax_windows_by_pid(records.iter().filter_map(|rec| {
+        (!matches!(rec.method, HideMethod::MacAppHide) && rec.restore_bounds.is_some())
+            .then_some(rec.pid)
+    }));
+    let mut app_unhide_results: BTreeMap<u32, Result<(), String>> = BTreeMap::new();
+
     records
         .iter()
         .map(|rec| {
+            if matches!(rec.method, HideMethod::MacAppHide) {
+                let res = app_unhide_results
+                    .entry(rec.pid)
+                    .or_insert_with(|| {
+                        if rec.pid == 0 || ffi::pid_start_ticks(rec.pid) <= 0 {
+                            return Err("应用进程已退出。".into());
+                        }
+                        let Some(app) = ffi::ax_create_application(rec.pid as i32) else {
+                            return Err("无法定位应用进程。".into());
+                        };
+                        let err = ffi::ax_set_bool(app.as_mut_ptr(), "AXHidden", false);
+                        if err == ffi::kAXErrorSuccess {
+                            Ok(())
+                        } else {
+                            Err(format!("AX 取消隐藏失败 (code={err})"))
+                        }
+                    })
+                    .clone();
+                return match res {
+                    Ok(()) => {
+                        unmark_parked(rec.window_id);
+                        WindowOpResult {
+                            window_id: rec.window_id,
+                            success: true,
+                            elevated: false,
+                            message: "已恢复显示".into(),
+                        }
+                    }
+                    Err(message) => WindowOpResult {
+                        window_id: rec.window_id,
+                        success: false,
+                        elevated: false,
+                        message,
+                    },
+                };
+            }
+
             let Some(bounds) = rec.restore_bounds else {
                 return WindowOpResult {
                     window_id: rec.window_id,
@@ -725,7 +923,10 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
                     message: "缺少恢复坐标记录。".into(),
                 };
             };
-            let Some(ax_win) = find_ax_window(rec.pid, rec.window_id.0 as u32) else {
+            let Some(ax_win) = ax_by_pid
+                .get(&rec.pid)
+                .and_then(|wins| wins.get(&(rec.window_id.0 as u32)))
+            else {
                 return WindowOpResult {
                     window_id: rec.window_id,
                     success: false,
@@ -739,6 +940,9 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
                 f64::from(bounds.x),
                 f64::from(bounds.y),
             );
+            if err == ffi::kAXErrorSuccess {
+                unmark_parked(rec.window_id);
+            }
             WindowOpResult {
                 window_id: rec.window_id,
                 success: err == ffi::kAXErrorSuccess,
@@ -820,5 +1024,29 @@ mod tests {
 
         let left = disp(4, Rect::new(-2560, 0, 2560, 1440), false);
         assert_eq!(safe_park_corner(&[primary, left]), Some((1727.0, 1116.0)));
+    }
+
+    #[test]
+    fn parked_window_drifting_out_of_corner_clears_hidden_flag_for_rehide() {
+        let corner = Some((1727.0, 1116.0));
+        let wid = WindowId(990_001);
+        mark_parked(wid);
+        let snapshot = prune_and_snapshot_parked(&[wid].into_iter().collect());
+        assert!(resolve_parked_status(
+            &snapshot,
+            wid,
+            Rect::new(1726, 1116, 800, 600),
+            false,
+            corner,
+        ));
+        assert!(!resolve_parked_status(
+            &snapshot,
+            wid,
+            Rect::new(240, 180, 800, 600),
+            false,
+            corner,
+        ));
+        let after_escape = prune_and_snapshot_parked(&[wid].into_iter().collect());
+        assert!(!after_escape.contains(&wid));
     }
 }

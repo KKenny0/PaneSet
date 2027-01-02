@@ -37,8 +37,10 @@ struct Args {
     /// Do not spawn the paneset-watchdog helper process.
     #[arg(long)]
     no_watchdog: bool,
-    /// Windows 实验功能，在显示后隐藏未放行的普通窗口和带标题栏的弹窗。
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "实验功能，启用 Windows/macOS 演示态，隐藏未放行的窗口并由看门狗兜底恢复。"
+    )]
     enable_stage: bool,
     /// Run with deterministic in-memory mock platform driver (for CI and E2E tests).
     #[arg(long)]
@@ -54,7 +56,7 @@ struct DaemonState {
     watchdog: Option<Child>,
     #[cfg(windows)]
     inherited_watchdog: bool,
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     attached: bool,
     started_at: Instant,
 }
@@ -79,10 +81,62 @@ impl DaemonState {
                 .is_some_and(|pipe| handshake(pipe, &mut self.attached).unwrap_or(false))
                 && matches!(child.try_wait(), Ok(None))
         }
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        {
+            use paneset_platform::watchdog::handshake;
+            let Some(child) = &mut self.watchdog else {
+                return false;
+            };
+            let alive = matches!(child.try_wait(), Ok(None));
+            let pipe_ok = alive
+                && child
+                    .stdout
+                    .as_ref()
+                    .is_some_and(|pipe| handshake(pipe, &mut self.attached).unwrap_or(false));
+            if !alive {
+                self.attached = false;
+                self.watchdog = None;
+            }
+            pipe_ok
+        }
+        #[cfg(not(any(windows, unix)))]
         {
             false
         }
+    }
+
+    #[cfg(unix)]
+    fn ensure_watchdog_ready(&mut self) -> bool {
+        if self.watchdog_ready() {
+            return true;
+        }
+        if self.journal.is_none() || self.attached || self.watchdog.is_none() {
+            return false;
+        }
+        let deadline = Instant::now() + std::time::Duration::from_millis(250);
+        while Instant::now() < deadline {
+            let Some(child) = &mut self.watchdog else {
+                return false;
+            };
+            if !matches!(child.try_wait(), Ok(None)) {
+                self.attached = false;
+                self.watchdog = None;
+                return false;
+            }
+            let probe = child
+                .stdout
+                .as_ref()
+                .map(|pipe| paneset_platform::watchdog::handshake(pipe, &mut self.attached));
+            match probe {
+                Some(Ok(true)) => return self.watchdog_ready(),
+                Some(Ok(false)) => thread::sleep(std::time::Duration::from_millis(2)),
+                _ => {
+                    let _ = child.try_wait();
+                    return false;
+                }
+            }
+        }
+        self.watchdog_ready()
     }
 
     fn now_ms(&self) -> u64 {
@@ -154,10 +208,12 @@ impl DaemonState {
             return Err(err("stage-busy", "请先退出演示".into()));
         }
         match command {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Command::StageEnter { allow } => self.enter_stage(allow),
-            #[cfg(not(windows))]
-            Command::StageEnter { .. } => Err(err("unsupported", "仅支持 Windows 演示态".into())),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            Command::StageEnter { .. } => {
+                Err(err("unsupported", "仅支持 Windows 和 macOS 演示态".into()))
+            }
             Command::StageExit => self.exit_stage(),
             Command::StageRelease { window_id } => self.release_stage(window_id),
             Command::StageStatus => Ok(self.stage.status()),
@@ -177,8 +233,11 @@ impl DaemonState {
                 }))
             }
             Command::StageCheck { allow } => {
-                if !cfg!(windows) {
-                    return Err(err("unsupported", "Stage check requires Windows".into()));
+                if !cfg!(any(windows, target_os = "macos")) {
+                    return Err(err(
+                        "unsupported",
+                        "Stage check requires Windows or macOS".into(),
+                    ));
                 }
                 let mut pending: std::collections::BTreeSet<_> = allow.iter().copied().collect();
                 if pending.is_empty() || pending.len() != allow.len() {
@@ -187,6 +246,9 @@ impl DaemonState {
                         "请提供至少一个窗口，且窗口编号不能重复。".into(),
                     ));
                 }
+                #[cfg(target_os = "macos")]
+                let windows = self.stage_windows()?;
+                #[cfg(not(target_os = "macos"))]
                 let windows = self
                     .driver
                     .stage_candidates()
@@ -207,12 +269,16 @@ impl DaemonState {
                         }
                     }
                 }
+                #[cfg(unix)]
+                let watchdog_ready = self.ensure_watchdog_ready();
+                #[cfg(not(unix))]
+                let watchdog_ready = self.watchdog_ready();
                 Ok(ResponsePayload::StageCheck(paneset_protocol::StageCheck {
                     allowed,
                     hide_candidates,
                     elevated,
                     unavailable: pending.into_iter().collect(),
-                    watchdog_ready: self.watchdog_ready(),
+                    watchdog_ready,
                 }))
             }
             Command::HudOverview => {
@@ -766,7 +832,13 @@ fn main() {
         }
     };
 
-    let stage_enabled = cfg!(windows) && args.enable_stage && !args.mock && !args.no_watchdog;
+    let stage_enabled = if cfg!(windows) {
+        args.enable_stage && !args.mock && !args.no_watchdog
+    } else if cfg!(target_os = "macos") {
+        args.enable_stage && !args.no_watchdog
+    } else {
+        false
+    };
     let journal = RecoveryJournal::claim_with_recovery(
         &watchdog_path,
         stage_enabled.then_some(driver.as_ref()),
@@ -786,7 +858,7 @@ fn main() {
         watchdog: None,
         #[cfg(windows)]
         inherited_watchdog: false,
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         attached: false,
         started_at: Instant::now(),
     };

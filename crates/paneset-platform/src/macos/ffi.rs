@@ -98,6 +98,8 @@ pub struct CFRunLoopSourceContext {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     pub static kCFRunLoopDefaultMode: CFStringRef;
+    pub static kCFBooleanTrue: CFBooleanRef;
+    pub static kCFBooleanFalse: CFBooleanRef;
 
     pub fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     pub fn CFRelease(cf: CFTypeRef);
@@ -529,6 +531,20 @@ pub fn ax_set_size(element: AXUIElementRef, attr: &str, w: f64, h: f64) -> AXErr
         return -1;
     };
     unsafe { AXUIElementSetAttributeValue(element, cf_attr.as_ptr(), owned.as_ptr()) }
+}
+
+pub fn ax_set_bool(element: AXUIElementRef, attr: &str, value: bool) -> AXError {
+    let Some(cf_attr) = cf_string(attr) else {
+        return -1;
+    };
+    let cf_val = unsafe {
+        if value {
+            kCFBooleanTrue
+        } else {
+            kCFBooleanFalse
+        }
+    };
+    unsafe { AXUIElementSetAttributeValue(element, cf_attr.as_ptr(), cf_val) }
 }
 
 pub fn ax_get_window_id(element: AXUIElementRef) -> Option<CGWindowID> {
