@@ -27,10 +27,24 @@ public enum OverviewKeyOutcome: Equatable, Sendable {
     case passToIME
     case passToTextField
     case focusSearchField
+    case openSettings
     case validationFailed(String)
     case submitted(OperationReport)
+    case replacedLiveGroup(LiveGroupInfo?)
     case submissionFailed(String)
     case dismissedAndRestoreFocus(previousFrontmostPID: Int32?)
+}
+
+public struct OverviewReplacementSlot: Equatable, Sendable {
+    public let slotIndex: Int
+    public let window: WindowInfo
+    public let bounds: Rect
+
+    public init(slotIndex: Int, window: WindowInfo, bounds: Rect) {
+        self.slotIndex = slotIndex
+        self.window = window
+        self.bounds = bounds
+    }
 }
 
 public struct OverviewCardItem: Equatable, Sendable {
@@ -52,12 +66,16 @@ public final class OverviewViewModel {
     public private(set) var displays: [DisplayArea] = []
     public private(set) var allWindows: [WindowInfo] = []
     public private(set) var snapshots: [SnapshotSummary] = []
+    public private(set) var activeLiveGroup: LiveGroupInfo?
 
     public private(set) var scope: OverviewScope = .all
     public private(set) var targetDisplayId: DisplayId?
     public private(set) var selectedIds: [WindowId] = []
     public private(set) var layout: ArrangementKind = .automatic
+    public private(set) var layoutGap: Int32 = LayoutCalculator.defaultGap
     public private(set) var liveGroupEnabled: Bool = false
+    public private(set) var isReplacingLiveGroupSlot: Bool = false
+    public private(set) var selectedReplacementSlotIndex: Int = 0
     public private(set) var isSortSidebarOpen: Bool = false
     public private(set) var isSettingsOpen: Bool = false
     public private(set) var isMinimizedExpanded: Bool = false
@@ -78,11 +96,16 @@ public final class OverviewViewModel {
         scope: OverviewScope,
         previousFrontmostPID: Int32?,
         pointerLocation: Point?,
-        screenCaptureAuthorized: Bool
+        screenCaptureAuthorized: Bool,
+        activeLiveGroup: LiveGroupInfo? = nil,
+        defaultLayout: ArrangementKind = .automatic,
+        defaultGap: Int32 = LayoutCalculator.defaultGap,
+        defaultCreateLiveGroup: Bool = false
     ) {
         self.displays = overview.displays
         self.allWindows = overview.windows
         self.snapshots = overview.snapshots
+        self.activeLiveGroup = activeLiveGroup
         self.scope = scope
         self.previousFrontmostPID = previousFrontmostPID
         self.screenCaptureAuthorized = screenCaptureAuthorized
@@ -90,8 +113,11 @@ public final class OverviewViewModel {
         self.isSortSidebarOpen = false
         self.isSettingsOpen = false
         self.isMinimizedExpanded = false
-        self.layout = .automatic
-        self.liveGroupEnabled = false
+        self.isReplacingLiveGroupSlot = false
+        self.selectedReplacementSlotIndex = 0
+        self.layout = defaultLayout
+        self.layoutGap = defaultGap
+        self.liveGroupEnabled = defaultCreateLiveGroup
         self.focusArea = .grid
         self.focusedCardIndex = 0
         self.statusBanner = nil
@@ -170,6 +196,34 @@ public final class OverviewViewModel {
         selectedIds.count >= 2
     }
 
+    public var replacementSlots: [OverviewReplacementSlot] {
+        guard let group = activeLiveGroup,
+              let targetId = targetDisplay?.id,
+              group.displayId == targetId
+        else {
+            return []
+        }
+        return group.memberIds.enumerated().compactMap { index, memberId in
+            guard let win = allWindows.first(where: { $0.id == memberId }) else { return nil }
+            let bounds = index < group.memberBounds.count ? group.memberBounds[index] : win.bounds
+            return OverviewReplacementSlot(slotIndex: index, window: win, bounds: bounds)
+        }
+    }
+
+    public var canReplaceLiveGroupSlot: Bool {
+        guard let group = activeLiveGroup,
+              let targetId = targetDisplay?.id,
+              group.displayId == targetId,
+              selectedIds.count == 1,
+              let sourceId = selectedIds.first,
+              !group.memberIds.contains(sourceId),
+              !replacementSlots.isEmpty
+        else {
+            return false
+        }
+        return true
+    }
+
     public var previewRects: Result<[Rect], LayoutCalculatorError>? {
         guard selectedIds.count >= 2, let area = targetDisplay?.workArea else {
             return nil
@@ -179,7 +233,7 @@ public final class OverviewViewModel {
                 area: area,
                 count: selectedIds.count,
                 kind: layout,
-                gap: LayoutCalculator.defaultGap
+                gap: layoutGap
             )
             return .success(rects)
         } catch let err as LayoutCalculatorError {
@@ -281,7 +335,35 @@ public final class OverviewViewModel {
         } else {
             selectedIds.append(windowId)
         }
+        if !canReplaceLiveGroupSlot {
+            isReplacingLiveGroupSlot = false
+        }
         statusBanner = nil
+    }
+
+    public func beginOrCycleLiveGroupReplacement() -> Bool {
+        guard canReplaceLiveGroupSlot else {
+            isReplacingLiveGroupSlot = false
+            return false
+        }
+        if !isReplacingLiveGroupSlot {
+            isReplacingLiveGroupSlot = true
+            isSortSidebarOpen = false
+            selectedReplacementSlotIndex = 0
+        } else {
+            selectedReplacementSlotIndex = (selectedReplacementSlotIndex + 1) % replacementSlots.count
+        }
+        statusBanner = nil
+        return true
+    }
+
+    public func selectReplacementSlot(_ index: Int) {
+        guard index >= 0, index < replacementSlots.count else { return }
+        selectedReplacementSlotIndex = index
+    }
+
+    public func cancelLiveGroupReplacement() {
+        isReplacingLiveGroupSlot = false
     }
 
     public func selectRecent(count: Int) {
@@ -352,6 +434,10 @@ public final class OverviewViewModel {
 
         switch input {
         case .escape:
+            if isReplacingLiveGroupSlot {
+                isReplacingLiveGroupSlot = false
+                return .handled
+            }
             if !searchQuery.isEmpty {
                 searchQuery = ""
                 focusedCardIndex = 0
@@ -368,6 +454,9 @@ public final class OverviewViewModel {
             return .dismissedAndRestoreFocus(previousFrontmostPID: previousFrontmostPID)
 
         case .enter:
+            if isReplacingLiveGroupSlot {
+                return submitLiveGroupReplace(slotIndex: selectedReplacementSlotIndex, using: rpcClient)
+            }
             return submit(using: rpcClient)
 
         case let .tab(shift):
@@ -403,10 +492,18 @@ public final class OverviewViewModel {
             return .handled
 
         case .arrowLeft:
+            if isReplacingLiveGroupSlot, !replacementSlots.isEmpty {
+                selectedReplacementSlotIndex = (selectedReplacementSlotIndex + replacementSlots.count - 1) % replacementSlots.count
+                return .handled
+            }
             moveGridFocus(delta: -1)
             return .handled
 
         case .arrowRight:
+            if isReplacingLiveGroupSlot, !replacementSlots.isEmpty {
+                selectedReplacementSlotIndex = (selectedReplacementSlotIndex + 1) % replacementSlots.count
+                return .handled
+            }
             moveGridFocus(delta: 1)
             return .handled
 
@@ -414,6 +511,8 @@ public final class OverviewViewModel {
             let upper = raw.uppercased()
             if command {
                 switch upper {
+                case ",":
+                    return .openSettings
                 case "F":
                     focusArea = .searchField
                     return .focusSearchField
@@ -435,6 +534,13 @@ public final class OverviewViewModel {
                 case "O":
                     toggleSortSidebar()
                     return .handled
+                case "R":
+                    if beginOrCycleLiveGroupReplacement() {
+                        return .handled
+                    }
+                    let msg = "需选中 1 扇当前屏活组外窗口才可替换槽位"
+                    statusBanner = msg
+                    return .validationFailed(msg)
                 case "S":
                     rotateSelectionOrder()
                     return .handled
@@ -451,6 +557,15 @@ public final class OverviewViewModel {
 
             if focusArea == .searchField {
                 return .passToTextField
+            }
+
+            if isReplacingLiveGroupSlot,
+               let digit = Int(upper),
+               digit >= 1,
+               digit <= replacementSlots.count
+            {
+                selectedReplacementSlotIndex = digit - 1
+                return submitLiveGroupReplace(slotIndex: digit - 1, using: rpcClient)
             }
 
             if upper == " " {
@@ -489,7 +604,7 @@ public final class OverviewViewModel {
                     windowIds: selectedIds,
                     displayId: targetDisplayId,
                     kind: layout,
-                    gap: LayoutCalculator.defaultGap
+                    gap: layoutGap
                 )
                 report = groupReport
             } else {
@@ -497,7 +612,7 @@ public final class OverviewViewModel {
                     windowIds: selectedIds,
                     displayId: targetDisplayId,
                     kind: layout,
-                    gap: LayoutCalculator.defaultGap
+                    gap: layoutGap
                 )
             }
             if !report.outcomes.isEmpty && !report.outcomes.contains(where: \.success) {
@@ -506,6 +621,49 @@ public final class OverviewViewModel {
                 return .submissionFailed(detail)
             }
             return .submitted(report)
+        } catch {
+            let msg = error.localizedDescription
+            statusBanner = msg
+            return .submissionFailed(msg)
+        }
+    }
+
+    public func submitLiveGroupReplace(
+        slotIndex: Int,
+        using rpcClient: PaneSetRPCClientProtocol?
+    ) -> OverviewKeyOutcome {
+        let slots = replacementSlots
+        guard canReplaceLiveGroupSlot,
+              let group = activeLiveGroup,
+              let sourceId = selectedIds.first,
+              let source = allWindows.first(where: { $0.id == sourceId }),
+              slotIndex >= 0,
+              slotIndex < slots.count
+        else {
+            let msg = "当前无法替换活组槽位"
+            statusBanner = msg
+            return .validationFailed(msg)
+        }
+        let targetSlot = slots[slotIndex]
+        let guardValue = ReplacementGuard(
+            sourceInstance: source.identity.instanceToken,
+            targetInstance: targetSlot.window.identity.instanceToken,
+            targetBounds: targetSlot.bounds
+        )
+        guard let client = rpcClient else {
+            return .replacedLiveGroup(group)
+        }
+        do {
+            let updated = try client.liveGroupReplace(
+                guard: guardValue,
+                groupId: group.id,
+                targetId: targetSlot.window.id,
+                windowId: source.id,
+                preDrag: nil
+            )
+            isReplacingLiveGroupSlot = false
+            statusBanner = nil
+            return .replacedLiveGroup(updated)
         } catch {
             let msg = error.localizedDescription
             statusBanner = msg

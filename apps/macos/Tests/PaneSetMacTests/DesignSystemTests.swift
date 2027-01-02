@@ -37,7 +37,9 @@ final class DesignSystemTests: XCTestCase {
         let reduced = AccessibilityDisplaySettings(reduceTransparency: true, reduceMotion: true, increaseContrast: true)
 
         XCTAssertEqual(light.effectivePanelFill(accessibility: normal), PaneSetTokens.Light.glass)
-        XCTAssertEqual(light.effectivePanelFill(accessibility: reduced), PaneSetTokens.Light.panelFill)
+        let translucent = light.effectivePanelFill(accessibility: normal, transparencyPercent: 40)
+        XCTAssertLessThan(translucent & 0xFF, PaneSetTokens.Light.glass & 0xFF)
+        XCTAssertEqual(light.effectivePanelFill(accessibility: reduced, transparencyPercent: 40), PaneSetTokens.Light.panelFill)
         XCTAssertEqual(light.effectiveBorderColor(accessibility: normal), PaneSetTokens.Light.rule)
         XCTAssertEqual(light.effectiveBorderColor(accessibility: reduced), PaneSetTokens.Light.edge)
         XCTAssertGreaterThan(light.effectiveAnimationDuration(baseMs: 110, accessibility: normal), 0)

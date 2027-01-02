@@ -7,7 +7,10 @@ use paneset_protocol::{
     WindowIdentity, WindowInfo,
 };
 
-use crate::{EventStreamGuard, HideResult, PlatformDriver, PlatformError, PlatformEvent};
+use crate::{
+    EventStreamGuard, HideResult, PlatformDriver, PlatformError, PlatformEvent,
+    deterministic_instance_token,
+};
 
 #[derive(Debug)]
 struct MockState {
@@ -16,7 +19,6 @@ struct MockState {
     foreground: Option<WindowId>,
 }
 
-/// Deterministic in-memory platform driver for cross-platform daemon/CLI/watchdog tests.
 pub struct MockPlatformDriver {
     state: Mutex<MockState>,
 }
@@ -426,5 +428,77 @@ impl PlatformDriver for MockPlatformDriver {
         _tx: Sender<PlatformEvent>,
     ) -> Result<EventStreamGuard, PlatformError> {
         Ok(EventStreamGuard::noop())
+    }
+
+    fn supports_window_instances(&self) -> bool {
+        true
+    }
+
+    fn bind_window_instance(&self, identity: &WindowIdentity) -> Result<u64, String> {
+        if identity.generation == 0 {
+            return Err("窗口身份无效。".into());
+        }
+        let guard = self.state.lock().unwrap();
+        let live = guard.windows.iter().any(|w| {
+            !w.elevated
+                && w.identity.id == identity.id
+                && w.identity.pid == identity.pid
+                && w.identity.thread_id == identity.thread_id
+                && w.identity.started_ticks == identity.started_ticks
+                && w.identity.class_name == identity.class_name
+        });
+        if !live {
+            return Err("审阅窗口已变化".into());
+        }
+        Ok(deterministic_instance_token(identity))
+    }
+
+    fn window_instance_matches(&self, identity: &WindowIdentity, instance: u64) -> bool {
+        if instance == 0
+            || identity.generation == 0
+            || instance != deterministic_instance_token(identity)
+        {
+            return false;
+        }
+        let guard = self.state.lock().unwrap();
+        guard.windows.iter().any(|w| {
+            !w.elevated
+                && w.identity.id == identity.id
+                && w.identity.pid == identity.pid
+                && w.identity.thread_id == identity.thread_id
+                && w.identity.started_ticks == identity.started_ticks
+                && w.identity.class_name == identity.class_name
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_token_vector_and_mock_instance_verification() {
+        let driver = MockPlatformDriver::with_six_window_desktop();
+        assert!(driver.supports_window_instances());
+
+        let mut identity = driver.list_windows().unwrap()[0].identity.clone();
+        identity.generation = 1;
+        let token = driver
+            .bind_window_instance(&identity)
+            .expect("bind mock window");
+        assert_eq!(token, 0x54cf061f35eee467);
+        assert_eq!(token, deterministic_instance_token(&identity));
+        assert!(driver.window_instance_matches(&identity, token));
+        assert!(!driver.window_instance_matches(&identity, token.wrapping_add(1)));
+
+        let mut zero_gen = identity.clone();
+        zero_gen.generation = 0;
+        assert!(driver.bind_window_instance(&zero_gen).is_err());
+        assert!(!driver.window_instance_matches(&zero_gen, token));
+
+        let mut wrong_class = identity.clone();
+        wrong_class.class_name = "OtherWindow".into();
+        let wrong_token = deterministic_instance_token(&wrong_class);
+        assert!(!driver.window_instance_matches(&wrong_class, wrong_token));
     }
 }

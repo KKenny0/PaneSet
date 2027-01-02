@@ -1,19 +1,16 @@
 use super::{DaemonState, err};
 use paneset_core::WindowIndex;
 use paneset_core::engine::{PlannedReplacement, PlannedUndo};
+use paneset_platform::PlatformDriver;
 use paneset_protocol::{ErrorPayload, OperationReport, ReplacementGuard, WindowId};
 use std::collections::BTreeMap;
-
-#[cfg(target_os = "macos")]
-use paneset_platform::macos::instances::{bind_review, review_matches};
-#[cfg(windows)]
-use paneset_platform::windows::stage::{bind_review, review_matches};
 
 fn failure(message: String) -> ErrorPayload {
     err("live-group-replace-failed", message)
 }
 
 fn matches_instance(
+    driver: &dyn PlatformDriver,
     index: &WindowIndex,
     instances: &BTreeMap<WindowId, u64>,
     id: WindowId,
@@ -21,25 +18,20 @@ fn matches_instance(
     let Some(token) = instances.get(&id) else {
         return true;
     };
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        index
-            .window(id)
-            .is_some_and(|live| review_matches(&live.identity, *token))
+    if !driver.supports_window_instances() {
+        return false;
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = (index, token);
-        false
-    }
+    index
+        .window(id)
+        .is_some_and(|live| driver.window_instance_matches(&live.identity, *token))
 }
 
 fn bind_instances(
+    driver: &dyn PlatformDriver,
     plan: &mut PlannedReplacement,
     guard: Option<ReplacementGuard>,
 ) -> Result<(), ErrorPayload> {
-    #[cfg(any(windows, target_os = "macos"))]
-    {
+    if driver.supports_window_instances() {
         let [displaced, source] = &plan.ops;
         if let Some(guard) = guard {
             if displaced.current_bounds != guard.target_bounds {
@@ -68,13 +60,11 @@ fn bind_instances(
         let mut instances = std::mem::take(&mut plan.instances);
         for identity in plan.identities() {
             if let std::collections::btree_map::Entry::Vacant(slot) = instances.entry(identity.id) {
-                slot.insert(bind_review(identity).map_err(failure)?);
+                slot.insert(driver.bind_window_instance(identity).map_err(failure)?);
             }
         }
         plan.instances = instances;
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    if guard.is_some() || !plan.instances.is_empty() {
+    } else if guard.is_some() || !plan.instances.is_empty() {
         return Err(failure("此平台尚未支持窗口身份核验。".into()));
     }
     Ok(())
@@ -85,8 +75,8 @@ impl DaemonState {
         &mut self,
         plan: PlannedUndo,
     ) -> Result<OperationReport, ErrorPayload> {
-        #[cfg(any(windows, target_os = "macos"))]
-        if plan.entry.replacement_of.is_some()
+        if self.driver.supports_window_instances()
+            && plan.entry.replacement_of.is_some()
             && let Some(instances) = &plan.entry.instances
             && plan
                 .entry
@@ -99,16 +89,16 @@ impl DaemonState {
                 "换窗快照缺少窗口实例标记，无法安全恢复。".into(),
             ));
         }
-        let matches = |index: &WindowIndex, id| {
+        let matches = |driver: &dyn PlatformDriver, index: &WindowIndex, id| {
             plan.entry
                 .instances
                 .as_ref()
-                .is_none_or(|tokens| matches_instance(index, tokens, id))
+                .is_none_or(|tokens| matches_instance(driver, index, tokens, id))
         };
         if plan
             .ops
             .iter()
-            .any(|op| !matches(&self.engine.index, op.window_id))
+            .any(|op| !matches(self.driver.as_ref(), &self.engine.index, op.window_id))
         {
             return Err(err(
                 "undo-failed",
@@ -123,23 +113,31 @@ impl DaemonState {
         {
             results.clear();
         } else {
-            results.retain(|r| matches(&self.engine.index, r.window_id));
+            results.retain(|r| matches(self.driver.as_ref(), &self.engine.index, r.window_id));
         }
         Ok(self.engine.commit_undo(plan, &results))
     }
 
     fn rollback_replacement(&mut self, plan: &PlannedReplacement) -> Vec<WindowId> {
         let mut rollback = plan.rollback_ops(&self.engine.index);
-        rollback.retain(|op| matches_instance(&self.engine.index, &plan.instances, op.window_id));
+        rollback.retain(|op| {
+            matches_instance(
+                self.driver.as_ref(),
+                &self.engine.index,
+                &plan.instances,
+                op.window_id,
+            )
+        });
         let results = self.driver.apply_batch(&rollback);
         if self.refresh_checked().is_err() {
             return Vec::new();
         }
         let index = &self.engine.index;
+        let driver = self.driver.as_ref();
         rollback
             .iter()
             .filter(|op| {
-                matches_instance(index, &plan.instances, op.window_id)
+                matches_instance(driver, index, &plan.instances, op.window_id)
                     && plan
                         .identities()
                         .any(|identity| op.verified(index, identity))
@@ -156,20 +154,21 @@ impl DaemonState {
         mut plan: PlannedReplacement,
         guard: Option<ReplacementGuard>,
     ) -> Result<OperationReport, ErrorPayload> {
-        bind_instances(&mut plan, guard)?;
-        let matches = |index: &WindowIndex, plan: &PlannedReplacement| {
-            plan.identities().all(|identity| {
-                index.identity_matches(identity)
-                    && matches_instance(index, &plan.instances, identity.id)
-            })
-        };
-        if !matches(&self.engine.index, &plan) {
+        bind_instances(self.driver.as_ref(), &mut plan, guard)?;
+        let matches =
+            |driver: &dyn PlatformDriver, index: &WindowIndex, plan: &PlannedReplacement| {
+                plan.identities().all(|identity| {
+                    index.identity_matches(identity)
+                        && matches_instance(driver, index, &plan.instances, identity.id)
+                })
+            };
+        if !matches(self.driver.as_ref(), &self.engine.index, &plan) {
             return Err(failure("窗口已关闭或重建。".into()));
         }
         let checkpoint = plan
             .rollback_checkpoint(&self.engine.snapshots)
             .map_err(|e| failure(e.to_string()))?;
-        if !matches(&self.engine.index, &plan) {
+        if !matches(self.driver.as_ref(), &self.engine.index, &plan) {
             self.engine
                 .snapshots
                 .persist()
@@ -180,7 +179,9 @@ impl DaemonState {
         let readback = self.refresh_checked();
         let error = match &readback {
             Err(e) => e.message.clone(),
-            Ok(_) if !matches(&self.engine.index, &plan) => "窗口已关闭或重建。".into(),
+            Ok(_) if !matches(self.driver.as_ref(), &self.engine.index, &plan) => {
+                "窗口已关闭或重建。".into()
+            }
             Ok(_) => {
                 plan.mark_applied(self.now_ms());
                 let report = self.engine.commit_live_group_replace(&plan, &results);

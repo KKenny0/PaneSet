@@ -30,11 +30,28 @@ public protocol PaneSetRPCClientProtocol: Sendable {
     func arrange(windowIds: [WindowId], displayId: DisplayId?, kind: ArrangementKind, gap: Int32?) throws -> OperationReport
     func arrangeMru(count: Int, displayId: DisplayId?, kind: ArrangementKind, gap: Int32?) throws -> OperationReport
     func arrangeScreen(displayId: DisplayId?, kind: ArrangementKind, gap: Int32?, fallbackDisplay: DisplayId?) throws -> OperationReport
+    func placeWindow(
+        windowId: WindowId,
+        displayId: DisplayId,
+        template: ZoneTemplate,
+        zoneIndex: Int,
+        gap: Int32?,
+        preDrag: PreDragSnapshot?
+    ) throws -> OperationReport
     func undo(steps: Int) throws -> OperationReport
     func liveGroupCreate(windowIds: [WindowId], displayId: DisplayId?, kind: ArrangementKind, gap: Int32?) throws -> (OperationReport, LiveGroupInfo?)
     func liveGroupGet() throws -> LiveGroupInfo?
+    func liveGroupResize(seamIndex: Int, ratioBps: UInt16, commit: Bool) throws -> (OperationReport, LiveGroupInfo?)
     func liveGroupSwap() throws -> (OperationReport, LiveGroupInfo?)
+    func liveGroupReplace(
+        guard: ReplacementGuard?,
+        groupId: UInt64,
+        targetId: WindowId,
+        windowId: WindowId,
+        preDrag: PreDragSnapshot?
+    ) throws -> LiveGroupInfo?
     func liveGroupDissolve(restore: Bool) throws -> (OperationReport, LiveGroupInfo?)
+    func liveGroupSyncScroll(enabled: Bool) throws -> LiveGroupInfo?
     func shutdown() throws
 }
 
@@ -221,6 +238,27 @@ public final class UnixSocketClient: PaneSetRPCClientProtocol, @unchecked Sendab
         return report
     }
 
+    public func placeWindow(
+        windowId: WindowId,
+        displayId: DisplayId,
+        template: ZoneTemplate,
+        zoneIndex: Int,
+        gap: Int32?,
+        preDrag: PreDragSnapshot?
+    ) throws -> OperationReport {
+        guard case let .operation(report) = try send(.placeWindow(
+            windowId: windowId,
+            displayId: displayId,
+            template: template,
+            zoneIndex: zoneIndex,
+            gap: gap,
+            preDrag: preDrag
+        )) else {
+            throw PaneSetRPCError.protocolError("place-window 返回类型异常")
+        }
+        return report
+    }
+
     public func undo(steps: Int) throws -> OperationReport {
         guard case let .operation(report) = try send(.undo(steps: steps)) else {
             throw PaneSetRPCError.protocolError("undo 返回类型异常")
@@ -252,6 +290,21 @@ public final class UnixSocketClient: PaneSetRPCClientProtocol, @unchecked Sendab
         return group
     }
 
+    public func liveGroupResize(
+        seamIndex: Int,
+        ratioBps: UInt16,
+        commit: Bool
+    ) throws -> (OperationReport, LiveGroupInfo?) {
+        guard case let .liveGroupOperation(report, group) = try send(.liveGroupResize(
+            seamIndex: seamIndex,
+            ratioBps: ratioBps,
+            commit: commit
+        )) else {
+            throw PaneSetRPCError.protocolError("live-group-resize 返回类型异常")
+        }
+        return (report, group)
+    }
+
     public func liveGroupSwap() throws -> (OperationReport, LiveGroupInfo?) {
         guard case let .liveGroupOperation(report, group) = try send(.liveGroupSwap) else {
             throw PaneSetRPCError.protocolError("live-group-swap 返回类型异常")
@@ -259,11 +312,37 @@ public final class UnixSocketClient: PaneSetRPCClientProtocol, @unchecked Sendab
         return (report, group)
     }
 
+    public func liveGroupReplace(
+        guard replacementGuard: ReplacementGuard?,
+        groupId: UInt64,
+        targetId: WindowId,
+        windowId: WindowId,
+        preDrag: PreDragSnapshot?
+    ) throws -> LiveGroupInfo? {
+        guard case let .liveGroup(group) = try send(.liveGroupReplace(
+            guard: replacementGuard,
+            groupId: groupId,
+            targetId: targetId,
+            windowId: windowId,
+            preDrag: preDrag
+        )) else {
+            throw PaneSetRPCError.protocolError("live-group-replace 返回类型异常")
+        }
+        return group
+    }
+
     public func liveGroupDissolve(restore: Bool) throws -> (OperationReport, LiveGroupInfo?) {
         guard case let .liveGroupOperation(report, group) = try send(.liveGroupDissolve(restore: restore)) else {
             throw PaneSetRPCError.protocolError("live-group-dissolve 返回类型异常")
         }
         return (report, group)
+    }
+
+    public func liveGroupSyncScroll(enabled: Bool) throws -> LiveGroupInfo? {
+        guard case let .liveGroup(group) = try send(.liveGroupSyncScroll(enabled: enabled)) else {
+            throw PaneSetRPCError.protocolError("live-group-sync-scroll 返回类型异常")
+        }
+        return group
     }
 
     public func shutdown() throws {

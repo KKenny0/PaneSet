@@ -207,11 +207,15 @@ final class OverviewStateTests: XCTestCase {
             }
             func arrangeMru(count: Int, displayId: DisplayId?, kind: ArrangementKind, gap: Int32?) throws -> OperationReport { fatalError("unused") }
             func arrangeScreen(displayId: DisplayId?, kind: ArrangementKind, gap: Int32?, fallbackDisplay: DisplayId?) throws -> OperationReport { fatalError("unused") }
+            func placeWindow(windowId: WindowId, displayId: DisplayId, template: ZoneTemplate, zoneIndex: Int, gap: Int32?, preDrag: PreDragSnapshot?) throws -> OperationReport { fatalError("unused") }
             func undo(steps: Int) throws -> OperationReport { fatalError("unused") }
             func liveGroupCreate(windowIds: [WindowId], displayId: DisplayId?, kind: ArrangementKind, gap: Int32?) throws -> (OperationReport, LiveGroupInfo?) { fatalError("unused") }
             func liveGroupGet() throws -> LiveGroupInfo? { nil }
+            func liveGroupResize(seamIndex: Int, ratioBps: UInt16, commit: Bool) throws -> (OperationReport, LiveGroupInfo?) { fatalError("unused") }
             func liveGroupSwap() throws -> (OperationReport, LiveGroupInfo?) { fatalError("unused") }
+            func liveGroupReplace(guard: ReplacementGuard?, groupId: UInt64, targetId: WindowId, windowId: WindowId, preDrag: PreDragSnapshot?) throws -> LiveGroupInfo? { fatalError("unused") }
             func liveGroupDissolve(restore: Bool) throws -> (OperationReport, LiveGroupInfo?) { fatalError("unused") }
+            func liveGroupSyncScroll(enabled: Bool) throws -> LiveGroupInfo? { fatalError("unused") }
             func shutdown() throws {}
         }
 
@@ -231,5 +235,64 @@ final class OverviewStateTests: XCTestCase {
         }
         XCTAssertTrue(message.contains("辅助功能"))
         XCTAssertEqual(vm.statusBanner, message)
+    }
+
+    func testCommandCommaOpensSettingsAndCommandRReplacesLiveGroupSlot() {
+        let vm = OverviewViewModel()
+        let overview = makeSampleOverview()
+        let liveGroup = LiveGroupInfo(
+            id: 7,
+            displayId: 1,
+            workArea: Rect(x: 0, y: 40, width: 2560, height: 1400),
+            kind: .columns,
+            gap: 12,
+            memberIds: [101, 102],
+            memberBounds: [
+                Rect(x: 0, y: 40, width: 1274, height: 1400),
+                Rect(x: 1286, y: 40, width: 1274, height: 1400),
+            ],
+            boundingBox: Rect(x: 0, y: 40, width: 2560, height: 1400),
+            seams: [],
+            syncScroll: false,
+            syncScrollEligible: false,
+            syncScrollReason: nil,
+            originSnapshotId: 1
+        )
+        vm.open(
+            overview: overview,
+            scope: .all,
+            previousFrontmostPID: nil,
+            pointerLocation: nil,
+            screenCaptureAuthorized: false,
+            activeLiveGroup: liveGroup,
+            defaultLayout: .mainAndOthers,
+            defaultGap: 16,
+            defaultCreateLiveGroup: true
+        )
+
+        XCTAssertEqual(vm.layout, .mainAndOthers)
+        XCTAssertEqual(vm.layoutGap, 16)
+        XCTAssertTrue(vm.liveGroupEnabled)
+        XCTAssertEqual(vm.handleKey(.character(",", command: true), isComposing: false, columns: 3), .openSettings)
+
+        XCTAssertFalse(vm.canReplaceLiveGroupSlot)
+        vm.toggleWindowSelection(101)
+        vm.toggleWindowSelection(103)
+        XCTAssertEqual(vm.selectedIds, [103])
+        XCTAssertTrue(vm.canReplaceLiveGroupSlot)
+        XCTAssertEqual(vm.replacementSlots.count, 2)
+
+        vm.toggleSortSidebar()
+        XCTAssertTrue(vm.isSortSidebarOpen)
+        XCTAssertEqual(vm.handleKey(.character("r", command: true), isComposing: false, columns: 3), .handled)
+        XCTAssertFalse(vm.isSortSidebarOpen)
+        XCTAssertTrue(vm.isReplacingLiveGroupSlot)
+        XCTAssertEqual(vm.selectedReplacementSlotIndex, 0)
+
+        XCTAssertEqual(vm.handleKey(.character("r", command: true), isComposing: false, columns: 3), .handled)
+        XCTAssertEqual(vm.selectedReplacementSlotIndex, 1)
+
+        XCTAssertEqual(vm.handleKey(.escape, isComposing: false, columns: 3), .handled)
+        XCTAssertFalse(vm.isReplacingLiveGroupSlot)
     }
 }

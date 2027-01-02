@@ -38,7 +38,8 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
     private var currentColumns: Int = 3
 
     var onOpenSettings: (() -> Void)?
-    var onArrangementCommitted: ((OperationReport) -> Void)?
+    var onArrangementCommitted: ((OperationReport, DisplayArea?) -> Void)?
+    var onLiveGroupReplaced: ((LiveGroupInfo?, DisplayArea?) -> Void)?
 
     init(preferences: PreferencesStore, mediaCache: AppIconAndThumbnailCache) {
         self.preferences = preferences
@@ -94,6 +95,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         guard let overview = try? client.hudOverview() else {
             return
         }
+        let activeGroup = try? client.liveGroupGet()
 
         mediaCache.clearThumbnails()
         viewModel.open(
@@ -101,7 +103,11 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
             scope: scope,
             previousFrontmostPID: previousPID,
             pointerLocation: pointer,
-            screenCaptureAuthorized: mediaCache.isScreenCaptureAuthorized
+            screenCaptureAuthorized: mediaCache.isScreenCaptureAuthorized,
+            activeLiveGroup: activeGroup,
+            defaultLayout: preferences.defaultArrangement,
+            defaultGap: preferences.defaultGap,
+            defaultCreateLiveGroup: preferences.defaultCreateLiveGroup
         )
 
         positionPanelOnTargetScreen()
@@ -221,6 +227,9 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
                 panel.makeFirstResponder(field)
             }
             return true
+        case .openSettings:
+            onOpenSettings?()
+            return true
         case .handled, .validationFailed, .submissionFailed:
             render()
             if viewModel.focusArea != .searchField {
@@ -228,8 +237,14 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
             }
             return true
         case let .submitted(report):
+            let display = viewModel.targetDisplay
             dismiss(restorePreviousFocus: false)
-            onArrangementCommitted?(report)
+            onArrangementCommitted?(report, display)
+            return true
+        case let .replacedLiveGroup(updatedGroup):
+            let display = viewModel.targetDisplay
+            dismiss(restorePreviousFocus: false)
+            onLiveGroupReplaced?(updatedGroup, display)
             return true
         case let .dismissedAndRestoreFocus(pid):
             panel.orderOut(nil)
@@ -301,7 +316,7 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         }
 
         let joinedCanvas = JoinedPanelsCanvasView(frame: bounds)
-        joinedCanvas.panelFillColor = NSColor(rgbaHex: palette.effectivePanelFill(accessibility: acc))
+        joinedCanvas.panelFillColor = preferences.effectivePanelFillColor()
         joinedCanvas.borderColor = NSColor(rgbaHex: palette.effectiveBorderColor(accessibility: acc))
         let panelRadius = CGFloat(PaneSetTokens.Radius.radiusPanel)
         var panelSpecs = [JoinedPanelSpec(rect: mainRect, cornerRadius: panelRadius)]
@@ -586,6 +601,39 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
     }
 
     private func renderCollapsedBottomBar(in root: NSView, rect: CGRect, palette: ThemePalette) {
+        if viewModel.isReplacingLiveGroupSlot {
+            let prompt = makeLabel("选择要替换的活组槽位（按 1–\(viewModel.replacementSlots.count) 或回车确认）：", size: 12, weight: .semibold, color: NSColor(rgbaHex: palette.fg))
+            prompt.frame = NSRect(x: rect.minX + 16, y: rect.minY + 10, width: 320, height: 18)
+            root.addSubview(prompt)
+
+            var sx = rect.minX + 16
+            let slotW: CGFloat = min(180, max(110, (rect.width - 230) / CGFloat(max(1, viewModel.replacementSlots.count))))
+            for slot in viewModel.replacementSlots {
+                let isSelected = slot.slotIndex == viewModel.selectedReplacementSlotIndex
+                let title = slot.window.title.isEmpty ? slot.window.appName : slot.window.title
+                let btn = makeChipButton("槽位 \(slot.slotIndex + 1) · \(title)", selected: isSelected, palette: palette)
+                btn.frame = NSRect(x: sx, y: rect.minY + 32, width: slotW, height: 28)
+                btn.tag = slot.slotIndex
+                btn.target = self
+                btn.action = #selector(handleReplaceSlotClick(_:))
+                root.addSubview(btn)
+                sx += slotW + 8
+            }
+
+            let confirmReplace = makePrimaryButton("替换槽位  Enter", enabled: true, palette: palette)
+            confirmReplace.frame = CGRect(x: rect.maxX - 148, y: rect.minY + 14, width: 132, height: 40)
+            confirmReplace.target = self
+            confirmReplace.action = #selector(handleConfirmReplace)
+            root.addSubview(confirmReplace)
+
+            let cancelReplace = makePlainButton("取消", color: NSColor(rgbaHex: palette.fgSoft))
+            cancelReplace.frame = NSRect(x: confirmReplace.frame.minX - 54, y: rect.minY + 20, width: 44, height: 28)
+            cancelReplace.target = self
+            cancelReplace.action = #selector(handleCancelReplace)
+            root.addSubview(cancelReplace)
+            return
+        }
+
         let selected = viewModel.selectedWindows
         var x = rect.minX + 16
         for (idx, win) in selected.prefix(3).enumerated() {
@@ -639,7 +687,17 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         confirmBtn.action = #selector(handleConfirm)
         root.addSubview(confirmBtn)
 
-        let linkSwitch = NSSwitch(frame: NSRect(x: confirmBtn.frame.minX - 54, y: rect.minY + 22, width: 42, height: 24))
+        var controlsRight = confirmBtn.frame.minX - 10
+        if viewModel.canReplaceLiveGroupSlot {
+            let replaceBtn = makeChipButton("替换槽位  ⌘R", selected: false, palette: palette)
+            replaceBtn.frame = NSRect(x: controlsRight - 104, y: rect.minY + 16, width: 104, height: 36)
+            replaceBtn.target = self
+            replaceBtn.action = #selector(handleStartReplace)
+            root.addSubview(replaceBtn)
+            controlsRight -= 112
+        }
+
+        let linkSwitch = NSSwitch(frame: NSRect(x: controlsRight - 44, y: rect.minY + 22, width: 42, height: 24))
         linkSwitch.state = viewModel.liveGroupEnabled ? .on : .off
         linkSwitch.target = self
         linkSwitch.action = #selector(handleToggleLiveGroup(_:))
@@ -716,6 +774,14 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         swapBtn.action = #selector(handleRotateOrder)
         root.addSubview(swapBtn)
 
+        if viewModel.canReplaceLiveGroupSlot {
+            let replaceBtn = makePlainButton("替换槽位 ⌘R", color: NSColor(rgbaHex: palette.accent))
+            replaceBtn.frame = NSRect(x: rect.minX + pad + 154, y: y, width: 82, height: 24)
+            replaceBtn.target = self
+            replaceBtn.action = #selector(handleStartReplace)
+            root.addSubview(replaceBtn)
+        }
+
         let linkSwitch = NSSwitch(frame: NSRect(x: rect.maxX - pad - 42, y: y, width: 42, height: 24))
         linkSwitch.state = viewModel.liveGroupEnabled ? .on : .off
         linkSwitch.target = self
@@ -773,10 +839,14 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         let hintText: String
         if let banner = viewModel.statusBanner {
             hintText = banner
+        } else if viewModel.isReplacingLiveGroupSlot {
+            hintText = "← → 或 1–\(viewModel.replacementSlots.count) 选择槽位  ·  Enter 确认替换  ·  Esc 返回选窗"
         } else if viewModel.isSortSidebarOpen {
-            hintText = "⌘O 返回底栏  ·  ⌘↑↓ 排序  ·  ⌘Z 撤销选择  ·  Tab 切换焦点  ·  Esc 收起"
+            hintText = "⌘O 返回底栏  ·  ⌘↑↓ 排序  ·  ⌘Z 撤销选择  ·  ⌘, 设置  ·  Esc 收起"
+        } else if viewModel.canReplaceLiveGroupSlot {
+            hintText = "字母键选窗  ·  ⌘R 替换活组槽位  ·  ⌘O 展开排序  ·  ⌘0/1/2/3 布局  ·  ⌘, 设置"
         } else {
-            hintText = "字母键选窗  ·  ⌘O 展开排序  ·  ⌘0/1/2/3 布局  ·  ⌘G 联动  ·  ⌘Z 撤销选择  ·  Tab 切换焦点"
+            hintText = "字母键选窗  ·  ⌘O 展开排序  ·  ⌘0/1/2/3 布局  ·  ⌘G 联动  ·  ⌘Z 撤销选择  ·  ⌘, 设置"
         }
         let hintLabel = makeLabel(
             hintText,
@@ -885,11 +955,37 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
     @objc private func handleConfirm() {
         let outcome = viewModel.submit(using: rpcClient)
         if case let .submitted(report) = outcome {
+            let display = viewModel.targetDisplay
             dismiss(restorePreviousFocus: false)
-            onArrangementCommitted?(report)
+            onArrangementCommitted?(report, display)
         } else {
             render()
         }
+    }
+    @objc private func handleStartReplace() {
+        _ = viewModel.beginOrCycleLiveGroupReplacement()
+        render()
+    }
+    @objc private func handleReplaceSlotClick(_ sender: NSButton) {
+        viewModel.selectReplacementSlot(sender.tag)
+        handleConfirmReplace()
+    }
+    @objc private func handleConfirmReplace() {
+        let outcome = viewModel.submitLiveGroupReplace(
+            slotIndex: viewModel.selectedReplacementSlotIndex,
+            using: rpcClient
+        )
+        if case let .replacedLiveGroup(updated) = outcome {
+            let display = viewModel.targetDisplay
+            dismiss(restorePreviousFocus: false)
+            onLiveGroupReplaced?(updated, display)
+        } else {
+            render()
+        }
+    }
+    @objc private func handleCancelReplace() {
+        viewModel.cancelLiveGroupReplacement()
+        render()
     }
     @objc private func handleCloseButton() { dismiss(restorePreviousFocus: true) }
     @objc private func handleSettingsButton() { onOpenSettings?() }

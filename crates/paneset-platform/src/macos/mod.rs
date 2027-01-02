@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 
 use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{
-    DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowInfo,
+    DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowIdentity, WindowInfo,
 };
 
 use crate::{EventStreamGuard, HideResult, PlatformDriver, PlatformError, PlatformEvent};
@@ -92,5 +92,17 @@ impl PlatformDriver for MacOsDriver {
         tx: Sender<PlatformEvent>,
     ) -> Result<EventStreamGuard, PlatformError> {
         events::start_event_stream(tx)
+    }
+
+    fn supports_window_instances(&self) -> bool {
+        true
+    }
+
+    fn bind_window_instance(&self, identity: &WindowIdentity) -> Result<u64, String> {
+        instances::bind_review(identity)
+    }
+
+    fn window_instance_matches(&self, identity: &WindowIdentity, instance: u64) -> bool {
+        instances::review_matches(identity, instance)
     }
 }

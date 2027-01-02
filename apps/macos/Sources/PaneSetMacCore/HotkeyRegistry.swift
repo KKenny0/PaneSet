@@ -18,6 +18,21 @@ public enum GlobalHotkeyAction: UInt32, CaseIterable, Codable, Sendable {
         }
     }
 
+    public var scopeDescription: String {
+        switch self {
+        case .currentScreenSelect:
+            return "全局可用：仅列出当前屏幕的普通窗口，按字母键多选后回车排布。"
+        case .openOverview:
+            return "全局可用：跨屏列出全部普通窗口，支持搜索、换槽与创建活组。"
+        case .arrangeCurrentScreen:
+            return "全局可用：按默认布局直接排布当前屏幕上的全部普通窗口。"
+        case .arrangeMruTwo:
+            return "全局可用：将最近使用的两扇窗口并排至当前屏幕。"
+        case .undoLastArrange:
+            return "全局可用：恢复最近一次排布、拖动投放或活组换窗前的窗口位置。"
+        }
+    }
+
     public var keyCaps: [String] {
         switch self {
         case .currentScreenSelect: return ["⌃", "⇧", "2"]
@@ -46,16 +61,32 @@ public enum GlobalHotkeyAction: UInt32, CaseIterable, Codable, Sendable {
             return UInt32(controlKey | optionKey)
         }
     }
+
+    public var defaultCombo: HotkeyCombo {
+        HotkeyCombo(
+            keyCode: keyCode,
+            carbonModifiers: carbonModifiers,
+            keyCaps: keyCaps,
+            displayString: keyCaps.joined(separator: " ")
+        )
+    }
 }
 
 public struct HotkeyRegistrationStatus: Equatable, Sendable {
     public let action: GlobalHotkeyAction
     public let registered: Bool
+    public let disabled: Bool
     public let conflictReason: String?
 
-    public init(action: GlobalHotkeyAction, registered: Bool, conflictReason: String? = nil) {
+    public init(
+        action: GlobalHotkeyAction,
+        registered: Bool,
+        disabled: Bool = false,
+        conflictReason: String? = nil
+    ) {
         self.action = action
         self.registered = registered
+        self.disabled = disabled
         self.conflictReason = conflictReason
     }
 }
@@ -67,25 +98,65 @@ public final class GlobalHotkeyManager {
     public private(set) var statuses: [GlobalHotkeyAction: HotkeyRegistrationStatus] = [:]
     public var onAction: ((GlobalHotkeyAction) -> Void)?
 
-    private static let signature: OSType = 0x50534554 // 'PSET'
+    private static let signature: OSType = 0x50534554
 
     public init() {}
 
     deinit {
-        // Explicit unregister is expected on main thread via unregisterAll().
     }
 
     public func registerDefaults() -> [HotkeyRegistrationStatus] {
+        register(HotkeySettingsStore.defaultBindings())
+    }
+
+    public func register(_ bindings: [HotkeyBinding]) -> [HotkeyRegistrationStatus] {
         unregisterAll()
         installHandlerIfNeeded()
 
+        var seen: [String: GlobalHotkeyAction] = [:]
+        var duplicateActions: [GlobalHotkeyAction: GlobalHotkeyAction] = [:]
+        for binding in bindings where binding.enabled {
+            let key = "\(binding.combo.keyCode):\(binding.combo.carbonModifiers)"
+            if let existing = seen[key] {
+                duplicateActions[binding.action] = existing
+                duplicateActions[existing] = binding.action
+            } else {
+                seen[key] = binding.action
+            }
+        }
+
         var results: [HotkeyRegistrationStatus] = []
-        for action in GlobalHotkeyAction.allCases {
+        for binding in bindings {
+            let action = binding.action
+            if !binding.enabled {
+                let item = HotkeyRegistrationStatus(
+                    action: action,
+                    registered: false,
+                    disabled: true,
+                    conflictReason: "已禁用"
+                )
+                statuses[action] = item
+                results.append(item)
+                continue
+            }
+
+            if let conflictWith = duplicateActions[action] {
+                let item = HotkeyRegistrationStatus(
+                    action: action,
+                    registered: false,
+                    disabled: false,
+                    conflictReason: "与「\(conflictWith.title)」快捷键重复"
+                )
+                statuses[action] = item
+                results.append(item)
+                continue
+            }
+
             var ref: EventHotKeyRef?
             let hotKeyID = EventHotKeyID(signature: Self.signature, id: action.rawValue)
             let status = RegisterEventHotKey(
-                action.keyCode,
-                action.carbonModifiers,
+                binding.combo.keyCode,
+                binding.combo.carbonModifiers,
                 hotKeyID,
                 GetApplicationEventTarget(),
                 0,
@@ -93,12 +164,17 @@ public final class GlobalHotkeyManager {
             )
             if status == noErr, let ref {
                 hotKeyRefs[action] = ref
-                let item = HotkeyRegistrationStatus(action: action, registered: true)
+                let item = HotkeyRegistrationStatus(action: action, registered: true, disabled: false, conflictReason: nil)
                 statuses[action] = item
                 results.append(item)
             } else {
                 let reason = "已被系统或其他应用占用（OSStatus \(status)）"
-                let item = HotkeyRegistrationStatus(action: action, registered: false, conflictReason: reason)
+                let item = HotkeyRegistrationStatus(
+                    action: action,
+                    registered: false,
+                    disabled: false,
+                    conflictReason: reason
+                )
                 statuses[action] = item
                 results.append(item)
             }

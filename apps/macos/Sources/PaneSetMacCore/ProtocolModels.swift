@@ -95,6 +95,39 @@ public struct WindowIdentity: Codable, Equatable, Hashable, Sendable {
         self.generation = generation
     }
 
+    public var instanceToken: UInt64 {
+        let offsetBasis: UInt64 = 0xcbf29ce484222325
+        let prime: UInt64 = 0x100000001b3
+        var hash = offsetBasis
+
+        func feed(_ bytes: [UInt8]) {
+            for byte in bytes {
+                hash ^= UInt64(byte)
+                hash = hash &* prime
+            }
+        }
+
+        func feedLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { raw in
+                for byte in raw {
+                    hash ^= UInt64(byte)
+                    hash = hash &* prime
+                }
+            }
+        }
+
+        feedLE(id)
+        feedLE(pid)
+        feedLE(threadId)
+        feedLE(startedTicks)
+        feed(Array(className.utf8))
+        feed([0xff])
+        feedLE(generation)
+
+        return hash == 0 ? 1 : hash
+    }
+
     enum CodingKeys: String, CodingKey {
         case id
         case pid
@@ -170,6 +203,85 @@ public enum ArrangementKind: String, Codable, Equatable, CaseIterable, Sendable 
         case .mainAndOthers: return "主辅"
         case .grid: return "网格"
         }
+    }
+}
+
+public enum ZoneTemplate: String, Codable, Equatable, CaseIterable, Hashable, Sendable {
+    case twoColumns = "two-columns"
+    case threeColumns = "three-columns"
+    case mainAndSide = "main-and-side"
+    case sideAndMain = "side-and-main"
+    case twoRows = "two-rows"
+    case grid = "grid"
+
+    public static let catalogOrder: [ZoneTemplate] = [
+        .twoColumns,
+        .mainAndSide,
+        .grid,
+        .threeColumns,
+        .twoRows,
+        .sideAndMain,
+    ]
+
+    public var label: String {
+        switch self {
+        case .twoColumns: return "两列"
+        case .threeColumns: return "三列"
+        case .mainAndSide: return "主辅"
+        case .sideAndMain: return "辅主"
+        case .twoRows: return "上下"
+        case .grid: return "网格"
+        }
+    }
+
+    public var catalogNumber: Int {
+        (Self.catalogOrder.firstIndex(of: self) ?? 0) + 1
+    }
+
+    public func stepped(by steps: Int) -> ZoneTemplate {
+        let count = Self.catalogOrder.count
+        let idx = Self.catalogOrder.firstIndex(of: self) ?? 0
+        let next = ((idx + steps) % count + count) % count
+        return Self.catalogOrder[next]
+    }
+}
+
+public struct PreDragSnapshot: Codable, Equatable, Sendable {
+    public var bounds: Rect
+    public var normalBounds: Rect?
+    public var displayId: DisplayId
+    public var maximized: Bool
+
+    public init(bounds: Rect, normalBounds: Rect?, displayId: DisplayId, maximized: Bool) {
+        self.bounds = bounds
+        self.normalBounds = normalBounds
+        self.displayId = displayId
+        self.maximized = maximized
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case bounds
+        case normalBounds = "normal_bounds"
+        case displayId = "display_id"
+        case maximized
+    }
+}
+
+public struct ReplacementGuard: Codable, Equatable, Sendable {
+    public var sourceInstance: UInt64
+    public var targetInstance: UInt64
+    public var targetBounds: Rect
+
+    public init(sourceInstance: UInt64, targetInstance: UInt64, targetBounds: Rect) {
+        self.sourceInstance = sourceInstance
+        self.targetInstance = targetInstance
+        self.targetBounds = targetBounds
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case sourceInstance = "source_instance"
+        case targetInstance = "target_instance"
+        case targetBounds = "target_bounds"
     }
 }
 
@@ -259,6 +371,26 @@ public struct LiveGroupSeam: Codable, Equatable, Sendable {
     public var rightWidth: Int32
     public var detentLabel: String?
 
+    public init(
+        index: Int,
+        x: Int32,
+        y: Int32,
+        height: Int32,
+        ratioBps: UInt16,
+        leftWidth: Int32,
+        rightWidth: Int32,
+        detentLabel: String?
+    ) {
+        self.index = index
+        self.x = x
+        self.y = y
+        self.height = height
+        self.ratioBps = ratioBps
+        self.leftWidth = leftWidth
+        self.rightWidth = rightWidth
+        self.detentLabel = detentLabel
+    }
+
     enum CodingKeys: String, CodingKey {
         case index
         case x
@@ -285,6 +417,36 @@ public struct LiveGroupInfo: Codable, Equatable, Sendable {
     public var syncScrollEligible: Bool
     public var syncScrollReason: String?
     public var originSnapshotId: UInt64?
+
+    public init(
+        id: UInt64,
+        displayId: DisplayId,
+        workArea: Rect,
+        kind: ArrangementKind,
+        gap: Int32,
+        memberIds: [WindowId],
+        memberBounds: [Rect],
+        boundingBox: Rect,
+        seams: [LiveGroupSeam],
+        syncScroll: Bool,
+        syncScrollEligible: Bool,
+        syncScrollReason: String?,
+        originSnapshotId: UInt64?
+    ) {
+        self.id = id
+        self.displayId = displayId
+        self.workArea = workArea
+        self.kind = kind
+        self.gap = gap
+        self.memberIds = memberIds
+        self.memberBounds = memberBounds
+        self.boundingBox = boundingBox
+        self.seams = seams
+        self.syncScroll = syncScroll
+        self.syncScrollEligible = syncScrollEligible
+        self.syncScrollReason = syncScrollReason
+        self.originSnapshotId = originSnapshotId
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -377,17 +539,36 @@ public enum RPCCommand: Encodable, Equatable, Sendable {
     case arrange(windowIds: [WindowId], displayId: DisplayId?, kind: ArrangementKind, gap: Int32?)
     case arrangeMru(count: Int, displayId: DisplayId?, kind: ArrangementKind, gap: Int32?)
     case arrangeScreen(displayId: DisplayId?, kind: ArrangementKind, gap: Int32?, fallbackDisplay: DisplayId?)
+    case placeWindow(
+        windowId: WindowId,
+        displayId: DisplayId,
+        template: ZoneTemplate,
+        zoneIndex: Int,
+        gap: Int32?,
+        preDrag: PreDragSnapshot?
+    )
     case undo(steps: Int)
     case liveGroupCreate(windowIds: [WindowId], displayId: DisplayId?, kind: ArrangementKind, gap: Int32?)
     case liveGroupGet
+    case liveGroupResize(seamIndex: Int, ratioBps: UInt16, commit: Bool)
     case liveGroupSwap
+    case liveGroupReplace(
+        guard: ReplacementGuard?,
+        groupId: UInt64,
+        targetId: WindowId,
+        windowId: WindowId,
+        preDrag: PreDragSnapshot?
+    )
     case liveGroupDissolve(restore: Bool)
+    case liveGroupSyncScroll(enabled: Bool)
     case shutdown
 
     public var isMutating: Bool {
         switch self {
-        case .arrange, .arrangeMru, .arrangeScreen, .undo, .liveGroupCreate, .liveGroupSwap, .liveGroupDissolve:
+        case .arrange, .arrangeMru, .arrangeScreen, .placeWindow, .undo, .liveGroupCreate, .liveGroupSwap, .liveGroupReplace, .liveGroupDissolve, .liveGroupSyncScroll:
             return true
+        case let .liveGroupResize(_, _, commit):
+            return commit
         case .ping, .status, .listDisplays, .overview, .hudOverview, .listWindows, .listSnapshots, .liveGroupGet, .shutdown:
             return false
         }
@@ -398,12 +579,23 @@ public enum RPCCommand: Encodable, Equatable, Sendable {
         case displayId = "display_id"
         case includeMinimized = "include_minimized"
         case windowIds = "window_ids"
+        case windowId = "window_id"
         case kind
         case gap
         case count
         case fallbackDisplay = "fallback_display"
+        case template
+        case zoneIndex = "zone_index"
+        case preDrag = "pre_drag"
         case steps
+        case seamIndex = "seam_index"
+        case ratioBps = "ratio_bps"
+        case commit
+        case replacementGuard = "guard"
+        case groupId = "group_id"
+        case targetId = "target_id"
         case restore
+        case enabled
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -443,6 +635,14 @@ public enum RPCCommand: Encodable, Equatable, Sendable {
             try container.encode(kind, forKey: .kind)
             try container.encodeIfPresent(gap, forKey: .gap)
             try container.encodeIfPresent(fallbackDisplay, forKey: .fallbackDisplay)
+        case let .placeWindow(windowId, displayId, template, zoneIndex, gap, preDrag):
+            try container.encode("place-window", forKey: .type)
+            try container.encode(windowId, forKey: .windowId)
+            try container.encode(displayId, forKey: .displayId)
+            try container.encode(template, forKey: .template)
+            try container.encode(zoneIndex, forKey: .zoneIndex)
+            try container.encodeIfPresent(gap, forKey: .gap)
+            try container.encodeIfPresent(preDrag, forKey: .preDrag)
         case let .undo(steps):
             try container.encode("undo", forKey: .type)
             try container.encode(steps, forKey: .steps)
@@ -454,11 +654,26 @@ public enum RPCCommand: Encodable, Equatable, Sendable {
             try container.encode(gap, forKey: .gap)
         case .liveGroupGet:
             try container.encode("live-group-get", forKey: .type)
+        case let .liveGroupResize(seamIndex, ratioBps, commit):
+            try container.encode("live-group-resize", forKey: .type)
+            try container.encode(seamIndex, forKey: .seamIndex)
+            try container.encode(ratioBps, forKey: .ratioBps)
+            try container.encode(commit, forKey: .commit)
         case .liveGroupSwap:
             try container.encode("live-group-swap", forKey: .type)
+        case let .liveGroupReplace(replacementGuard, groupId, targetId, windowId, preDrag):
+            try container.encode("live-group-replace", forKey: .type)
+            try container.encodeIfPresent(replacementGuard, forKey: .replacementGuard)
+            try container.encode(groupId, forKey: .groupId)
+            try container.encode(targetId, forKey: .targetId)
+            try container.encode(windowId, forKey: .windowId)
+            try container.encodeIfPresent(preDrag, forKey: .preDrag)
         case let .liveGroupDissolve(restore):
             try container.encode("live-group-dissolve", forKey: .type)
             try container.encode(restore, forKey: .restore)
+        case let .liveGroupSyncScroll(enabled):
+            try container.encode("live-group-sync-scroll", forKey: .type)
+            try container.encode(enabled, forKey: .enabled)
         case .shutdown:
             try container.encode("shutdown", forKey: .type)
         }

@@ -1,29 +1,25 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use paneset_protocol::{WindowId, WindowIdentity};
 
 use super::ffi;
+use crate::deterministic_instance_token;
 
 struct BoundWindow {
     identity: WindowIdentity,
     token: u64,
 }
 
-static BOUND: Mutex<BTreeMap<WindowId, BoundWindow>> = Mutex::new(BTreeMap::new());
-
-fn random_token() -> u64 {
-    let mut bytes = [0u8; std::mem::size_of::<u64>()];
-    loop {
-        unsafe {
-            libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len());
-        }
-        let token = u64::from_ne_bytes(bytes);
-        if token != 0 {
-            return token;
-        }
-    }
+struct InstanceTable {
+    bound: BTreeMap<WindowId, BoundWindow>,
+    revoked: BTreeSet<(WindowId, u64)>,
 }
+
+static INSTANCES: Mutex<InstanceTable> = Mutex::new(InstanceTable {
+    bound: BTreeMap::new(),
+    revoked: BTreeSet::new(),
+});
 
 fn validate_identity(identity: &WindowIdentity) -> Result<u32, String> {
     let wid = u32::try_from(identity.id.0).map_err(|_| "窗口编号超出范围。")?;
@@ -81,33 +77,27 @@ fn probe_window_alive(identity: &WindowIdentity, wid: u32) -> bool {
 
 pub fn bind_review(identity: &WindowIdentity) -> Result<u64, String> {
     let wid = validate_identity(identity)?;
+    let token = deterministic_instance_token(identity);
     if !probe_window_alive(identity, wid) {
-        revoke(identity.id);
+        revoke_token(identity.id, token);
         return Err("审阅窗口已变化".into());
     }
 
-    let token = {
-        let mut table = BOUND.lock().map_err(|_| "实例核验状态异常。")?;
-        if let Some(existing) = table.get(&identity.id)
-            && same_identity(&existing.identity, identity)
-        {
-            existing.token
-        } else {
-            let next = random_token();
-            table.insert(
-                identity.id,
-                BoundWindow {
-                    identity: identity.clone(),
-                    token: next,
-                },
-            );
-            next
-        }
-    };
+    {
+        let mut table = INSTANCES.lock().map_err(|_| "实例核验状态异常。")?;
+        table.revoked.remove(&(identity.id, token));
+        table.bound.insert(
+            identity.id,
+            BoundWindow {
+                identity: identity.clone(),
+                token,
+            },
+        );
+    }
 
-    // 绑定后复核一次窗口存活状态，避免绑定期间窗口关闭或重建
+    // Why: re-check liveness after recording in case the window closed mid-bind.
     if !probe_window_alive(identity, wid) {
-        revoke(identity.id);
+        revoke_token(identity.id, token);
         return Err("审阅窗口已变化".into());
     }
     Ok(token)
@@ -120,29 +110,56 @@ pub fn review_matches(identity: &WindowIdentity, instance: u64) -> bool {
     let Ok(wid) = validate_identity(identity) else {
         return false;
     };
-    let matched = BOUND.lock().ok().is_some_and(|table| {
-        table
-            .get(&identity.id)
-            .is_some_and(|b| b.token == instance && same_identity(&b.identity, identity))
+    if instance != deterministic_instance_token(identity) {
+        return false;
+    }
+    let is_revoked = INSTANCES.lock().ok().is_none_or(|table| {
+        if table.revoked.contains(&(identity.id, instance)) {
+            return true;
+        }
+        if let Some(existing) = table.bound.get(&identity.id)
+            && (!same_identity(&existing.identity, identity) || existing.token != instance)
+        {
+            return true;
+        }
+        false
     });
-    if !matched {
+    if is_revoked {
         return false;
     }
     if !probe_window_alive(identity, wid) {
-        revoke(identity.id);
+        revoke_token(identity.id, instance);
         return false;
     }
     true
 }
 
+fn revoke_token(id: WindowId, token: u64) {
+    if let Ok(mut table) = INSTANCES.lock() {
+        table.bound.remove(&id);
+        table.revoked.insert((id, token));
+    }
+}
+
 pub(crate) fn revoke(id: WindowId) {
-    if let Ok(mut table) = BOUND.lock() {
-        table.remove(&id);
+    if let Ok(mut table) = INSTANCES.lock()
+        && let Some(entry) = table.bound.remove(&id)
+    {
+        table.revoked.insert((id, entry.token));
     }
 }
 
 pub(crate) fn revoke_pid(pid: u32) {
-    if let Ok(mut table) = BOUND.lock() {
-        table.retain(|_, entry| entry.identity.pid != pid);
+    if let Ok(mut table) = INSTANCES.lock() {
+        let doomed: Vec<(WindowId, u64)> = table
+            .bound
+            .iter()
+            .filter(|(_, entry)| entry.identity.pid == pid)
+            .map(|(id, entry)| (*id, entry.token))
+            .collect();
+        for (id, token) in doomed {
+            table.bound.remove(&id);
+            table.revoked.insert((id, token));
+        }
     }
 }

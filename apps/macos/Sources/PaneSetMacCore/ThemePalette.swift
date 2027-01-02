@@ -265,8 +265,19 @@ public struct ThemePalette: Equatable, Sendable {
         }
     }
 
-    public func effectivePanelFill(accessibility: AccessibilityDisplaySettings) -> UInt32 {
-        accessibility.reduceTransparency ? panelFill : glass
+    public func effectivePanelFill(
+        accessibility: AccessibilityDisplaySettings,
+        transparencyPercent: Int = 0
+    ) -> UInt32 {
+        if accessibility.reduceTransparency {
+            return panelFill
+        }
+        let clamped = min(60, max(0, transparencyPercent))
+        guard clamped > 0 else { return glass }
+        let baseAlpha = Double(glass & 0xFF)
+        let scaled = Int((baseAlpha * Double(100 - clamped) / 100.0).rounded())
+        let alpha = UInt32(min(255, max(88, scaled)))
+        return (glass & 0xFFFF_FF00) | alpha
     }
 
     public func effectiveBorderColor(accessibility: AccessibilityDisplaySettings) -> UInt32 {
@@ -288,7 +299,6 @@ public extension NSColor {
     }
 }
 
-/// Exact vector geometry matching `designs/paneset-panels/Logo/SVG/Mark-16-Ink.svg`.
 public enum PaneSetMarkGeometry {
     public static func makeCGPath(in rect: CGRect, flipped: Bool = true) -> CGPath {
         let path = CGMutablePath()

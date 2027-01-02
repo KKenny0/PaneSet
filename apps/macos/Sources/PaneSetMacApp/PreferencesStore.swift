@@ -4,32 +4,61 @@ import PaneSetMacCore
 
 @MainActor
 final class PreferencesStore {
-    private enum Keys {
-        static let themeMode = "paneset.themeMode"
-        static let usePaperInLight = "paneset.usePaperInLight"
-    }
+    let settings: HotkeySettingsStore
 
     var themeMode: ThemeMode {
-        didSet {
-            UserDefaults.standard.set(themeMode.rawValue, forKey: Keys.themeMode)
-            notifyChanged()
-        }
+        get { settings.themeMode }
+        set { settings.setThemeMode(newValue) }
     }
 
     var usePaperInLight: Bool {
-        didSet {
-            UserDefaults.standard.set(usePaperInLight, forKey: Keys.usePaperInLight)
-            notifyChanged()
-        }
+        get { settings.usePaperInLight }
+        set { settings.setUsePaperInLight(newValue) }
+    }
+
+    var dragEnabled: Bool {
+        get { settings.dragEnabled }
+        set { settings.setDragEnabled(newValue) }
+    }
+
+    var dragModifier: DragModifierMask {
+        get { settings.dragModifier }
+        set { settings.setDragModifier(newValue) }
+    }
+
+    var defaultGap: Int32 {
+        get { settings.defaultGap }
+        set { settings.setDefaultGap(newValue) }
+    }
+
+    var defaultArrangement: ArrangementKind {
+        get { settings.defaultArrangement }
+        set { settings.setDefaultArrangement(newValue) }
+    }
+
+    var defaultCreateLiveGroup: Bool {
+        get { settings.defaultCreateLiveGroup }
+        set { settings.setDefaultCreateLiveGroup(newValue) }
+    }
+
+    var showMenuBarIcon: Bool {
+        get { settings.showMenuBarIcon }
+        set { settings.setShowMenuBarIcon(newValue) }
+    }
+
+    var backgroundTransparencyPercent: Int {
+        get { settings.backgroundTransparencyPercent }
+        set { settings.setBackgroundTransparencyPercent(newValue) }
     }
 
     private var observers: [UUID: () -> Void] = [:]
     private var appearanceObservation: NSKeyValueObservation?
 
-    init() {
-        let rawMode = UserDefaults.standard.string(forKey: Keys.themeMode) ?? ThemeMode.system.rawValue
-        self.themeMode = ThemeMode(rawValue: rawMode) ?? .system
-        self.usePaperInLight = UserDefaults.standard.bool(forKey: Keys.usePaperInLight)
+    init(settings: HotkeySettingsStore = HotkeySettingsStore()) {
+        self.settings = settings
+        self.settings.onChange = { [weak self] in
+            self?.notifyChanged()
+        }
 
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
@@ -58,6 +87,15 @@ final class PreferencesStore {
             mode: themeMode,
             usePaperInLight: usePaperInLight,
             systemIsDark: systemIsDark
+        )
+    }
+
+    func effectivePanelFillColor() -> NSColor {
+        NSColor(
+            rgbaHex: currentPalette.effectivePanelFill(
+                accessibility: accessibility,
+                transparencyPercent: backgroundTransparencyPercent
+            )
         )
     }
 

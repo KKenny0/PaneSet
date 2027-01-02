@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Darwin
 import Foundation
 import PaneSetMacCore
 
@@ -12,27 +13,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusBar: StatusBarController?
     private var overviewPanel: OverviewPanelController?
     private var settingsWindow: SettingsWindowController?
+    private var undoToast: UndoToastController?
+    private var dragMonitor: DragMonitorController?
+    private var liveGroupChrome: LiveGroupChromeController?
+    private var prefObserverId: UUID?
+    private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installTerminationSignalHandlers()
+        installMainMenu()
 
         let config = DaemonLaunchConfig.fromProcessEnvironment()
         let supervisor = DaemonSupervisor(config: config)
         self.supervisor = supervisor
         _ = try? supervisor.ensureRunning()
 
+        let undoToast = UndoToastController(preferences: preferences)
         let statusBar = StatusBarController(preferences: preferences)
         let overviewPanel = OverviewPanelController(preferences: preferences, mediaCache: mediaCache)
-        let settingsWindow = SettingsWindowController(preferences: preferences, mediaCache: mediaCache)
+        let settingsWindow = SettingsWindowController(
+            settings: preferences.settings,
+            paletteProvider: { [preferences] in preferences.currentPalette },
+            accessibilityProvider: { [preferences] in preferences.accessibility },
+            screenCaptureAuthorizedProvider: { [mediaCache] in mediaCache.isScreenCaptureAuthorized },
+            requestScreenCaptureHandler: { [mediaCache] in mediaCache.requestScreenCaptureAuthorizationByUser() }
+        )
+        let dragMonitor = DragMonitorController(
+            preferences: preferences,
+            toast: undoToast,
+            clientProvider: { [weak self] in
+                guard let supervisor = self?.supervisor else { return nil }
+                _ = try? supervisor.ensureRunning()
+                return supervisor.client
+            }
+        )
+        let liveGroupChrome = LiveGroupChromeController(
+            preferences: preferences,
+            toast: undoToast,
+            clientProvider: { [weak self] in
+                guard let supervisor = self?.supervisor else { return nil }
+                _ = try? supervisor.ensureRunning()
+                return supervisor.client
+            }
+        )
+
+        self.undoToast = undoToast
         self.statusBar = statusBar
         self.overviewPanel = overviewPanel
         self.settingsWindow = settingsWindow
+        self.dragMonitor = dragMonitor
+        self.liveGroupChrome = liveGroupChrome
 
         hotkeyManager.onAction = { [weak self] action in
             self?.performAction(action)
         }
-        _ = hotkeyManager.registerDefaults()
+        _ = hotkeyManager.register(preferences.settings.bindings)
 
+        statusBar.setVisible(preferences.showMenuBarIcon)
         statusBar.onAction = { [weak self] action in
             self?.performAction(action)
         }
@@ -45,31 +83,130 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.refreshStatus()
         }
         statusBar.onOpenSettings = { [weak self] in
-            self?.refreshStatus()
-            self?.settingsWindow?.show()
+            self?.openSettingsWindow()
         }
         statusBar.onQuit = {
             NSApp.terminate(nil)
         }
 
         overviewPanel.onOpenSettings = { [weak self] in
-            self?.refreshStatus()
-            self?.settingsWindow?.show()
+            self?.openSettingsWindow()
         }
-        overviewPanel.onArrangementCommitted = { [weak self] _ in
+        overviewPanel.onArrangementCommitted = { [weak self] report, display in
+            guard let self else { return }
+            self.refreshStatus()
+            if report.allSucceeded {
+                self.showUndoToast(message: report.notice.isEmpty ? "已完成窗口排布" : report.notice, display: display)
+            }
+        }
+        overviewPanel.onLiveGroupReplaced = { [weak self] updatedGroup, display in
+            guard let self else { return }
+            self.liveGroupChrome?.update(group: updatedGroup)
+            self.refreshStatus()
+            self.showUndoToast(message: "已替换活组槽位", display: display)
+        }
+
+        dragMonitor.onPlacementCommitted = { [weak self] in
+            self?.refreshStatus()
+        }
+        dragMonitor.onLiveGroupReplaced = { [weak self] updatedGroup in
+            self?.liveGroupChrome?.update(group: updatedGroup)
+            self?.refreshStatus()
+        }
+        liveGroupChrome.onGroupChanged = { [weak self] in
             self?.refreshStatus()
         }
 
+        settingsWindow.onBindingsChanged = { [weak self] in
+            guard let self else { return }
+            _ = self.hotkeyManager.register(self.preferences.settings.bindings)
+            self.refreshStatus()
+        }
+        settingsWindow.onSettingsChanged = { [weak self] in
+            guard let self else { return }
+            self.statusBar?.setVisible(self.preferences.showMenuBarIcon)
+            self.refreshStatus()
+        }
         settingsWindow.onRecheckPermissions = { [weak self] in
             self?.refreshStatus()
         }
 
+        prefObserverId = preferences.addObserver { [weak self] in
+            self?.settingsWindow?.render()
+        }
+
+        dragMonitor.start()
         refreshStatus()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        for source in signalSources {
+            source.cancel()
+        }
+        signalSources.removeAll()
+        dragMonitor?.stop()
+        liveGroupChrome?.hideAll()
+        undoToast?.dismiss()
         hotkeyManager.unregisterAll()
         supervisor?.shutdownIfOwned()
+    }
+
+    private func installTerminationSignalHandlers() {
+        // Why: POSIX SIGTERM/SIGINT otherwise bypasses NSApp.terminate and orphans panesetd.
+        for sig in [SIGTERM, SIGINT] {
+            Darwin.signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                NSApp.terminate(nil)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        let settingsItem = NSMenuItem(
+            title: "偏好设置…",
+            action: #selector(handleOpenSettingsMenu),
+            keyEquivalent: ","
+        )
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(
+            title: "退出 PaneSet",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        appMenu.addItem(quitItem)
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func handleOpenSettingsMenu() {
+        openSettingsWindow()
+    }
+
+    private func openSettingsWindow() {
+        refreshStatus()
+        settingsWindow?.show()
+    }
+
+    private func showUndoToast(message: String, display: DisplayArea?) {
+        let undoHint = preferences.settings.binding(for: .undoLastArrange).combo.compactDisplay
+        undoToast?.showUndoable(
+            message: message,
+            undoKeyHint: undoHint,
+            onDisplay: display
+        ) { [weak self] in
+            guard let client = self?.supervisor?.client else { return }
+            _ = try? client.undo(steps: 1)
+            self?.refreshStatus()
+        }
     }
 
     private func refreshStatus() {
@@ -85,12 +222,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             connected: connected,
             accessibilityTrusted: axTrusted,
             snapshots: snapshots,
+            bindings: preferences.settings.bindings,
             hotkeyStatuses: hotkeyManager.statuses
         )
         settingsWindow?.updateDiagnostics(
+            connected: connected,
+            daemonVersion: status?.version ?? "0.4.0-alpha.1",
             accessibilityTrusted: axTrusted,
             hotkeyStatuses: hotkeyManager.statuses
         )
+        liveGroupChrome?.refresh()
     }
 
     private func performAction(_ action: GlobalHotkeyAction) {
@@ -112,10 +253,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 overviewPanel?.present(client: client, scope: .all)
             }
         case .arrangeCurrentScreen:
-            _ = try? client.arrangeScreen(displayId: nil, kind: .automatic, gap: nil, fallbackDisplay: nil)
+            if let report = try? client.arrangeScreen(
+                displayId: nil,
+                kind: preferences.defaultArrangement,
+                gap: preferences.defaultGap,
+                fallbackDisplay: nil
+            ), report.allSucceeded {
+                showUndoToast(message: report.notice.isEmpty ? "已排布当前屏幕" : report.notice, display: nil)
+            }
             refreshStatus()
         case .arrangeMruTwo:
-            _ = try? client.arrangeMru(count: 2, displayId: nil, kind: .columns, gap: nil)
+            if let report = try? client.arrangeMru(
+                count: 2,
+                displayId: nil,
+                kind: .columns,
+                gap: preferences.defaultGap
+            ), report.allSucceeded {
+                showUndoToast(message: report.notice.isEmpty ? "已并排最近两窗" : report.notice, display: nil)
+            }
             refreshStatus()
         case .undoLastArrange:
             _ = try? client.undo(steps: 1)

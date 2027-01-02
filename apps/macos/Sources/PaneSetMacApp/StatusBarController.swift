@@ -25,9 +25,11 @@ final class StatusBarController: NSObject {
             connected: false,
             accessibilityTrusted: false,
             snapshots: [],
+            bindings: preferences.settings.bindings,
             hotkeyStatuses: [:],
             palette: preferences.currentPalette,
-            accessibility: preferences.accessibility
+            accessibility: preferences.accessibility,
+            transparencyPercent: preferences.backgroundTransparencyPercent
         )
         self.trayView = TrayPopoverView(state: latestState)
         super.init()
@@ -82,19 +84,26 @@ final class StatusBarController: NSObject {
         }
     }
 
+    func setVisible(_ visible: Bool) {
+        statusItem.isVisible = visible
+    }
+
     func update(
         connected: Bool,
         accessibilityTrusted: Bool,
         snapshots: [SnapshotSummary],
+        bindings: [HotkeyBinding],
         hotkeyStatuses: [GlobalHotkeyAction: HotkeyRegistrationStatus]
     ) {
         latestState = TrayPopoverView.State(
             connected: connected,
             accessibilityTrusted: accessibilityTrusted,
             snapshots: snapshots,
+            bindings: bindings,
             hotkeyStatuses: hotkeyStatuses,
             palette: preferences.currentPalette,
-            accessibility: preferences.accessibility
+            accessibility: preferences.accessibility,
+            transparencyPercent: preferences.backgroundTransparencyPercent
         )
         trayView.update(state: latestState)
         popover.contentSize = trayView.frame.size
@@ -103,6 +112,7 @@ final class StatusBarController: NSObject {
     private func applyThemeUpdate() {
         latestState.palette = preferences.currentPalette
         latestState.accessibility = preferences.accessibility
+        latestState.transparencyPercent = preferences.backgroundTransparencyPercent
         trayView.update(state: latestState)
         popover.contentSize = trayView.frame.size
     }

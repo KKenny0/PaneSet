@@ -1,16 +1,19 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import PaneSetMacCore
 
-final class PaneSetMarkView: NSView {
-    var tintColor: NSColor = NSColor(rgbaHex: PaneSetTokens.Light.brand) {
+public final class FlippedView: NSView {
+    public override var isFlipped: Bool { true }
+}
+
+public final class PaneSetMarkView: NSView {
+    public var tintColor: NSColor = NSColor(rgbaHex: PaneSetTokens.Light.brand) {
         didSet { needsDisplay = true }
     }
 
-    override var isFlipped: Bool { true }
+    public override var isFlipped: Bool { true }
 
-    override func draw(_ dirtyRect: NSRect) {
+    public override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let side = min(bounds.width, bounds.height)
         let rect = CGRect(
@@ -25,40 +28,61 @@ final class PaneSetMarkView: NSView {
     }
 }
 
-struct JoinedPanelSpec {
-    let rect: CGRect
-    let cornerRadius: CGFloat
+public struct JoinedPanelSpec: Equatable, Sendable {
+    public let rect: CGRect
+    public let cornerRadius: CGFloat
+
+    public init(rect: CGRect, cornerRadius: CGFloat) {
+        self.rect = rect
+        self.cornerRadius = cornerRadius
+    }
 }
 
-struct JointConnectionSpec {
-    let axis: PaneSetJoint.Axis
-    let relation: PaneSetJoint.Relation
-    let origin: CGPoint
-    let span: Double
-    let corner: Double
-    let progress: Double
+public struct JointConnectionSpec: Sendable {
+    public let axis: PaneSetJoint.Axis
+    public let relation: PaneSetJoint.Relation
+    public let origin: CGPoint
+    public let span: Double
+    public let corner: Double
+    public let progress: Double
+
+    public init(
+        axis: PaneSetJoint.Axis,
+        relation: PaneSetJoint.Relation,
+        origin: CGPoint,
+        span: Double,
+        corner: Double,
+        progress: Double
+    ) {
+        self.axis = axis
+        self.relation = relation
+        self.origin = origin
+        self.span = span
+        self.corner = corner
+        self.progress = progress
+    }
 }
 
-final class JoinedPanelsCanvasView: NSView {
-    var panels: [JoinedPanelSpec] = [] {
+public final class JoinedPanelsCanvasView: NSView {
+    public var panels: [JoinedPanelSpec] = [] {
         didSet { needsDisplay = true }
     }
-    var joints: [JointConnectionSpec] = [] {
+    public var joints: [JointConnectionSpec] = [] {
         didSet { needsDisplay = true }
     }
-    var panelFillColor: NSColor = NSColor(rgbaHex: PaneSetTokens.Light.panelFill) {
+    public var panelFillColor: NSColor = NSColor(rgbaHex: PaneSetTokens.Light.panelFill) {
         didSet { needsDisplay = true }
     }
-    var borderColor: NSColor = NSColor(rgbaHex: PaneSetTokens.Light.rule) {
+    public var borderColor: NSColor = NSColor(rgbaHex: PaneSetTokens.Light.rule) {
         didSet { needsDisplay = true }
     }
-    var strokeWidth: CGFloat = 1.0 {
+    public var strokeWidth: CGFloat = 1.0 {
         didSet { needsDisplay = true }
     }
 
-    override var isFlipped: Bool { true }
+    public override var isFlipped: Bool { true }
 
-    override func draw(_ dirtyRect: NSRect) {
+    public override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
 
@@ -66,8 +90,8 @@ final class JoinedPanelsCanvasView: NSView {
         let layerAlpha = srgb.alphaComponent
         let solidFill = srgb.withAlphaComponent(1.0).cgColor
 
-        // Composite panels and overlapping joints inside one transparency layer so semi-transparent
-        // glass never double-blends across the 1.5pt joint overlap band.
+        // Why: composite panels and overlapping joints in a single transparency layer
+        // so semi-transparent glass never double-blends across the 1.5pt overlap band.
         ctx.setAlpha(layerAlpha)
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
@@ -137,23 +161,23 @@ final class JoinedPanelsCanvasView: NSView {
     }
 }
 
-final class LayoutPreviewCanvasView: NSView {
-    var workArea: Rect = Rect(x: 0, y: 0, width: 2560, height: 1440) {
+public final class LayoutPreviewCanvasView: NSView {
+    public var workArea: Rect = Rect(x: 0, y: 0, width: 2560, height: 1440) {
         didSet { needsDisplay = true }
     }
-    var slotRects: [Rect] = [] {
+    public var slotRects: [Rect] = [] {
         didSet { needsDisplay = true }
     }
-    var liveGroupEnabled: Bool = false {
+    public var liveGroupEnabled: Bool = false {
         didSet { needsDisplay = true }
     }
-    var palette: ThemePalette = .palette(for: .light) {
+    public var palette: ThemePalette = .palette(for: .light) {
         didSet { needsDisplay = true }
     }
 
-    override var isFlipped: Bool { true }
+    public override var isFlipped: Bool { true }
 
-    override func draw(_ dirtyRect: NSRect) {
+    public override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.saveGState()
 

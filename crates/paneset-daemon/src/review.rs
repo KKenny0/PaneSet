@@ -4,17 +4,6 @@ use paneset_protocol::{
     WindowId, WindowInfo,
 };
 
-#[cfg(target_os = "macos")]
-use paneset_platform::macos::instances::{bind_review, review_matches};
-#[cfg(windows)]
-use paneset_platform::windows::stage::{bind_review, review_matches};
-
-const VERSION: u32 = if cfg!(any(windows, target_os = "macos")) {
-    2
-} else {
-    1
-};
-
 fn available(window: &WindowInfo) -> bool {
     !window.elevated && !window.minimized && !window.hidden_by_paneset
 }
@@ -27,6 +16,14 @@ fn validate_gap(gap: Option<i32>) -> Result<(), ErrorPayload> {
 }
 
 impl DaemonState {
+    fn review_version(&self) -> u32 {
+        if self.driver.supports_window_instances() {
+            2
+        } else {
+            1
+        }
+    }
+
     pub(super) fn prepare_review(
         &mut self,
         ids: &[WindowId],
@@ -52,18 +49,23 @@ impl DaemonState {
             .engine
             .plan_arrange(ids, Some(display.id), layout, gap)
             .map_err(|e| err("review-invalid", e.to_string()))?;
+        let supports_instances = self.driver.supports_window_instances();
         let mut windows = Vec::with_capacity(ids.len());
         for snapshot in plan.snapshots {
             let identity = snapshot.identity;
-            #[cfg(any(windows, target_os = "macos"))]
-            let instance =
-                Some(bind_review(&identity).map_err(|message| err("review-stale", message))?);
-            #[cfg(not(any(windows, target_os = "macos")))]
-            let instance = None;
+            let instance = if supports_instances {
+                Some(
+                    self.driver
+                        .bind_window_instance(&identity)
+                        .map_err(|message| err("review-stale", message))?,
+                )
+            } else {
+                None
+            };
             windows.push(ReviewWindow { identity, instance });
         }
         Ok(ResponsePayload::Review(ReviewBundle {
-            version: VERSION,
+            version: self.review_version(),
             windows,
             display_id: display.id,
             display_name: display.name.clone(),
@@ -76,7 +78,7 @@ impl DaemonState {
         &mut self,
         bundle: ReviewBundle,
     ) -> Result<ResponsePayload, ErrorPayload> {
-        if bundle.version != VERSION {
+        if bundle.version != self.review_version() {
             return Err(err(
                 "review-invalid",
                 "审阅布局版本不匹配，请重新选择当前窗口并保存".into(),
@@ -85,15 +87,17 @@ impl DaemonState {
         validate_gap(bundle.gap)?;
         self.refresh_checked()?;
         let index = &self.engine.index;
+        let supports_instances = self.driver.supports_window_instances();
         let mut ids = Vec::with_capacity(bundle.windows.len());
         for window in &bundle.windows {
             let id = &window.identity;
-            #[cfg(any(windows, target_os = "macos"))]
-            let matches = window
-                .instance
-                .is_some_and(|instance| review_matches(id, instance));
-            #[cfg(not(any(windows, target_os = "macos")))]
-            let matches = index.identity_matches(id);
+            let matches = if supports_instances {
+                window
+                    .instance
+                    .is_some_and(|instance| self.driver.window_instance_matches(id, instance))
+            } else {
+                index.identity_matches(id)
+            };
             if id.generation == 0 || !matches || !index.window(id.id).is_some_and(available) {
                 return Err(err(
                     "review-stale",

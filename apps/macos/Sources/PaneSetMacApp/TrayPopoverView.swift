@@ -8,9 +8,11 @@ final class TrayPopoverView: NSView {
         var connected: Bool
         var accessibilityTrusted: Bool
         var snapshots: [SnapshotSummary]
+        var bindings: [HotkeyBinding]
         var hotkeyStatuses: [GlobalHotkeyAction: HotkeyRegistrationStatus]
         var palette: ThemePalette
         var accessibility: AccessibilityDisplaySettings
+        var transparencyPercent: Int = 0
     }
 
     var onAction: ((GlobalHotkeyAction) -> Void)?
@@ -38,6 +40,15 @@ final class TrayPopoverView: NSView {
     }
 
     override var isFlipped: Bool { true }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods == .command, event.charactersIgnoringModifiers == "," {
+            onOpenSettings?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     func update(state: State) {
         self.state = state
@@ -122,9 +133,11 @@ final class TrayPopoverView: NSView {
         let actionsCardTop = y
         let rowHeight: CGFloat = 40
         let actions = GlobalHotkeyAction.allCases
+        let bindingsByAction = Dictionary(uniqueKeysWithValues: state.bindings.map { ($0.action, $0) })
         var actionsHeight: CGFloat = 8
         for action in actions {
-            let hasConflict = state.hotkeyStatuses[action]?.registered == false
+            let status = state.hotkeyStatuses[action]
+            let hasConflict = status?.registered == false && status?.disabled != true
             actionsHeight += hasConflict ? (rowHeight + 16) : rowHeight
         }
         actionsHeight += 6
@@ -140,7 +153,12 @@ final class TrayPopoverView: NSView {
         frame = NSRect(x: 0, y: 0, width: width, height: totalHeight)
 
         canvasView.frame = bounds
-        canvasView.panelFillColor = NSColor(rgbaHex: palette.effectivePanelFill(accessibility: acc))
+        canvasView.panelFillColor = NSColor(
+            rgbaHex: palette.effectivePanelFill(
+                accessibility: acc,
+                transparencyPercent: state.transparencyPercent
+            )
+        )
         canvasView.borderColor = NSColor(rgbaHex: palette.effectiveBorderColor(accessibility: acc))
         canvasView.panels = [
             JoinedPanelSpec(rect: actionsCardRect, cornerRadius: CGFloat(PaneSetTokens.Radius.radiusPanel)),
@@ -160,11 +178,13 @@ final class TrayPopoverView: NSView {
 
         var rowY = actionsCardRect.minY + 6
         for (idx, action) in actions.enumerated() {
+            let binding = bindingsByAction[action] ?? HotkeyBinding(action: action, combo: action.defaultCombo, enabled: true)
             let status = state.hotkeyStatuses[action]
-            let conflict = status?.registered == false ? status?.conflictReason : nil
+            let conflict = (status?.registered == false && status?.disabled != true) ? status?.conflictReason : nil
             let h: CGFloat = conflict != nil ? (rowHeight + 16) : rowHeight
             let row = makeActionRow(
                 action: action,
+                binding: binding,
                 conflict: conflict,
                 frame: NSRect(x: actionsCardRect.minX + 8, y: rowY, width: cardWidth - 16, height: h),
                 palette: palette
@@ -225,6 +245,7 @@ final class TrayPopoverView: NSView {
 
     private func makeActionRow(
         action: GlobalHotkeyAction,
+        binding: HotkeyBinding,
         conflict: String?,
         frame: NSRect,
         palette: ThemePalette
@@ -241,13 +262,14 @@ final class TrayPopoverView: NSView {
         btn.action = #selector(handleActionClick(_:))
         container.addSubview(btn)
 
+        let caps = binding.enabled ? binding.combo.keyCaps : ["已禁用"]
         var capRight = frame.width - 4
-        for cap in action.keyCaps.reversed() {
+        for cap in caps.reversed() {
             let capW = max(22, CGFloat(cap.count) * 8 + 12)
             let capLabel = NSTextField(labelWithString: cap)
             capLabel.alignment = .center
             capLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-            capLabel.textColor = NSColor(rgbaHex: palette.hintFg)
+            capLabel.textColor = NSColor(rgbaHex: binding.enabled ? palette.hintFg : palette.fgInactive)
             capLabel.wantsLayer = true
             capLabel.layer?.backgroundColor = NSColor(rgbaHex: palette.hintBg).cgColor
             capLabel.layer?.cornerRadius = CGFloat(PaneSetTokens.Radius.radiusKey)

@@ -2,7 +2,7 @@ use std::sync::mpsc::Sender;
 
 use paneset_core::{SyncScrollStrategy, WindowOp, WindowOpResult};
 use paneset_protocol::{
-    DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowInfo,
+    DisplayArea, HiddenWindowRecord, PlatformCapabilities, WindowId, WindowIdentity, WindowInfo,
 };
 use thiserror::Error;
 
@@ -43,7 +43,6 @@ pub struct HideResult {
     pub message: String,
 }
 
-/// RAII guard that cleanly stops the background OS event stream when dropped.
 pub struct EventStreamGuard {
     stop: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -68,7 +67,6 @@ impl Drop for EventStreamGuard {
     }
 }
 
-/// Strict OS boundary implemented separately for macOS, Windows, and deterministic test mocks.
 pub trait PlatformDriver: Send + Sync {
     fn capabilities(&self) -> PlatformCapabilities;
     fn list_displays(&self) -> Result<Vec<DisplayArea>, PlatformError>;
@@ -98,6 +96,38 @@ pub trait PlatformDriver: Send + Sync {
         &self,
         tx: Sender<PlatformEvent>,
     ) -> Result<EventStreamGuard, PlatformError>;
+    fn supports_window_instances(&self) -> bool {
+        false
+    }
+    fn bind_window_instance(&self, _identity: &WindowIdentity) -> Result<u64, String> {
+        Err("此平台尚未支持窗口身份核验。".into())
+    }
+    fn window_instance_matches(&self, _identity: &WindowIdentity, _instance: u64) -> bool {
+        false
+    }
+}
+
+pub fn deterministic_instance_token(identity: &WindowIdentity) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
+
+    let mut hash = OFFSET_BASIS;
+    let mut feed = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(PRIME);
+        }
+    };
+
+    feed(&identity.id.0.to_le_bytes());
+    feed(&identity.pid.to_le_bytes());
+    feed(&identity.thread_id.to_le_bytes());
+    feed(&identity.started_ticks.to_le_bytes());
+    feed(identity.class_name.as_bytes());
+    feed(&[0xff_u8]);
+    feed(&identity.generation.to_le_bytes());
+
+    if hash == 0 { 1 } else { hash }
 }
 
 pub fn init_process_environment() {

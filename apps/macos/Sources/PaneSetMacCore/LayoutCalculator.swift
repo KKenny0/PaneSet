@@ -20,7 +20,6 @@ public enum LayoutCalculatorError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
-/// Pure Swift mirror of `crates/paneset-core/src/layout.rs` for zero-side-effect HUD preview.
 public enum LayoutCalculator {
     public static let defaultGap: Int32 = 12
     public static let minPaneWidth: Int32 = 240
@@ -104,8 +103,86 @@ public enum LayoutCalculator {
         return result
     }
 
+    public static func zones(
+        area: Rect,
+        template: ZoneTemplate,
+        gap: Int32 = defaultGap
+    ) throws -> [Rect] {
+        switch template {
+        case .twoColumns:
+            return try arrange(area: area, count: 2, kind: .columns, gap: gap)
+        case .threeColumns:
+            return try arrange(area: area, count: 3, kind: .columns, gap: gap)
+        case .mainAndSide:
+            return try arrange(area: area, count: 2, kind: .mainAndOthers, gap: gap)
+        case .sideAndMain:
+            let base = try arrange(area: area, count: 2, kind: .mainAndOthers, gap: gap)
+            return try mirror(zones: base, area: area)
+        case .twoRows:
+            return try rows(area: area, count: 2, gap: gap)
+        case .grid:
+            return try arrange(area: area, count: 4, kind: .grid, gap: gap)
+        }
+    }
+
+    public static func zoneCaptions(for template: ZoneTemplate) -> [String] {
+        switch template {
+        case .twoColumns:
+            return ["左栏 · 1/2", "右栏 · 1/2"]
+        case .threeColumns:
+            return ["左栏 · 1/3", "中栏 · 1/3", "右栏 · 1/3"]
+        case .mainAndSide:
+            return ["主工作区 · 2/3", "侧对照栏 · 1/3"]
+        case .sideAndMain:
+            return ["侧对照栏 · 1/3", "主工作区 · 2/3"]
+        case .twoRows:
+            return ["上栏 · 1/2", "下栏 · 1/2"]
+        case .grid:
+            return ["左上 · 1/4", "右上 · 1/4", "左下 · 1/4", "右下 · 1/4"]
+        }
+    }
+
     public static func validateMinSize(_ rects: [Rect]) -> Bool {
         rects.allSatisfy { $0.width >= minPaneWidth && $0.height >= minPaneHeight }
+    }
+
+    private static func mirror(zones: [Rect], area: Rect) throws -> [Rect] {
+        var result: [Rect] = []
+        result.reserveCapacity(zones.count)
+        for zone in zones.reversed() {
+            let offset = Int64(zone.x) - Int64(area.x)
+            let mirroredX64 = Int64(area.x) + Int64(area.width) - offset - Int64(zone.width)
+            guard let x = Int32(exactly: mirroredX64) else {
+                throw LayoutCalculatorError.coordinateOverflow
+            }
+            result.append(Rect(x: x, y: zone.y, width: zone.width, height: zone.height))
+        }
+        return result
+    }
+
+    private static func rows(area: Rect, count: Int, gap: Int32) throws -> [Rect] {
+        guard count > 0,
+              gap >= 0,
+              area.width > 0,
+              area.height > 0,
+              area.right <= Int64(Int32.max),
+              area.bottom <= Int64(Int32.max)
+        else {
+            throw LayoutCalculatorError.invalidArea
+        }
+        guard count <= Int(area.height) else {
+            throw LayoutCalculatorError.tooManyWindows
+        }
+        var result: [Rect] = []
+        result.reserveCapacity(count)
+        for i in 0..<count {
+            let (top, height) = try partition(extent: area.height, parts: count, index: i, gap: gap)
+            guard let y = Int32(exactly: Int64(area.y) + Int64(top)), height > 0 else {
+                throw LayoutCalculatorError.coordinateOverflow
+            }
+            result.append(Rect(x: area.x, y: y, width: area.width, height: height))
+        }
+        return result
     }
 
     private static func partition(extent: Int32, parts: Int, index: Int, gap: Int32) throws -> (Int32, Int32) {
