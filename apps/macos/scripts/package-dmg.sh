@@ -228,6 +228,20 @@ fi
 echo "[检查 3/3] 校验 DMG 完整性与代码签名..."
 hdiutil verify "${DMG_PATH}" >/dev/null
 CODESIGN_OUT="$(codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}" 2>&1)"
+CODESIGN_DETAILS="$(codesign -dvv "${APP_BUNDLE}" 2>&1 || true)"
+
+if grep -q "Signature=adhoc" <<< "${CODESIGN_DETAILS}"; then
+    ACTUAL_SIGN_MODE="ad-hoc"
+elif grep -q "flags=.*runtime" <<< "${CODESIGN_DETAILS}"; then
+    ACTUAL_SIGN_MODE="Developer ID (Hardened Runtime)"
+else
+    ACTUAL_SIGN_MODE="Developer ID"
+fi
+
+if [[ "${SIGN_IDENTITY}" != "-" && "${ACTUAL_SIGN_MODE}" == "ad-hoc" ]]; then
+    echo "指定了正式签名身份，但复用的 ${APP_BUNDLE} 实际仍为 ad-hoc 签名，请去掉 --skip-build 后重新构建。" >&2
+    exit 1
+fi
 
 set +e
 SPCTL_OUT="$(spctl --assess --type execute --verbose=4 "${APP_BUNDLE}" 2>&1)"
@@ -238,17 +252,12 @@ MACOS_PRODUCT_VERSION="$(sw_vers -productVersion)"
 MACOS_BUILD_VERSION="$(sw_vers -buildVersion)"
 DMG_SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 DMG_SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
-if [[ "${SIGN_IDENTITY}" == "-" ]]; then
-    SIGN_MODE="ad-hoc"
-else
-    SIGN_MODE="Developer ID (Hardened Runtime)"
-fi
 
 echo "=== PaneSet macOS DMG 打包报告 ==="
 echo "版本: ${VERSION}"
 echo "架构: ${DMG_ARCH}"
 echo "系统: macOS ${MACOS_PRODUCT_VERSION} (${MACOS_BUILD_VERSION})"
-echo "签名模式: ${SIGN_MODE}"
+echo "签名模式: ${ACTUAL_SIGN_MODE}"
 echo "大小: ${DMG_SIZE_BYTES} bytes"
 echo "SHA-256: ${DMG_SHA256}"
 echo "hdiutil verify: 通过 (exit 0)"

@@ -83,10 +83,19 @@ if [[ -z "${WORKSPACE_VERSION}" ]]; then
 fi
 BUNDLE_VERSION="${VERSION_OVERRIDE:-${WORKSPACE_VERSION}}"
 
+if [[ -z "${APP_BUNDLE}" || "${APP_BUNDLE}" == "/" || "${APP_BUNDLE}" == "." || "${APP_BUNDLE}" != *.app ]]; then
+    echo "无效的应用包输出路径: '${APP_BUNDLE}'（必须以 .app 结尾）" >&2
+    exit 1
+fi
+
 ICNS_SRC="${REPO_ROOT}/designs/paneset-panels/Logo/PaneSet.icns"
 
-rm -rf "${APP_BUNDLE}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Helpers" "${APP_BUNDLE}/Contents/Resources"
+STAGE_ROOT="$(mktemp -d "/tmp/paneset-bundle-stage.XXXXXX")"
+cleanup_stage() {
+    rm -rf "${STAGE_ROOT}"
+}
+trap cleanup_stage EXIT
+STAGED_APP="${STAGE_ROOT}/PaneSet.app"
 
 if [[ "${UNIVERSAL}" -eq 1 ]]; then
     RUST_SYSROOT="$(rustc --print sysroot)"
@@ -96,6 +105,8 @@ if [[ "${UNIVERSAL}" -eq 1 ]]; then
             exit 1
         fi
     done
+
+    mkdir -p "${STAGED_APP}/Contents/MacOS" "${STAGED_APP}/Contents/Helpers" "${STAGED_APP}/Contents/Resources"
 
     echo "[1/4] 编译通用架构 Rust 守护进程、看门狗与 CLI (${PROFILE}, arm64 + x86_64)..."
     (
@@ -115,19 +126,21 @@ if [[ "${UNIVERSAL}" -eq 1 ]]; then
     SWIFT_X64="$(cd "${MACOS_DIR}" && swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --triple x86_64-apple-macosx14.0 --show-bin-path)/PaneSet"
 
     echo "[3/4] 合并通用架构并组装 ${APP_BUNDLE} (${BUNDLE_VERSION})..."
-    lipo -create "${SWIFT_ARM64}" "${SWIFT_X64}" -output "${APP_BUNDLE}/Contents/MacOS/PaneSet"
+    lipo -create "${SWIFT_ARM64}" "${SWIFT_X64}" -output "${STAGED_APP}/Contents/MacOS/PaneSet"
     for bin in panesetd paneset-watchdog; do
         lipo -create \
             "${REPO_ROOT}/target/aarch64-apple-darwin/${PROFILE}/${bin}" \
             "${REPO_ROOT}/target/x86_64-apple-darwin/${PROFILE}/${bin}" \
-            -output "${APP_BUNDLE}/Contents/MacOS/${bin}"
+            -output "${STAGED_APP}/Contents/MacOS/${bin}"
     done
     # Why: keep CLI under Contents/Helpers so case-insensitive APFS never collides with Contents/MacOS/PaneSet.
     lipo -create \
         "${REPO_ROOT}/target/aarch64-apple-darwin/${PROFILE}/paneset" \
         "${REPO_ROOT}/target/x86_64-apple-darwin/${PROFILE}/paneset" \
-        -output "${APP_BUNDLE}/Contents/Helpers/paneset"
+        -output "${STAGED_APP}/Contents/Helpers/paneset"
 else
+    mkdir -p "${STAGED_APP}/Contents/MacOS" "${STAGED_APP}/Contents/Helpers" "${STAGED_APP}/Contents/Resources"
+
     echo "[1/4] 编译 Rust 守护进程、看门狗与 CLI (${PROFILE})..."
     (
         cd "${REPO_ROOT}"
@@ -144,22 +157,22 @@ else
     SWIFT_BIN_PATH="$(cd "${MACOS_DIR}" && swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/PaneSet"
 
     echo "[3/4] 组装 ${APP_BUNDLE} (${BUNDLE_VERSION})..."
-    cp "${SWIFT_BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/PaneSet"
-    cp "${RUST_BIN_DIR}/panesetd" "${APP_BUNDLE}/Contents/MacOS/panesetd"
-    cp "${RUST_BIN_DIR}/paneset-watchdog" "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog"
+    cp "${SWIFT_BIN_PATH}" "${STAGED_APP}/Contents/MacOS/PaneSet"
+    cp "${RUST_BIN_DIR}/panesetd" "${STAGED_APP}/Contents/MacOS/panesetd"
+    cp "${RUST_BIN_DIR}/paneset-watchdog" "${STAGED_APP}/Contents/MacOS/paneset-watchdog"
     # Why: keep CLI under Contents/Helpers so case-insensitive APFS never collides with Contents/MacOS/PaneSet.
-    cp "${RUST_BIN_DIR}/paneset" "${APP_BUNDLE}/Contents/Helpers/paneset"
+    cp "${RUST_BIN_DIR}/paneset" "${STAGED_APP}/Contents/Helpers/paneset"
 fi
 
-cp "${ICNS_SRC}" "${APP_BUNDLE}/Contents/Resources/PaneSet.icns"
+cp "${ICNS_SRC}" "${STAGED_APP}/Contents/Resources/PaneSet.icns"
 
 chmod +x \
-    "${APP_BUNDLE}/Contents/MacOS/PaneSet" \
-    "${APP_BUNDLE}/Contents/MacOS/panesetd" \
-    "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog" \
-    "${APP_BUNDLE}/Contents/Helpers/paneset"
+    "${STAGED_APP}/Contents/MacOS/PaneSet" \
+    "${STAGED_APP}/Contents/MacOS/panesetd" \
+    "${STAGED_APP}/Contents/MacOS/paneset-watchdog" \
+    "${STAGED_APP}/Contents/Helpers/paneset"
 
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
+cat > "${STAGED_APP}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -215,9 +228,14 @@ else
     echo "[4/4] 执行由内向外 Hardened Runtime 代码签名与校验..."
 fi
 
-sign_target "${APP_BUNDLE}/Contents/MacOS/panesetd"
-sign_target "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog"
-sign_target "${APP_BUNDLE}/Contents/Helpers/paneset"
-sign_target "${APP_BUNDLE}"
+sign_target "${STAGED_APP}/Contents/MacOS/panesetd"
+sign_target "${STAGED_APP}/Contents/MacOS/paneset-watchdog"
+sign_target "${STAGED_APP}/Contents/Helpers/paneset"
+sign_target "${STAGED_APP}"
+codesign --verify --deep --strict "${STAGED_APP}"
+
+mkdir -p "$(dirname "${APP_BUNDLE}")"
+rm -rf "${APP_BUNDLE}"
+ditto "${STAGED_APP}" "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
 echo "打包完成: ${APP_BUNDLE} (${BUNDLE_VERSION})"

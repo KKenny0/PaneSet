@@ -220,7 +220,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func exitStageMode() {
         stageOutputWindow?.stopAndClose(exitDaemonStage: false)
         if let client = supervisor?.client {
-            _ = try? client.stageExit()
+            do {
+                _ = try client.stageExit()
+            } catch {
+                undoToast?.showWarning(
+                    message: "退出演示未完成，请在恢复权限后重试：\(error.localizedDescription)",
+                    actionTitle: nil,
+                    onDisplay: nil,
+                    onAction: nil
+                )
+            }
         }
         refreshStatus()
     }
@@ -384,7 +393,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let stageStatus = try? supervisor.client.stageStatus()
         let connected = status != nil
         let axTrusted = status?.capabilities.accessibilityTrusted ?? AXIsProcessTrusted()
-        let stageActive = (stageStatus?.phase == .active) || (stageOutputWindow?.isActive == true)
+        let stageActive = (stageStatus?.phase == .active || stageStatus?.phase == .recoveryPending)
+            || (stageOutputWindow?.isActive == true)
 
         statusBar?.update(
             connected: connected,

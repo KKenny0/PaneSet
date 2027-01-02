@@ -678,30 +678,17 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         swapBtn.action = #selector(handleRotateOrder)
         root.addSubview(swapBtn)
 
-        let layouts = ArrangementKind.allCases
-        let layoutBtnW: CGFloat = 56
-        let totalLayoutW = CGFloat(layouts.count) * (layoutBtnW + 6)
-        let layoutStartX = rect.midX - totalLayoutW * 0.5
-        for (idx, kind) in layouts.enumerated() {
-            let btn = makeChipButton(kind.displayName, selected: viewModel.layout == kind, palette: palette)
-            btn.frame = CGRect(x: layoutStartX + CGFloat(idx) * (layoutBtnW + 6), y: rect.minY + 16, width: layoutBtnW, height: 36)
-            btn.tag = idx
-            btn.target = self
-            btn.action = #selector(handleSelectLayout(_:))
-            root.addSubview(btn)
-        }
-
         let confirmBtn = makePrimaryButton("确认排布  Enter", enabled: viewModel.canSubmit, palette: palette)
         confirmBtn.frame = CGRect(x: rect.maxX - 148, y: rect.minY + 14, width: 132, height: 40)
         confirmBtn.target = self
         confirmBtn.action = #selector(handleConfirm)
         root.addSubview(confirmBtn)
 
-        var controlsRight = confirmBtn.frame.minX - 10
+        var controlsRight = confirmBtn.frame.minX - 8
         if !viewModel.selectedIds.isEmpty {
             let isSingle = viewModel.selectedIds.count == 1
-            let stageTitle = isSingle ? "单窗演示" : "演示输出 (\(viewModel.selectedIds.count))"
-            let stageW: CGFloat = isSingle ? 76 : 100
+            let stageTitle = isSingle ? "单窗演示" : "演示 (\(viewModel.selectedIds.count))"
+            let stageW: CGFloat = isSingle ? 72 : 76
             let stageBtn = makeChipButton(stageTitle, selected: false, palette: palette)
             stageBtn.frame = NSRect(x: controlsRight - stageW, y: rect.minY + 16, width: stageW, height: 36)
             stageBtn.target = self
@@ -712,14 +699,14 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         }
         if viewModel.canReplaceLiveGroupSlot {
             let replaceBtn = makeChipButton("替换槽位  ⌘R", selected: false, palette: palette)
-            replaceBtn.frame = NSRect(x: controlsRight - 104, y: rect.minY + 16, width: 104, height: 36)
+            replaceBtn.frame = NSRect(x: controlsRight - 100, y: rect.minY + 16, width: 100, height: 36)
             replaceBtn.target = self
             replaceBtn.action = #selector(handleStartReplace)
             root.addSubview(replaceBtn)
-            controlsRight -= 112
+            controlsRight -= 108
         }
 
-        let linkSwitch = NSSwitch(frame: NSRect(x: controlsRight - 44, y: rect.minY + 22, width: 42, height: 24))
+        let linkSwitch = NSSwitch(frame: NSRect(x: controlsRight - 42, y: rect.minY + 22, width: 42, height: 24))
         linkSwitch.state = viewModel.liveGroupEnabled ? .on : .off
         linkSwitch.setAccessibilityLabel("排布后创建活组联动")
         linkSwitch.target = self
@@ -727,8 +714,25 @@ final class OverviewPanelController: NSObject, NSTextFieldDelegate {
         root.addSubview(linkSwitch)
 
         let linkLabel = makeLabel("联动", size: 13, weight: .medium, color: NSColor(rgbaHex: palette.fg))
-        linkLabel.frame = NSRect(x: linkSwitch.frame.minX - 36, y: rect.minY + 25, width: 32, height: 18)
+        linkLabel.frame = NSRect(x: linkSwitch.frame.minX - 34, y: rect.minY + 25, width: 30, height: 18)
         root.addSubview(linkLabel)
+
+        let layouts = ArrangementKind.allCases
+        let leftBound = swapBtn.frame.maxX + 10
+        let rightBound = linkLabel.frame.minX - 10
+        let availableLayoutW = max(120, rightBound - leftBound)
+        let layoutGap: CGFloat = 6
+        let layoutBtnW = min(56, max(36, floor((availableLayoutW - layoutGap * CGFloat(layouts.count - 1)) / CGFloat(layouts.count))))
+        let totalLayoutW = CGFloat(layouts.count) * layoutBtnW + CGFloat(layouts.count - 1) * layoutGap
+        let layoutStartX = leftBound + max(0, (availableLayoutW - totalLayoutW) * 0.5)
+        for (idx, kind) in layouts.enumerated() {
+            let btn = makeChipButton(kind.displayName, selected: viewModel.layout == kind, palette: palette)
+            btn.frame = CGRect(x: layoutStartX + CGFloat(idx) * (layoutBtnW + layoutGap), y: rect.minY + 16, width: layoutBtnW, height: 36)
+            btn.tag = idx
+            btn.target = self
+            btn.action = #selector(handleSelectLayout(_:))
+            root.addSubview(btn)
+        }
     }
 
     private func renderSortSidebar(in root: NSView, rect: CGRect, palette: ThemePalette) {

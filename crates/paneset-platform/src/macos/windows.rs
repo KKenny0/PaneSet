@@ -725,16 +725,10 @@ fn safe_park_corner(displays: &[DisplayArea]) -> Option<(f64, f64)> {
     let unblocked = |d: &DisplayArea| {
         let px = d.bounds.right() - 1;
         let py = d.bounds.bottom() - 1;
-        let probes = [(px + 1, py), (px, py + 1), (px + 1, py + 1)];
+        // Why: a window parked at (px, py) extends rightward and downward into [px, +inf) x [py, +inf);
+        // ensure no other display overlaps that quadrant so the window cannot spill onto a third screen.
         !displays.iter().any(|other| {
-            other.id != d.id
-                && probes.iter().any(|&(qx, qy)| {
-                    if let (Ok(x), Ok(y)) = (i32::try_from(qx), i32::try_from(qy)) {
-                        other.bounds.contains(Point::new(x, y))
-                    } else {
-                        false
-                    }
-                })
+            other.id != d.id && other.bounds.right() > px && other.bounds.bottom() > py
         })
     };
     let chosen = displays
@@ -903,7 +897,7 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
                     .entry(rec.pid)
                     .or_insert_with(|| {
                         if rec.pid == 0 || ffi::pid_start_ticks(rec.pid) <= 0 {
-                            return Err("应用进程已退出。".into());
+                            return Ok(());
                         }
                         let Some(app) = ffi::ax_create_application(rec.pid as i32) else {
                             return Err("无法定位应用进程。".into());
@@ -947,11 +941,23 @@ pub fn unhide_windows(records: &[HiddenWindowRecord]) -> Vec<WindowOpResult> {
                 .get(&rec.pid)
                 .and_then(|wins| wins.get(&(rec.window_id.0 as u32)))
             else {
+                let confirmed_gone = rec.pid == 0
+                    || ffi::pid_start_ticks(rec.pid) <= 0
+                    || cg_window_entry_by_id(rec.window_id.0 as u32).is_none();
+                if confirmed_gone {
+                    unmark_parked(rec.window_id);
+                    return WindowOpResult {
+                        window_id: rec.window_id,
+                        success: true,
+                        elevated: false,
+                        message: "窗口已关闭，无需恢复。".into(),
+                    };
+                }
                 return WindowOpResult {
                     window_id: rec.window_id,
                     success: false,
                     elevated: false,
-                    message: "窗口已关闭或无法定位。".into(),
+                    message: "窗口仍存在但无法通过 AX 定位。".into(),
                 };
             };
             let err = ffi::ax_set_point(
@@ -1016,12 +1022,43 @@ pub(crate) fn encode_scroll_wheel_axes(delta: i16, horizontal: bool) -> (i32, i3
     if delta == 0 {
         return (0, 0);
     }
-    let lines = if delta.abs() >= 120 {
-        i32::from(delta) / 40
-    } else {
-        i32::from(delta)
-    };
+    let wide = i32::from(delta);
+    let lines = if wide.abs() >= 120 { wide / 40 } else { wide };
     if horizontal { (0, lines) } else { (lines, 0) }
+}
+
+fn collect_all_visible_cg_rects() -> Vec<(u32, u32, Rect)> {
+    let options = ffi::kCGWindowListOptionOnScreenOnly | ffi::kCGWindowListExcludeDesktopElements;
+    let raw_array = unsafe { ffi::CGWindowListCopyWindowInfo(options, 0) };
+    let Some(array) = (unsafe { ffi::CfOwned::from_raw(raw_array) }) else {
+        return Vec::new();
+    };
+    let count = unsafe { ffi::CFArrayGetCount(array.as_ptr()) };
+    let mut entries = Vec::with_capacity(count.max(0) as usize);
+    for idx in 0..count {
+        let dict =
+            unsafe { ffi::CFArrayGetValueAtIndex(array.as_ptr(), idx) as ffi::CFDictionaryRef };
+        if dict.is_null() {
+            continue;
+        }
+        let layer = unsafe { ffi::dict_get_i64(dict, "kCGWindowLayer") }.unwrap_or(-1);
+        if layer < 0 {
+            continue;
+        }
+        let alpha = unsafe { ffi::dict_get_f64(dict, "kCGWindowAlpha") }.unwrap_or(1.0);
+        if alpha <= MIN_ALPHA {
+            continue;
+        }
+        let win_num = unsafe { ffi::dict_get_i64(dict, "kCGWindowNumber") }.unwrap_or(0) as u32;
+        let pid = unsafe { ffi::dict_get_i64(dict, "kCGWindowOwnerPID") }.unwrap_or(0) as u32;
+        let Some(cg_rect) = (unsafe { ffi::dict_get_rect(dict, "kCGWindowBounds") }) else {
+            continue;
+        };
+        if win_num != 0 {
+            entries.push((win_num, pid, rect_from_cg(cg_rect)));
+        }
+    }
+    entries
 }
 
 pub(crate) fn target_center_unoccluded(
@@ -1065,11 +1102,11 @@ pub fn send_unfocused_wheel(
     }
     let target_wid = u32::try_from(target.0)
         .map_err(|_| PlatformError::OsError("无效的 macOS 窗口编号。".into()))?;
-    let onscreen = collect_cg_windows(
-        ffi::kCGWindowListOptionOnScreenOnly | ffi::kCGWindowListExcludeDesktopElements,
-        std::process::id(),
-    );
-    let z_rects: Vec<(u32, Rect)> = onscreen.iter().map(|e| (e.window_id, e.bounds)).collect();
+    let onscreen = collect_all_visible_cg_rects();
+    let z_rects: Vec<(u32, Rect)> = onscreen
+        .iter()
+        .map(|&(wid, _, bounds)| (wid, bounds))
+        .collect();
     let Some((center, _)) = target_center_unoccluded(&z_rects, target_wid) else {
         return Err(PlatformError::OsError(
             "目标窗口不可见或中心区域被遮挡，已拒绝非聚焦滚动以避免误投递给前台窗口。".into(),
@@ -1077,9 +1114,9 @@ pub fn send_unfocused_wheel(
     };
     let pid = onscreen
         .iter()
-        .find(|e| e.window_id == target_wid)
-        .map(|e| e.pid)
-        .filter(|&p| p > 0)
+        .find(|&&(wid, _, _)| wid == target_wid)
+        .map(|&(_, pid, _)| pid)
+        .filter(|&p| !is_excluded_self_or_host_pid(p, std::process::id(), host_ui_pid()))
         .ok_or_else(|| PlatformError::OsError("无法定位目标窗口所属进程。".into()))?;
 
     let (wheel1, wheel2) = encode_scroll_wheel_axes(delta, horizontal);
@@ -1146,7 +1183,17 @@ mod tests {
         );
 
         let left = disp(4, Rect::new(-2560, 0, 2560, 1440), false);
-        assert_eq!(safe_park_corner(&[primary, left]), Some((1727.0, 1116.0)));
+        assert_eq!(
+            safe_park_corner(&[primary.clone(), left]),
+            Some((1727.0, 1116.0))
+        );
+
+        let l_right = disp(5, Rect::new(1728, 0, 1280, 900), false);
+        let l_diag = disp(6, Rect::new(2150, 900, 1920, 1080), false);
+        assert_eq!(
+            safe_park_corner(&[primary, l_right, l_diag]),
+            Some((4069.0, 1979.0))
+        );
     }
 
     #[test]
@@ -1191,6 +1238,8 @@ mod tests {
         assert_eq!(encode_scroll_wheel_axes(120, true), (0, 3));
         assert_eq!(encode_scroll_wheel_axes(-2, false), (-2, 0));
         assert_eq!(encode_scroll_wheel_axes(4, true), (0, 4));
+        assert_eq!(encode_scroll_wheel_axes(i16::MIN, false), (-819, 0));
+        assert_eq!(encode_scroll_wheel_axes(i16::MAX, true), (0, 819));
     }
 
     #[test]

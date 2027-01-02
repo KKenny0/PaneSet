@@ -666,6 +666,8 @@ final class StageAndReviewTests: XCTestCase {
         sm.beginSession(sources: [src1, src2], activeIndex: 0, screenCaptureAuthorized: true)
         XCTAssertEqual(sm.availableSources, [src1, src2])
         XCTAssertEqual(sm.activeSourceIndex, 0)
+        XCTAssertFalse(sm.shouldStopCapturePipeline)
+        XCTAssertTrue(sm.canSwitchSource)
         let epoch1 = sm.sessionEpoch
         XCTAssertTrue(
             sm.acceptFrame(
@@ -676,6 +678,7 @@ final class StageAndReviewTests: XCTestCase {
             )
         )
         XCTAssertTrue(sm.hasVisibleFrame)
+        XCTAssertFalse(sm.shouldStopCapturePipeline)
 
         let switched = sm.switchSource(to: 1, screenCaptureAuthorized: true)
         XCTAssertEqual(switched, src2)
@@ -683,6 +686,7 @@ final class StageAndReviewTests: XCTestCase {
         XCTAssertNotEqual(sm.sessionEpoch, epoch1)
         XCTAssertFalse(sm.hasVisibleFrame)
         XCTAssertTrue(sm.shouldClearFrameContentsImmediately)
+        XCTAssertFalse(sm.shouldStopCapturePipeline)
 
         XCTAssertFalse(
             sm.acceptFrame(
@@ -711,7 +715,16 @@ final class StageAndReviewTests: XCTestCase {
         )
         sm.reconcileDaemonStageStatus(onlySrc1Remains)
         XCTAssertEqual(sm.blackoutReason, .windowClosedOrIdentityChanged)
+        XCTAssertNil(sm.activeSourceIndex)
+        XCTAssertTrue(sm.canSwitchSource)
+        XCTAssertTrue(sm.shouldStopCapturePipeline)
         XCTAssertFalse(sm.hasVisibleFrame)
         XCTAssertTrue(sm.shouldClearFrameContentsImmediately)
+
+        sm.handleDaemonDisconnected()
+        XCTAssertEqual(sm.blackoutReason, .daemonDisconnected)
+        XCTAssertFalse(sm.canSwitchSource)
+        XCTAssertTrue(sm.availableSources.isEmpty)
+        XCTAssertNil(sm.switchSource(to: 0, screenCaptureAuthorized: true))
     }
 }

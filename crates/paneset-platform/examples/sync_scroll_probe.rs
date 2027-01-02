@@ -21,8 +21,8 @@ mod mac_probe {
     use std::time::Duration;
 
     use paneset_core::SyncScrollStrategy;
-    use paneset_platform::PlatformDriver;
     use paneset_platform::macos::{MacOsDriver, cursor_location};
+    use paneset_platform::{PlatformDriver, PlatformError};
     use paneset_protocol::WindowId;
 
     pub fn run() {
@@ -130,6 +130,10 @@ mod mac_probe {
                 horizontal,
                 SyncScrollStrategy::ChildAtCenter,
             ) {
+                if matches!(err, PlatformError::PermissionDenied(_)) {
+                    eprintln!("permission-denied: {err}");
+                    std::process::exit(2);
+                }
                 eprintln!("step {step} failed: {err}");
                 std::process::exit(1);
             }

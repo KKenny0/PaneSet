@@ -44,13 +44,13 @@ public struct StageOutputStateMachine: Equatable, Sendable {
     public private(set) var mode: StageOutputRenderMode
     public private(set) var sessionEpoch: UInt64
     public private(set) var availableSources: [StageSource]
-    public private(set) var activeSourceIndex: Int
+    public private(set) var activeSourceIndex: Int?
 
     public init(
         mode: StageOutputRenderMode = .idle,
         sessionEpoch: UInt64 = 0,
         availableSources: [StageSource] = [],
-        activeSourceIndex: Int = 0
+        activeSourceIndex: Int? = nil
     ) {
         self.mode = mode
         self.sessionEpoch = sessionEpoch
@@ -71,6 +71,26 @@ public struct StageOutputStateMachine: Equatable, Sendable {
 
     public var shouldClearFrameContentsImmediately: Bool {
         !hasVisibleFrame
+    }
+
+    public var shouldStopCapturePipeline: Bool {
+        switch mode {
+        case .idle, .blackout:
+            return true
+        case .awaitingFirstFrame, .streaming:
+            return false
+        }
+    }
+
+    public var canSwitchSource: Bool {
+        switch mode {
+        case .idle:
+            return false
+        case .blackout(_, .daemonDisconnected, _):
+            return false
+        case .awaitingFirstFrame, .streaming, .blackout:
+            return !availableSources.isEmpty
+        }
     }
 
     public var activeSource: StageSource? {
@@ -103,7 +123,7 @@ public struct StageOutputStateMachine: Equatable, Sendable {
     ) {
         guard !sources.isEmpty else {
             availableSources = []
-            activeSourceIndex = 0
+            activeSourceIndex = nil
             mode = .idle
             return
         }
@@ -115,7 +135,7 @@ public struct StageOutputStateMachine: Equatable, Sendable {
 
     @discardableResult
     public mutating func switchSource(to index: Int, screenCaptureAuthorized: Bool) -> StageSource? {
-        guard index >= 0, index < availableSources.count else {
+        guard canSwitchSource, index >= 0, index < availableSources.count else {
             return nil
         }
         activeSourceIndex = index
@@ -278,6 +298,8 @@ public struct StageOutputStateMachine: Equatable, Sendable {
     }
 
     public mutating func handleDaemonDisconnected() {
+        availableSources = []
+        activeSourceIndex = nil
         switch mode {
         case .idle:
             return
@@ -292,7 +314,7 @@ public struct StageOutputStateMachine: Equatable, Sendable {
     public mutating func reconcileDaemonStageStatus(_ status: StageStatus) {
         if status.phase == .idle {
             availableSources = []
-            activeSourceIndex = 0
+            activeSourceIndex = nil
             mode = .idle
             return
         }
@@ -310,6 +332,7 @@ public struct StageOutputStateMachine: Equatable, Sendable {
                 activeSourceIndex = matchedIndex
             } else {
                 // Why: never silently jump to another window if the active source disappears.
+                activeSourceIndex = nil
                 mode = .blackout(
                     source: source,
                     reason: .windowClosedOrIdentityChanged,
@@ -324,19 +347,22 @@ public struct StageOutputStateMachine: Equatable, Sendable {
                })
             {
                 activeSourceIndex = matchedIndex
-            } else if reason != .permissionDenied {
-                mode = .blackout(
-                    source: source,
-                    reason: .windowClosedOrIdentityChanged,
-                    sessionEpoch: epoch
-                )
+            } else {
+                activeSourceIndex = nil
+                if reason != .permissionDenied {
+                    mode = .blackout(
+                        source: source,
+                        reason: .windowClosedOrIdentityChanged,
+                        sessionEpoch: epoch
+                    )
+                }
             }
         }
     }
 
     public mutating func stopSession() {
         availableSources = []
-        activeSourceIndex = 0
+        activeSourceIndex = nil
         mode = .idle
     }
 }

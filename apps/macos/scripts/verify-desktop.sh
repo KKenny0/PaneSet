@@ -68,12 +68,17 @@ DISPLAYS_JSON="$("${CLI_BIN}" --socket "${SOCK_PATH}" --json displays)"
 WINDOWS_JSON="$("${CLI_BIN}" --socket "${SOCK_PATH}" --json windows)"
 SCREEN_CAPTURE_TRUSTED="$(swift -e 'import CoreGraphics; print(CGPreflightScreenCaptureAccess() ? "true" : "false")' 2>/dev/null || echo "unknown")"
 
-SUMMARY="$(python3 -c '
+SUMMARY="$({
+    printf '%s\n\x1e\n' "${STATUS_JSON}"
+    printf '%s\n\x1e\n' "${DISPLAYS_JSON}"
+    printf '%s\n' "${WINDOWS_JSON}"
+} | python3 -c '
 import json, sys
 
-status_doc = json.loads(sys.argv[1])
-displays_doc = json.loads(sys.argv[2])
-windows_doc = json.loads(sys.argv[3])
+parts = sys.stdin.read().split("\x1e")
+status_doc = json.loads(parts[0])
+displays_doc = json.loads(parts[1])
+windows_doc = json.loads(parts[2])
 
 status = status_doc["payload"]["Ok"]["data"]
 caps = status["capabilities"]
@@ -92,7 +97,7 @@ print(
     len(windows),
     sep="|",
 )
-' "${STATUS_JSON}" "${DISPLAYS_JSON}" "${WINDOWS_JSON}")"
+')"
 
 IFS='|' read -r VER CAP_OS AX_TRUSTED WD_READY DISP_CNT WIN_CNT <<< "${SUMMARY}"
 
@@ -127,11 +132,11 @@ else
         PROBE_OUT="$("${PROBE_BIN}" --window 4294967295 --steps 1 2>&1)"
         PROBE_EXIT=$?
         set -e
-        if [[ "${PROBE_EXIT}" -eq 0 ]]; then
-            echo "未授权状态下 sync_scroll_probe 意外返回成功。" >&2
+        if [[ "${PROBE_EXIT}" -ne 2 ]]; then
+            echo "未授权状态下 sync_scroll_probe 未返回权限拒绝退出码 2 (实际 exit=${PROBE_EXIT})。" >&2
             exit 1
         fi
-        echo "sync_scroll_unauthorized_guard: 通过 (exit ${PROBE_EXIT})"
+        echo "sync_scroll_unauthorized_guard: 通过 (exit 2, permission-denied)"
     fi
     echo "后续人工步骤: 在系统设置 -> 隐私与安全性 -> 辅助功能 与 屏幕录制 中勾选 PaneSet.app 后复跑本脚本。"
 fi

@@ -121,6 +121,7 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
     private var captureStartTask: Task<Void, Never>?
     private var reconcileTimer: Timer?
     private var suppressCloseCallback = false
+    private var renderedSourceBarSignature: ([UInt64], Int?, Bool)?
 
     private let captureQueue = DispatchQueue(
         label: "com.paneset.stage.output.capture",
@@ -385,6 +386,9 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
         instanceToken: UInt64,
         sessionEpoch: UInt64
     ) {
+        guard sessionEpoch == stateMachine.sessionEpoch else {
+            return
+        }
         let authorized = mediaCache.isScreenCaptureAuthorized
         let accepted = stateMachine.acceptFrame(
             windowId: windowId,
@@ -396,7 +400,7 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
             surfaceView.renderFrameSurface(box.surface)
             overlayView.isHidden = true
             onStateChanged?(stateMachine.mode)
-        } else if stateMachine.shouldClearFrameContentsImmediately {
+        } else if stateMachine.shouldStopCapturePipeline {
             stopCapturePipeline()
             syncViewToStateMachine()
         }
@@ -468,7 +472,7 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
                 }
                 return
             }
-            if stateMachine.shouldClearFrameContentsImmediately {
+            if stateMachine.shouldStopCapturePipeline {
                 stopCapturePipeline()
                 syncViewToStateMachine()
             } else {
@@ -520,12 +524,26 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
     }
 
     private func refreshSourceSwitcherBar() {
+        let sources = stateMachine.availableSources
+        let shouldShow = stateMachine.canSwitchSource
+            && (sources.count > 1 || (sources.count == 1 && stateMachine.activeSourceIndex == nil))
+        let signature: ([UInt64], Int?, Bool) = (
+            sources.map(\.token),
+            stateMachine.activeSourceIndex,
+            shouldShow
+        )
+        if let previous = renderedSourceBarSignature,
+           previous.0 == signature.0 && previous.1 == signature.1 && previous.2 == signature.2
+        {
+            return
+        }
+        renderedSourceBarSignature = signature
+
         for view in sourceStackView.arrangedSubviews {
             sourceStackView.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
-        let sources = stateMachine.availableSources
-        guard stateMachine.mode != .idle, sources.count > 1 else {
+        guard shouldShow else {
             sourceBarView.isHidden = true
             return
         }
@@ -570,7 +588,10 @@ final class StageOutputWindowController: NSObject, NSWindowDelegate {
 
     @objc private func handleSwitchSource(_ sender: NSButton) {
         let index = sender.tag
-        guard index >= 0, index < stateMachine.availableSources.count else { return }
+        guard stateMachine.canSwitchSource,
+              index >= 0,
+              index < stateMachine.availableSources.count
+        else { return }
         stopCapturePipeline()
         _ = stateMachine.switchSource(
             to: index,
