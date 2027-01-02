@@ -23,6 +23,9 @@ CARGO_FLAGS=()
 SWIFT_FLAGS=()
 APP_BUNDLE="${REPO_ROOT}/target/macos/PaneSet.app"
 VERSION_OVERRIDE=""
+SIGN_IDENTITY="${PANESET_CODESIGN_IDENTITY:--}"
+UNIVERSAL="${PANESET_UNIVERSAL:-0}"
+ENTITLEMENTS_PATH="${MACOS_DIR}/Resources/PaneSet.entitlements"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -54,8 +57,20 @@ while [[ $# -gt 0 ]]; do
             VERSION_OVERRIDE="$2"
             shift 2
             ;;
+        --sign-identity)
+            if [[ $# -lt 2 ]]; then
+                echo "缺少 --sign-identity 参数" >&2
+                exit 1
+            fi
+            SIGN_IDENTITY="$2"
+            shift 2
+            ;;
+        --universal)
+            UNIVERSAL=1
+            shift
+            ;;
         *)
-            echo "未知参数: $1 (支持 --debug / --release / --output <path> / --version-override <ver>)" >&2
+            echo "未知参数: $1 (支持 --debug / --release / --output <path> / --version-override <ver> / --sign-identity <id> / --universal)" >&2
             exit 1
             ;;
     esac
@@ -68,35 +83,81 @@ if [[ -z "${WORKSPACE_VERSION}" ]]; then
 fi
 BUNDLE_VERSION="${VERSION_OVERRIDE:-${WORKSPACE_VERSION}}"
 
-echo "[1/4] 编译 Rust 守护进程、看门狗与 CLI (${PROFILE})..."
-(
-    cd "${REPO_ROOT}"
-    cargo build --locked -p paneset-daemon -p paneset-watchdog -p paneset-cli ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
-)
-
-echo "[2/4] 编译 Swift macOS 应用 (${PROFILE})..."
-(
-    cd "${MACOS_DIR}"
-    swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --product PaneSet
-)
-
-RUST_BIN_DIR="${REPO_ROOT}/target/${PROFILE}"
-SWIFT_BIN_PATH="$(cd "${MACOS_DIR}" && swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/PaneSet"
 ICNS_SRC="${REPO_ROOT}/designs/paneset-panels/Logo/PaneSet.icns"
 
-echo "[3/4] 组装 ${APP_BUNDLE} (${BUNDLE_VERSION})..."
 rm -rf "${APP_BUNDLE}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Helpers" "${APP_BUNDLE}/Contents/Resources"
 
-cp "${SWIFT_BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/PaneSet"
-cp "${RUST_BIN_DIR}/panesetd" "${APP_BUNDLE}/Contents/MacOS/panesetd"
-cp "${RUST_BIN_DIR}/paneset-watchdog" "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog"
+if [[ "${UNIVERSAL}" -eq 1 ]]; then
+    RUST_SYSROOT="$(rustc --print sysroot)"
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+        if [[ ! -d "${RUST_SYSROOT}/lib/rustlib/${target}" ]]; then
+            echo "缺少 Rust 目标标准库 ${target} (${RUST_SYSROOT}/lib/rustlib/${target})，请先安装该目标后再启用 --universal。" >&2
+            exit 1
+        fi
+    done
+
+    echo "[1/4] 编译通用架构 Rust 守护进程、看门狗与 CLI (${PROFILE}, arm64 + x86_64)..."
+    (
+        cd "${REPO_ROOT}"
+        cargo build --locked --target aarch64-apple-darwin -p paneset-daemon -p paneset-watchdog -p paneset-cli ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
+        cargo build --locked --target x86_64-apple-darwin -p paneset-daemon -p paneset-watchdog -p paneset-cli ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
+    )
+
+    echo "[2/4] 编译通用架构 Swift macOS 应用 (${PROFILE}, arm64 + x86_64)..."
+    (
+        cd "${MACOS_DIR}"
+        swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --triple arm64-apple-macosx14.0 --product PaneSet
+        swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --triple x86_64-apple-macosx14.0 --product PaneSet
+    )
+
+    SWIFT_ARM64="$(cd "${MACOS_DIR}" && swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --triple arm64-apple-macosx14.0 --show-bin-path)/PaneSet"
+    SWIFT_X64="$(cd "${MACOS_DIR}" && swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --triple x86_64-apple-macosx14.0 --show-bin-path)/PaneSet"
+
+    echo "[3/4] 合并通用架构并组装 ${APP_BUNDLE} (${BUNDLE_VERSION})..."
+    lipo -create "${SWIFT_ARM64}" "${SWIFT_X64}" -output "${APP_BUNDLE}/Contents/MacOS/PaneSet"
+    for bin in panesetd paneset-watchdog; do
+        lipo -create \
+            "${REPO_ROOT}/target/aarch64-apple-darwin/${PROFILE}/${bin}" \
+            "${REPO_ROOT}/target/x86_64-apple-darwin/${PROFILE}/${bin}" \
+            -output "${APP_BUNDLE}/Contents/MacOS/${bin}"
+    done
+    # Why: keep CLI under Contents/Helpers so case-insensitive APFS never collides with Contents/MacOS/PaneSet.
+    lipo -create \
+        "${REPO_ROOT}/target/aarch64-apple-darwin/${PROFILE}/paneset" \
+        "${REPO_ROOT}/target/x86_64-apple-darwin/${PROFILE}/paneset" \
+        -output "${APP_BUNDLE}/Contents/Helpers/paneset"
+else
+    echo "[1/4] 编译 Rust 守护进程、看门狗与 CLI (${PROFILE})..."
+    (
+        cd "${REPO_ROOT}"
+        cargo build --locked -p paneset-daemon -p paneset-watchdog -p paneset-cli ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
+    )
+
+    echo "[2/4] 编译 Swift macOS 应用 (${PROFILE})..."
+    (
+        cd "${MACOS_DIR}"
+        swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --product PaneSet
+    )
+
+    RUST_BIN_DIR="${REPO_ROOT}/target/${PROFILE}"
+    SWIFT_BIN_PATH="$(cd "${MACOS_DIR}" && swift build ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/PaneSet"
+
+    echo "[3/4] 组装 ${APP_BUNDLE} (${BUNDLE_VERSION})..."
+    cp "${SWIFT_BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/PaneSet"
+    cp "${RUST_BIN_DIR}/panesetd" "${APP_BUNDLE}/Contents/MacOS/panesetd"
+    cp "${RUST_BIN_DIR}/paneset-watchdog" "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog"
+    # Why: keep CLI under Contents/Helpers so case-insensitive APFS never collides with Contents/MacOS/PaneSet.
+    cp "${RUST_BIN_DIR}/paneset" "${APP_BUNDLE}/Contents/Helpers/paneset"
+fi
+
 cp "${ICNS_SRC}" "${APP_BUNDLE}/Contents/Resources/PaneSet.icns"
 
 chmod +x \
     "${APP_BUNDLE}/Contents/MacOS/PaneSet" \
     "${APP_BUNDLE}/Contents/MacOS/panesetd" \
-    "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog"
+    "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog" \
+    "${APP_BUNDLE}/Contents/Helpers/paneset"
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -135,7 +196,28 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "[4/4] 执行 ad-hoc 代码签名与校验..."
-codesign --force --deep --sign - "${APP_BUNDLE}"
+sign_target() {
+    local target="$1"
+    if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+        codesign --force --sign - "${target}"
+    else
+        local extra_args=(--options runtime --timestamp)
+        if [[ -f "${ENTITLEMENTS_PATH}" ]]; then
+            extra_args+=(--entitlements "${ENTITLEMENTS_PATH}")
+        fi
+        codesign --force "${extra_args[@]}" --sign "${SIGN_IDENTITY}" "${target}"
+    fi
+}
+
+if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+    echo "[4/4] 执行由内向外 ad-hoc 代码签名与校验..."
+else
+    echo "[4/4] 执行由内向外 Hardened Runtime 代码签名与校验..."
+fi
+
+sign_target "${APP_BUNDLE}/Contents/MacOS/panesetd"
+sign_target "${APP_BUNDLE}/Contents/MacOS/paneset-watchdog"
+sign_target "${APP_BUNDLE}/Contents/Helpers/paneset"
+sign_target "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
 echo "打包完成: ${APP_BUNDLE} (${BUNDLE_VERSION})"

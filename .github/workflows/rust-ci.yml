@@ -2,7 +2,7 @@ name: Rust Dual-Platform CI
 
 on:
   push:
-    branches: ["main", "feat/**"]
+    branches: ["main", "feat/**", "mac/**"]
   pull_request:
 
 env:
@@ -120,7 +120,18 @@ jobs:
         run: cargo build --workspace --bins
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --workspace -- --test-threads=1
 
       - name: Build release binaries
         run: cargo build --workspace --release
+
+      - name: Build and test macOS AppKit app
+        if: runner.os == 'macOS'
+        run: |
+          cd apps/macos
+          swift build
+          swift test
+
+      - name: Package and verify macOS DMG
+        if: runner.os == 'macOS'
+        run: ./apps/macos/scripts/package-dmg.sh --verify

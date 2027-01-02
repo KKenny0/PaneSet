@@ -20,6 +20,9 @@ parse_workspace_version() {
 
 SKIP_BUILD=0
 RUN_VERIFY=0
+SIGN_IDENTITY="${PANESET_CODESIGN_IDENTITY:--}"
+UNIVERSAL="${PANESET_UNIVERSAL:-0}"
+NOTARY_PROFILE="${PANESET_NOTARY_PROFILE:-}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -31,8 +34,28 @@ while [[ $# -gt 0 ]]; do
             RUN_VERIFY=1
             shift
             ;;
+        --sign-identity)
+            if [[ $# -lt 2 ]]; then
+                echo "缺少 --sign-identity 参数" >&2
+                exit 1
+            fi
+            SIGN_IDENTITY="$2"
+            shift 2
+            ;;
+        --universal)
+            UNIVERSAL=1
+            shift
+            ;;
+        --notarize-profile)
+            if [[ $# -lt 2 ]]; then
+                echo "缺少 --notarize-profile 参数" >&2
+                exit 1
+            fi
+            NOTARY_PROFILE="$2"
+            shift 2
+            ;;
         *)
-            echo "未知参数: $1 (支持 --skip-build / --verify)" >&2
+            echo "未知参数: $1 (支持 --skip-build / --verify / --sign-identity <id> / --universal / --notarize-profile <name>)" >&2
             exit 1
             ;;
     esac
@@ -44,10 +67,17 @@ if [[ -z "${VERSION}" ]]; then
     exit 1
 fi
 
-ARCH="$(uname -m)"
+HOST_ARCH="$(uname -m)"
+if [[ "${UNIVERSAL}" -eq 1 ]]; then
+    DMG_ARCH="universal"
+    EXPECTED_ARCHS=("arm64" "x86_64")
+else
+    DMG_ARCH="${HOST_ARCH}"
+    EXPECTED_ARCHS=("${HOST_ARCH}")
+fi
+
 APP_BUNDLE="${REPO_ROOT}/target/macos/PaneSet.app"
-CLI_BIN="${REPO_ROOT}/target/release/paneset"
-DMG_PATH="${REPO_ROOT}/target/macos/PaneSet-${VERSION}-${ARCH}.dmg"
+DMG_PATH="${REPO_ROOT}/target/macos/PaneSet-${VERSION}-${DMG_ARCH}.dmg"
 
 STAGE_DIR=""
 VERIFY_ROOT=""
@@ -109,37 +139,36 @@ assert_plist_value() {
 }
 
 if [[ "${SKIP_BUILD}" -eq 0 ]]; then
-    "${SCRIPT_DIR}/bundle.sh" --release
-    if [[ ! -x "${CLI_BIN}" ]]; then
-        (
-            cd "${REPO_ROOT}"
-            cargo build --locked --release -p paneset-cli
-        )
+    BUNDLE_ARGS=(--release --sign-identity "${SIGN_IDENTITY}")
+    if [[ "${UNIVERSAL}" -eq 1 ]]; then
+        BUNDLE_ARGS+=(--universal)
     fi
+    "${SCRIPT_DIR}/bundle.sh" "${BUNDLE_ARGS[@]}"
 else
     if [[ ! -d "${APP_BUNDLE}" ]]; then
         echo "已指定 --skip-build，但未找到 ${APP_BUNDLE}" >&2
         exit 1
     fi
-    if [[ "${RUN_VERIFY}" -eq 1 && ! -x "${CLI_BIN}" ]]; then
-        (
-            cd "${REPO_ROOT}"
-            cargo build --locked --release -p paneset-cli
-        )
-    fi
+fi
+
+CLI_BIN="${APP_BUNDLE}/Contents/Helpers/paneset"
+if [[ ! -x "${CLI_BIN}" ]]; then
+    CLI_BIN="${REPO_ROOT}/target/release/paneset"
 fi
 
 echo "[检查 1/3] 校验 Release 应用包完整性..."
-for bin in PaneSet panesetd paneset-watchdog; do
-    if [[ ! -x "${APP_BUNDLE}/Contents/MacOS/${bin}" ]]; then
-        echo "缺少可执行文件: ${APP_BUNDLE}/Contents/MacOS/${bin}" >&2
+for rel_bin in Contents/MacOS/PaneSet Contents/MacOS/panesetd Contents/MacOS/paneset-watchdog Contents/Helpers/paneset; do
+    if [[ ! -x "${APP_BUNDLE}/${rel_bin}" ]]; then
+        echo "缺少可执行文件: ${APP_BUNDLE}/${rel_bin}" >&2
         exit 1
     fi
-    BIN_ARCHS="$(lipo -archs "${APP_BUNDLE}/Contents/MacOS/${bin}")"
-    if [[ " ${BIN_ARCHS} " != *" ${ARCH} "* ]]; then
-        echo "可执行文件架构不匹配 (${bin}): 期望包含 '${ARCH}', 实际 '${BIN_ARCHS}'" >&2
-        exit 1
-    fi
+    BIN_ARCHS="$(lipo -archs "${APP_BUNDLE}/${rel_bin}")"
+    for req_arch in "${EXPECTED_ARCHS[@]}"; do
+        if [[ " ${BIN_ARCHS} " != *" ${req_arch} "* ]]; then
+            echo "可执行文件架构不匹配 (${rel_bin}): 期望包含 '${req_arch}', 实际 '${BIN_ARCHS}'" >&2
+            exit 1
+        fi
+    done
 done
 if [[ ! -s "${APP_BUNDLE}/Contents/Resources/PaneSet.icns" ]]; then
     echo "缺少图标资源: ${APP_BUNDLE}/Contents/Resources/PaneSet.icns" >&2
@@ -163,12 +192,10 @@ if [[ "${WATCHDOG_VER_OUT}" != "paneset-watchdog ${VERSION}" ]]; then
     exit 1
 fi
 
-if [[ -x "${CLI_BIN}" ]]; then
-    CLI_VER_OUT="$("${CLI_BIN}" --version)"
-    if [[ "${CLI_VER_OUT}" != "paneset ${VERSION}" ]]; then
-        echo "paneset --version 不匹配: 期望 'paneset ${VERSION}', 实际 '${CLI_VER_OUT}'" >&2
-        exit 1
-    fi
+CLI_VER_OUT="$("${APP_BUNDLE}/Contents/Helpers/paneset" --version)"
+if [[ "${CLI_VER_OUT}" != "paneset ${VERSION}" ]]; then
+    echo "paneset --version 不匹配: 期望 'paneset ${VERSION}', 实际 '${CLI_VER_OUT}'" >&2
+    exit 1
 fi
 
 echo "[检查 2/3] 创建只读压缩 UDZO DMG: ${DMG_PATH}"
@@ -185,6 +212,19 @@ hdiutil create \
     -format UDZO \
     "${DMG_PATH}" >/dev/null
 
+if [[ "${SIGN_IDENTITY}" != "-" ]]; then
+    codesign --force --timestamp --sign "${SIGN_IDENTITY}" "${DMG_PATH}"
+fi
+
+NOTARIZED=0
+if [[ -n "${NOTARY_PROFILE}" ]]; then
+    echo "[公证] 使用 notarytool 提交公证并装订票据..."
+    xcrun notarytool submit "${DMG_PATH}" --keychain-profile "${NOTARY_PROFILE}" --wait
+    xcrun stapler staple "${DMG_PATH}"
+    xcrun stapler validate "${DMG_PATH}"
+    NOTARIZED=1
+fi
+
 echo "[检查 3/3] 校验 DMG 完整性与代码签名..."
 hdiutil verify "${DMG_PATH}" >/dev/null
 CODESIGN_OUT="$(codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}" 2>&1)"
@@ -198,22 +238,28 @@ MACOS_PRODUCT_VERSION="$(sw_vers -productVersion)"
 MACOS_BUILD_VERSION="$(sw_vers -buildVersion)"
 DMG_SIZE_BYTES="$(stat -f%z "${DMG_PATH}")"
 DMG_SHA256="$(shasum -a 256 "${DMG_PATH}" | awk '{print $1}')"
+if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+    SIGN_MODE="ad-hoc"
+else
+    SIGN_MODE="Developer ID (Hardened Runtime)"
+fi
 
 echo "=== PaneSet macOS DMG 打包报告 ==="
 echo "版本: ${VERSION}"
-echo "架构: ${ARCH}"
+echo "架构: ${DMG_ARCH}"
 echo "系统: macOS ${MACOS_PRODUCT_VERSION} (${MACOS_BUILD_VERSION})"
-echo "应用包: ${APP_BUNDLE}"
-echo "镜像: ${DMG_PATH}"
+echo "签名模式: ${SIGN_MODE}"
 echo "大小: ${DMG_SIZE_BYTES} bytes"
 echo "SHA-256: ${DMG_SHA256}"
 echo "hdiutil verify: 通过 (exit 0)"
 echo "codesign --verify --deep --strict: 通过 (exit 0)"
 echo "${CODESIGN_OUT}"
 if [[ "${SPCTL_EXIT}" -eq 0 ]]; then
-    echo "spctl --assess --type execute --verbose=4: 通过 (exit 0, Developer ID 已公证)"
+    echo "spctl --assess --type execute --verbose=4: 通过 (exit 0, 已公证)"
+elif [[ "${SIGN_IDENTITY}" != "-" && "${NOTARIZED}" -eq 0 ]]; then
+    echo "spctl --assess --type execute --verbose=4: exit ${SPCTL_EXIT} (已使用 Developer ID 签名，未执行公证)"
 else
-    echo "spctl --assess --type execute --verbose=4: exit ${SPCTL_EXIT} (当前为 ad-hoc 本地预览签名，未公证)"
+    echo "spctl --assess --type execute --verbose=4: exit ${SPCTL_EXIT} (当前为本地预览签名，未公证)"
 fi
 echo "${SPCTL_OUT}"
 
